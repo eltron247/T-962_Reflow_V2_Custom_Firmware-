@@ -18,7 +18,7 @@ bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BY
 #define SETTINGS_FLASH_BODY_SIZE 44U
 #define PROFILE_SLOT_A_ADDR 0x0800F800U
 #define PROFILE_SLOT_B_ADDR 0x0800FC00U
-#define PROFILE_FLASH_BODY_SIZE 34U
+#define PROFILE_FLASH_BODY_SIZE 956U
 
 typedef enum
 {

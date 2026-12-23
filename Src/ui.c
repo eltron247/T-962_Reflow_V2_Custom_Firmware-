@@ -612,8 +612,6 @@ static void LCD_BufferDrawLine(uint8_t buffer[8][128], uint8_t x0, uint8_t y0, u
 static void UI_GetGraphScale(const profile_t *profile, int16_t start_c_x10, int16_t *min_c_x10, int16_t *max_c_x10)
 {
   int16_t profile_max_c_x10 = UI_GRAPH_MIN_MAX_C_X10;
-  uint8_t step;
-  uint8_t step_count;
   uint8_t extra_pct = settings_get_graph_temp_scale_extra_percent();
   int32_t scaled_max;
 
@@ -621,22 +619,9 @@ static void UI_GetGraphScale(const profile_t *profile, int16_t start_c_x10, int1
   if (start_c_x10 > profile_max_c_x10)
     profile_max_c_x10 = start_c_x10;
 
-  if (profile != 0)
-  {
-    step_count = profile->step_count;
-    if (step_count > PROFILE_MAX_STEPS)
-    {
-      step_count = PROFILE_MAX_STEPS;
-    }
-
-    for (step = 0U; step < step_count; step++)
-    {
-      if (profile->steps[step].target_c_x10 > profile_max_c_x10)
-      {
-        profile_max_c_x10 = profile->steps[step].target_c_x10;
-      }
-    }
-  }
+  int16_t peak = profiles_get_highest_target_c_x10(profile);
+  if (peak > profile_max_c_x10)
+    profile_max_c_x10 = peak;
 
   scaled_max = ((int32_t)profile_max_c_x10 * (int32_t)(100U + extra_pct)) / 100;
   *max_c_x10 = (int16_t)scaled_max;
@@ -732,6 +717,9 @@ static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_
     have_last = 1U;
   }
 
+  if (profile->kind != PROFILE_STEPS)
+    return;
+
   /* Profile preview labels: mark the end of each profile step using the
    * same short left-facing reference tick as the completed ACTUAL graph.
    * The marker is offset a couple pixels away from the plotted curve so the
@@ -740,12 +728,7 @@ static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_
   {
     uint8_t step;
     uint32_t elapsed_ms = 0U;
-    uint8_t step_count = profile->step_count;
-
-    if (step_count > PROFILE_MAX_STEPS)
-    {
-      step_count = PROFILE_MAX_STEPS;
-    }
+    uint8_t step_count = profiles_segment_count(profile);
 
     for (step = 0U; step < step_count; step++)
     {
@@ -755,12 +738,13 @@ static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_
       uint8_t label_page;
       uint8_t y;
 
-      elapsed_ms += profile->steps[step].duration_ms;
+      profile_step_t segment = profiles_segment(profile, step);
+      elapsed_ms += segment.duration_ms;
       marker_x = (elapsed_ms >= total_ms) ? 127U : (uint8_t)((elapsed_ms * 127U) / total_ms);
-      y = UI_GraphY(profile->steps[step].target_c_x10, min_c_x10, max_c_x10, y_top, y_bottom);
+      y = UI_GraphY(segment.target_c_x10, min_c_x10, max_c_x10, y_top, y_bottom);
       x = (marker_x > 15U) ? (uint8_t)(marker_x - 15U) : 0U;
 
-      (void)snprintf(label, sizeof(label), "%d", (int)(profile->steps[step].target_c_x10 / 10));
+      (void)snprintf(label, sizeof(label), "%d", (int)(segment.target_c_x10 / 10));
 
       if (step == (uint8_t)(step_count - 1U))
       {
@@ -839,7 +823,7 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
 
         (void)snprintf(label, sizeof(label), "%d", (int)(trace->target_hit_c_x10[step] / 10));
 
-        if (step == profile->step_count - 1U)
+        if (step == profiles_segment_count(profile) - 1U)
         {
           marker_y = (y <= (uint8_t)(y_bottom - 2U)) ? (uint8_t)(y + 2U) : y;
           page = (uint8_t)((marker_y >> 3U) + 1U);
@@ -1261,14 +1245,14 @@ static void FormatProfileEditStepLine(char *dst)
   const profile_t *profile = profiles_get_profile();
   (void)snprintf(dst, 20U, "STEP %u OF %u",
                  (unsigned int)(step + 1U),
-                 (unsigned int)profile->step_count);
+                 (unsigned int)profiles_segment_count(profile));
 }
 
 static void FormatProfileEditTargetLine(char *dst, const app_status_t *status)
 {
   const profile_t *profile = profiles_get_profile();
   uint8_t step = profiles_get_edit_step();
-  int16_t value_c_x10 = profile->steps[step].target_c_x10;
+  int16_t value_c_x10 = profiles_segment(profile, step).target_c_x10;
   int16_t value_disp_x10 = status->display_units_f ? temps_c_to_f_x10(value_c_x10) : value_c_x10;
   uint16_t absv = (value_disp_x10 < 0) ? 0U : (uint16_t)value_disp_x10;
   (void)snprintf(dst, 20U, "TG %u.%u%c",
@@ -1281,14 +1265,14 @@ static void FormatProfileEditDurationLine(char *dst)
 {
   const profile_t *profile = profiles_get_profile();
   uint8_t step = profiles_get_edit_step();
-  uint32_t secs = profile->steps[step].duration_ms / 1000U;
+  uint32_t secs = profiles_segment(profile, step).duration_ms / 1000U;
   (void)snprintf(dst, 20U, "DU %lus", (unsigned long)secs);
 }
 
 static void FormatProfileEditCountLine(char *dst)
 {
   const profile_t *profile = profiles_get_profile();
-  (void)snprintf(dst, 20U, "COUNT %u", (unsigned int)profile->step_count);
+  (void)snprintf(dst, 20U, "COUNT %u", (unsigned int)profiles_segment_count(profile));
 }
 
 static void FormatHeaderLine(char *dst, const char *title, const app_status_t *status)
@@ -2145,7 +2129,7 @@ static void UI_SetServiceMode(bool enabled)
 
   if (g_ui.service_mode != 0U)
   {
-    profiles_select_saved();
+    profiles_select_slot(0U);
     g_ui.profile_kind = (uint8_t)UI_PROFILE_CUSTOM;
     g_ui.service_item = (uint8_t)UI_SERVICE_DIAG;
     g_ui.page = (uint8_t)UI_PAGE_SERVICE;
@@ -2520,7 +2504,7 @@ void ui_task(uint32_t now_ms)
         {
           const profile_t *profile = profiles_get_profile();
           uint8_t step = profiles_get_edit_step();
-          if ((step + 1U) < profile->step_count)
+          if ((step + 1U) < profiles_segment_count(profile))
           {
             profiles_set_edit_step((uint8_t)(step + 1U));
           }
@@ -2699,7 +2683,7 @@ void ui_task(uint32_t now_ms)
         }
         else if (g_ui.custom_item == (uint8_t)UI_CUSTOM_RUN)
         {
-          profiles_select_saved();
+          profiles_select_slot(0U);
           g_ui.profile_kind = (uint8_t)UI_PROFILE_CUSTOM;
           g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
           g_ui.page = (uint8_t)UI_PAGE_PROFILE;
@@ -2707,7 +2691,7 @@ void ui_task(uint32_t now_ms)
         }
         else
         {
-          profiles_select_saved();
+          profiles_select_slot(0U);
           g_ui.profile_kind = (uint8_t)UI_PROFILE_CUSTOM;
           g_ui.custom_edit_item = (uint8_t)UI_CUSTOM_EDIT_STEP;
           g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;

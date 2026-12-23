@@ -555,11 +555,11 @@ static void eeprom(void)
     CHECK(app_save_settings() == SETTINGS_SAVE_WRITTEN);
     profiles_set_edit_step(0);
     profiles_adjust_edit_target_c_x10(10);
-    int target = profiles_get_profile()->steps[0].target_c_x10;
+    int target = profiles_segment(profiles_get_profile(), 0).target_c_x10;
     profiles_save();
     profiles_select_builtin(PROFILE_BUILTIN_SAC305);
-    profiles_select_saved();
-    CHECK(profiles_get_profile()->steps[0].target_c_x10 == target);
+    profiles_select_slot(0U);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == target);
     storage_diag_reset();
     for (unsigned i = 0; i < 5; ++i)
         CHECK(storage_diag_test() == 0);

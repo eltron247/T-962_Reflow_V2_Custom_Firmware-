@@ -11,9 +11,15 @@
 #define CRASH_MAGIC 0x962afe00U
 
 #define FACTORY_RECORD 0x962fac70U
-#define MAX_PROFILE_MS (PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U)
+#define MAX_PROFILE_MS 4800000U
+#define MAX_TARGET_C_X10 2600
 #define MAX_PROFILE_PAUSE_MS 600000U
 #define MAX_HOLD_MS 3600000U
+
+_Static_assert(MAX_PROFILE_MS >= PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U,
+               "supervisor duration must cover all steps");
+_Static_assert(MAX_PROFILE_MS >= PROFILE_MAX_SEGMENTS * PROFILE_CURVE_INTERVAL_MS,
+               "supervisor duration must cover all curve segments");
 
 static volatile uint32_t crash_record __attribute__((section(".noinit")));
 static supervisor_stop_t stop;
@@ -108,7 +114,9 @@ static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit
         return;
     run_active = true;
     profile_run = profile;
-    profile_peak_target = peak_target;
+    if (target > MAX_TARGET_C_X10)
+        target = MAX_TARGET_C_X10;
+    profile_peak_target = peak_target > MAX_TARGET_C_X10 ? MAX_TARGET_C_X10 : peak_target;
     run_paused = false;
     paused_ms = 0U;
     run_start = now;
@@ -222,8 +230,9 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
 
     if (c->heating) {
         int16_t target = c->target;
-        if (profile_run && target > profile_peak_target)
-            target = profile_peak_target;
+        int16_t limit = profile_run ? profile_peak_target : MAX_TARGET_C_X10;
+        if (target > limit)
+            target = limit;
         for (unsigned i = 0; i < 2; ++i) {
             if (target > ceiling[i])
                 ceiling[i] = target;

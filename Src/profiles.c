@@ -1,9 +1,6 @@
 #include "profiles.h"
 #include <string.h>
 
-#define PROFILE_DEFAULT_STEP_COUNT 4U
-#define PROFILE_MIN_STEP_COUNT     1U
-#define PROFILE_MAX_STEP_COUNT_UI  PROFILE_MAX_STEPS
 #define PROFILE_TARGET_MIN_C_X10   300
 #define PROFILE_TARGET_MAX_C_X10   2600
 #define PROFILE_DURATION_MIN_S     5
@@ -12,102 +9,94 @@
 #define PROFILE_WAIT_PEAK_MARGIN_C_X10 600
 #define PROFILE_WAIT_LAG_C_X10 150
 #define PROFILE_STOP_LAG_C_X10 400
-#define PROFILE_FLASH_VERSION 1U
+#define PROFILE_FLASH_VERSION 2U
 
-/* The custom name is fixed. Store whole seconds, as edited on the LCD. */
-typedef struct
-{
-    uint16_t step_count;
-    int16_t targets_c_x10[PROFILE_MAX_STEPS];
-    uint16_t durations_s[PROFILE_MAX_STEPS];
-} profile_data_t;
-
-_Static_assert(sizeof(profile_data_t) == (1U + 2U * PROFILE_MAX_STEPS) * sizeof(uint16_t),
-               "profile data must have no padding");
-_Static_assert(sizeof(profile_data_t) + 3U * sizeof(uint32_t) == PROFILE_FLASH_BODY_SIZE,
-               "profile record layout changed");
+_Static_assert(PROFILE_CUSTOM_SLOTS * sizeof(profile_t) + 3U * sizeof(uint32_t) ==
+               PROFILE_FLASH_BODY_SIZE, "profile record layout changed");
 
 static const profile_t g_default_profile =
 {
     .name = "SAC305",
-    .steps =
+    .kind = PROFILE_STEPS,
+    .count = 4U,
+    .values =
     {
-        { 1200, 90000U },
-        { 1500, 90000U },
-        { 2150, 45000U },
-        { 1800, 60000U },
-        {    0,     0U }
-    },
-    .step_count = PROFILE_DEFAULT_STEP_COUNT
+        1200, 90,
+        1500, 90,
+        2150, 45,
+        1800, 60,
+    }
 };
 
 static const profile_t g_sn63pb37_profile =
 {
     .name = "SN63PB37",
-    .steps =
+    .kind = PROFILE_STEPS,
+    .count = 4U,
+    .values =
     {
-        { 1100, 90000U },
-        { 1400, 90000U },
-        { 2050, 35000U },
-        { 1700, 50000U },
-        {    0,     0U }
-    },
-    .step_count = PROFILE_DEFAULT_STEP_COUNT
+        1100, 90,
+        1400, 90,
+        2050, 35,
+        1700, 50,
+    }
 };
 
 static const profile_t g_sn60pb40_profile =
 {
     .name = "SN60PB40",
-    .steps =
+    .kind = PROFILE_STEPS,
+    .count = 4U,
+    .values =
     {
-        { 1100, 90000U },
-        { 1450, 90000U },
-        { 2100, 40000U },
-        { 1700, 50000U },
-        {    0,     0U }
-    },
-    .step_count = PROFILE_DEFAULT_STEP_COUNT
+        1100, 90,
+        1450, 90,
+        2100, 40,
+        1700, 50,
+    }
 };
 
 static const profile_t g_lowtemp_profile =
 {
     .name = "LOWTEMP",
-    .steps =
+    .kind = PROFILE_STEPS,
+    .count = 4U,
+    .values =
     {
-        { 1000, 90000U },
-        { 1300, 90000U },
-        { 1800, 50000U },
-        { 1500, 50000U },
-        {    0,     0U }
-    },
-    .step_count = PROFILE_DEFAULT_STEP_COUNT
+        1000, 90,
+        1300, 90,
+        1800, 50,
+        1500, 50,
+    }
 };
 
 
 static const profile_t g_nc191ax50_profile =
 {
     .name = "NC191AX50",
-    .steps =
+    .kind = PROFILE_STEPS,
+    .count = 5U,
+    .values =
     {
         /* Chip Quik NC191AX50 recommended Sn63/Pb37 curve points:
          * 25C @ 0s, 100C @ 30s, 150C @ 120s, 183C @ 150s,
-         * 235C @ 210s, then 183C @ 240s. With the current 5-step
-         * profile engine, the first ramp starts at the measured oven temperature.
+         * 235C @ 210s, then 183C @ 240s. The first ramp starts
+         * at the measured oven temperature.
          * Durations are the datasheet time deltas between plotted target points.
          * The firmware peak setpoint is capped at 215 C.
          */
-        { 1000, 30000U },
-        { 1500, 90000U },
-        { 1830, 30000U },
-        { 2150, 60000U },
-        { 1830, 30000U }
-    },
-    .step_count = PROFILE_MAX_STEPS
+        1000, 30,
+        1500, 90,
+        1830, 30,
+        2150, 60,
+        1830, 30
+    }
 };
 
 static profile_t g_profile;
-static profile_t g_saved_profile;
-static bool g_builtin_selected;
+static profile_t g_slots[PROFILE_CUSTOM_SLOTS];
+static const profile_t *g_selected = &g_profile;
+static uint8_t g_slot;
 static profile_status_t g_status;
 static uint32_t g_profile_start_ms;
 static uint32_t g_total_ms, g_peak_ms, g_last_clock_ms, g_wait_ms, g_paused_ms;
@@ -115,11 +104,6 @@ static int16_t g_peak_c_x10, g_wait_limit_c_x10;
 static uint32_t g_pause_start_ms;
 static uint8_t g_waiting, g_peak_checked;
 static uint8_t g_edit_step;
-
-static void profiles_copy_defaults(profile_t *dst)
-{
-    memcpy(dst, &g_default_profile, sizeof(*dst));
-}
 
 static const profile_t *profiles_get_builtin_profile(profile_builtin_id_t builtin_id)
 {
@@ -148,74 +132,105 @@ const char *profiles_get_builtin_name(profile_builtin_id_t builtin_id)
     return profiles_get_builtin_profile(builtin_id)->name;
 }
 
-static void profiles_select_working_profile(const profile_t *src)
+uint8_t profiles_segment_count(const profile_t *profile)
 {
-    g_builtin_selected = false;
-    memcpy(&g_profile, src, sizeof(g_profile));
-
-    if ((g_profile.step_count < PROFILE_MIN_STEP_COUNT) ||
-        (g_profile.step_count > PROFILE_MAX_STEP_COUNT_UI))
-    {
-        profiles_copy_defaults(&g_profile);
-    }
-    strcpy(g_profile.name, "CUSTOM");
-
-    if (g_edit_step >= g_profile.step_count)
-    {
-        g_edit_step = (uint8_t)(g_profile.step_count - 1U);
-    }
-
-    g_status.step_count = g_profile.step_count;
+    if (profile->kind == PROFILE_STEPS && profile->count <= PROFILE_MAX_STEPS)
+        return (uint8_t)profile->count;
+    if (profile->kind == PROFILE_CURVE && profile->count >= 2U &&
+        profile->count <= PROFILE_MAX_VALUES)
+        return (uint8_t)(profile->count - 1U);
+    return 0U;
 }
 
-static int16_t clamp_i16(int16_t value, int16_t min_v, int16_t max_v)
+profile_step_t profiles_segment(const profile_t *profile, uint8_t index)
 {
-    if (value < min_v) return min_v;
-    if (value > max_v) return max_v;
-    return value;
+    if (index >= profiles_segment_count(profile))
+        return (profile_step_t){0};
+    if (profile->kind == PROFILE_CURVE)
+        return (profile_step_t){ (int16_t)(profile->values[index + 1U] * 10U),
+                                 PROFILE_CURVE_INTERVAL_MS };
+    return (profile_step_t){ (int16_t)profile->values[2U * index],
+                             (uint32_t)profile->values[2U * index + 1U] * 1000U };
 }
 
-static bool profile_data_valid(const void *bytes)
+static bool step_valid(uint16_t target_c_x10, uint16_t seconds)
 {
-    profile_data_t data;
-    memcpy(&data, bytes, sizeof(data));
-    if (data.step_count < PROFILE_MIN_STEP_COUNT || data.step_count > PROFILE_MAX_STEP_COUNT_UI)
+    return target_c_x10 >= PROFILE_TARGET_MIN_C_X10 && target_c_x10 <= PROFILE_TARGET_MAX_C_X10 &&
+           seconds >= PROFILE_DURATION_MIN_S && seconds <= PROFILE_MAX_STEP_SECONDS;
+}
+
+static bool curve_point_valid(uint16_t target_c)
+{
+    return target_c >= 1U && target_c <= PROFILE_TARGET_MAX_C_X10 / 10U;
+}
+
+static bool profile_valid(const profile_t *profile)
+{
+    bool ended = false;
+    if (profile->name[0] == '\0' || profiles_segment_count(profile) == 0U)
         return false;
 
-    for (uint8_t i = 0U; i < PROFILE_MAX_STEPS; ++i)
+    for (unsigned i = 0; i < sizeof profile->name; ++i)
     {
-        int16_t target = data.targets_c_x10[i];
-        uint16_t duration = data.durations_s[i];
-        if (i < data.step_count)
-        {
-            if (target < PROFILE_TARGET_MIN_C_X10 || target > PROFILE_TARGET_MAX_C_X10 ||
-                duration < PROFILE_DURATION_MIN_S || duration > PROFILE_MAX_STEP_SECONDS)
-                return false;
-        }
-        else if (target != 0 || duration != 0U)
-        {
+        unsigned char c = (unsigned char)profile->name[i];
+        if (c == '\0')
+            ended = true;
+        else if (ended || c < 0x20U || c > 0x7eU)
             return false;
-        }
+    }
+    if (!ended)
+        return false;
+
+    unsigned used = profile->count;
+    if (profile->kind == PROFILE_STEPS)
+    {
+        used *= 2U;
+        for (unsigned i = 0; i < used; i += 2U)
+            if (!step_valid(profile->values[i], profile->values[i + 1U]))
+                return false;
+    }
+    else
+    {
+        for (unsigned i = 0; i < used; ++i)
+            if (!curve_point_valid(profile->values[i]))
+                return false;
+    }
+    for (unsigned i = used; i < PROFILE_MAX_VALUES; ++i)
+        if (profile->values[i] != 0U)
+            return false;
+    return true;
+}
+
+static bool profile_table_valid(const void *bytes)
+{
+    const uint8_t *data = bytes;
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
+    {
+        profile_t profile;
+        memcpy(&profile, data + i * sizeof(profile), sizeof(profile));
+        if (!profile_valid(&profile))
+            return false;
     }
     return true;
 }
 
+static void reset_slots(void)
+{
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
+    {
+        g_slots[i] = g_default_profile;
+        memcpy(g_slots[i].name, "CUSTOM 1", sizeof "CUSTOM 1");
+        g_slots[i].name[7] += i;
+    }
+}
+
 void profiles_init(void)
 {
-    profile_data_t data;
     memset(&g_status, 0, sizeof(g_status));
-    profiles_copy_defaults(&g_saved_profile);
-    if (storage_load_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, &data, profile_data_valid))
-    {
-        g_saved_profile.step_count = (uint8_t)data.step_count;
-        for (uint8_t i = 0U; i < PROFILE_MAX_STEPS; ++i)
-        {
-            g_saved_profile.steps[i].target_c_x10 = data.targets_c_x10[i];
-            g_saved_profile.steps[i].duration_ms = (uint32_t)data.durations_s[i] * 1000U;
-        }
-    }
+    if (!storage_load_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, g_slots, profile_table_valid))
+        reset_slots();
     g_edit_step = 0U;
-    profiles_select_working_profile(&g_saved_profile);
+    profiles_select_slot(0U);
 }
 
 typedef struct
@@ -230,13 +245,12 @@ typedef struct
 static curve_point_t curve_point(const profile_t *profile, uint32_t elapsed_ms, int16_t start_c_x10)
 {
     curve_point_t point = {.target_c_x10 = start_c_x10};
-    if (profile->step_count < PROFILE_MIN_STEP_COUNT || profile->step_count > PROFILE_MAX_STEPS)
-        return point;
-
-    for (uint8_t step = 0; step < profile->step_count; ++step)
+    uint8_t count = profiles_segment_count(profile);
+    for (uint8_t step = 0; step < count; ++step)
     {
-        uint32_t duration_ms = profile->steps[step].duration_ms;
-        int16_t end_c_x10 = profile->steps[step].target_c_x10;
+        profile_step_t segment = profiles_segment(profile, step);
+        uint32_t duration_ms = segment.duration_ms;
+        int16_t end_c_x10 = segment.target_c_x10;
         point.step = step;
         if (elapsed_ms < duration_ms)
         {
@@ -256,7 +270,7 @@ static curve_point_t curve_point(const profile_t *profile, uint32_t elapsed_ms, 
 
 static void update_setpoint(uint32_t elapsed_ms)
 {
-    curve_point_t point = curve_point(&g_profile, elapsed_ms, g_status.start_c_x10);
+    curve_point_t point = curve_point(g_selected, elapsed_ms, g_status.start_c_x10);
     g_status.elapsed_ms = elapsed_ms;
     g_status.current_step = point.step;
     g_status.step_elapsed_ms = point.elapsed_ms;
@@ -270,26 +284,27 @@ static void update_setpoint(uint32_t elapsed_ms)
         uint32_t ahead_ms = elapsed_ms + PROFILE_LOOKAHEAD_MS;
         if (ahead_ms > g_peak_ms)
             ahead_ms = g_peak_ms;
-        g_status.aim_c_x10 = curve_point(&g_profile, ahead_ms, g_status.start_c_x10).target_c_x10;
+        g_status.aim_c_x10 = curve_point(g_selected, ahead_ms, g_status.start_c_x10).target_c_x10;
     }
 }
 
 void profiles_start(uint32_t now_ms, int16_t start_c_x10)
 {
     g_status = (profile_status_t){
-        .active = 1U, .step_count = g_profile.step_count, .start_c_x10 = start_c_x10,
+        .active = 1U, .step_count = profiles_segment_count(g_selected), .start_c_x10 = start_c_x10,
     };
     g_profile_start_ms = g_last_clock_ms = now_ms;
     g_paused_ms = g_wait_ms = 0U;
     g_waiting = g_peak_checked = 0U;
     g_total_ms = g_peak_ms = 0U;
-    g_peak_c_x10 = g_profile.steps[0].target_c_x10;
-    for (uint8_t step = 0; step < g_profile.step_count; ++step)
+    g_peak_c_x10 = 0;
+    for (uint8_t step = 0; step < g_status.step_count; ++step)
     {
-        g_total_ms += g_profile.steps[step].duration_ms;
-        if (g_profile.steps[step].target_c_x10 >= g_peak_c_x10)
+        profile_step_t segment = profiles_segment(g_selected, step);
+        g_total_ms += segment.duration_ms;
+        if (segment.target_c_x10 >= g_peak_c_x10)
         {
-            g_peak_c_x10 = g_profile.steps[step].target_c_x10;
+            g_peak_c_x10 = segment.target_c_x10;
             g_peak_ms = g_total_ms;
         }
     }
@@ -331,7 +346,7 @@ uint8_t profiles_can_pause(uint32_t now_ms)
     uint32_t elapsed_ms = now_ms - g_profile_start_ms - g_paused_ms -
                           g_wait_ms - wait_since_last_clock(now_ms);
     return elapsed_ms < g_total_ms &&
-           curve_point(&g_profile, elapsed_ms, g_status.start_c_x10).target_c_x10 < g_wait_limit_c_x10;
+           curve_point(g_selected, elapsed_ms, g_status.start_c_x10).target_c_x10 < g_wait_limit_c_x10;
 }
 
 void profiles_toggle_pause(uint32_t now_ms)
@@ -381,55 +396,95 @@ const profile_status_t *profiles_get_status(void)
 
 const profile_t *profiles_get_profile(void)
 {
-    return &g_profile;
+    return g_selected;
 }
 
 uint32_t profiles_get_total_duration_ms(const profile_t *profile)
 {
+    if (profile == NULL)
+        profile = g_selected;
     uint32_t total_ms = 0U;
-    uint8_t i;
-
-    if (profile == 0)
-    {
-        profile = &g_profile;
-    }
-
-    if ((profile->step_count < PROFILE_MIN_STEP_COUNT) ||
-        (profile->step_count > PROFILE_MAX_STEP_COUNT_UI))
-    {
-        return 0U;
-    }
-
-    for (i = 0U; i < profile->step_count; i++)
-    {
-        total_ms += profile->steps[i].duration_ms;
-    }
-
+    uint8_t count = profiles_segment_count(profile);
+    for (uint8_t i = 0; i < count; ++i)
+        total_ms += profiles_segment(profile, i).duration_ms;
     return total_ms;
+}
+
+int16_t profiles_get_highest_target_c_x10(const profile_t *profile)
+{
+    int16_t peak = 0;
+    uint8_t count = profiles_segment_count(profile);
+    for (uint8_t i = 0; i < count; ++i)
+    {
+        int16_t target = profiles_segment(profile, i).target_c_x10;
+        if (target > peak)
+            peak = target;
+    }
+    return peak;
 }
 
 int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms, int16_t start_c_x10)
 {
-    return curve_point(profile ? profile : &g_profile, elapsed_ms, start_c_x10).target_c_x10;
+    return curve_point(profile ? profile : g_selected, elapsed_ms, start_c_x10).target_c_x10;
+}
+
+static bool can_edit(profile_kind_t kind)
+{
+    return g_selected == &g_profile && !g_status.active && g_profile.kind == kind;
+}
+
+bool profiles_set_step(uint8_t index, uint16_t target_c_x10, uint16_t seconds)
+{
+    if (!can_edit(PROFILE_STEPS) || index >= g_profile.count || !step_valid(target_c_x10, seconds))
+        return false;
+    g_profile.values[2U * index] = target_c_x10;
+    g_profile.values[2U * index + 1U] = seconds;
+    return true;
+}
+
+bool profiles_set_curve_point(uint8_t index, uint16_t target_c)
+{
+    if (!can_edit(PROFILE_CURVE) || index >= g_profile.count || !curve_point_valid(target_c))
+        return false;
+    g_profile.values[index] = target_c;
+    return true;
+}
+
+static void insert_step(uint8_t index, uint16_t target_c_x10, uint16_t seconds)
+{
+    uint16_t *pair = &g_profile.values[2U * index];
+    memmove(pair + 2, pair, 2U * (g_profile.count - index) * sizeof(*pair));
+    ++g_profile.count;
+    profiles_set_step(index, target_c_x10, seconds);
+}
+
+bool profiles_insert_step_after(uint8_t index)
+{
+    if (!can_edit(PROFILE_STEPS) || index >= g_profile.count || g_profile.count >= PROFILE_MAX_STEPS)
+        return false;
+    insert_step(index + 1U, profiles_segment(&g_profile, index).target_c_x10, 30U);
+    return true;
+}
+
+bool profiles_delete_step(uint8_t index)
+{
+    if (!can_edit(PROFILE_STEPS) || index >= g_profile.count || g_profile.count <= 1U)
+        return false;
+    uint16_t *pair = &g_profile.values[2U * index];
+    --g_profile.count;
+    memmove(pair, pair + 2, 2U * (g_profile.count - index) * sizeof(*pair));
+    g_profile.values[2U * g_profile.count] = 0U;
+    g_profile.values[2U * g_profile.count + 1U] = 0U;
+    profiles_set_edit_step(g_edit_step);
+    return true;
 }
 
 void profiles_set_edit_step(uint8_t step_index)
 {
-    if (step_index >= g_profile.step_count)
-    {
-        if (g_profile.step_count == 0U)
-        {
-            g_edit_step = 0U;
-        }
-        else
-        {
-            g_edit_step = (uint8_t)(g_profile.step_count - 1U);
-        }
-    }
-    else
-    {
-        g_edit_step = step_index;
-    }
+    uint8_t count = profiles_segment_count(g_selected);
+    g_edit_step = 0U;
+    if (count != 0U)
+        g_edit_step = step_index < count ? step_index : count - 1U;
 }
 
 uint8_t profiles_get_edit_step(void)
@@ -437,67 +492,70 @@ uint8_t profiles_get_edit_step(void)
     return g_edit_step;
 }
 
+static uint16_t clamp_edit(int32_t value, uint16_t min, uint16_t max)
+{
+    if (value < min) return min;
+    if (value > max) return max;
+    return (uint16_t)value;
+}
+
 void profiles_adjust_edit_target_c_x10(int16_t delta_c_x10)
 {
-    int16_t value = (int16_t)(g_profile.steps[g_edit_step].target_c_x10 + delta_c_x10);
-    g_profile.steps[g_edit_step].target_c_x10 = clamp_i16(value, PROFILE_TARGET_MIN_C_X10, PROFILE_TARGET_MAX_C_X10);
+    profile_step_t step = profiles_segment(g_selected, g_edit_step);
+    profiles_set_step(g_edit_step,
+                      clamp_edit(step.target_c_x10 + (int32_t)delta_c_x10,
+                                 PROFILE_TARGET_MIN_C_X10, PROFILE_TARGET_MAX_C_X10),
+                      step.duration_ms / 1000U);
 }
 
 void profiles_adjust_edit_duration_s(int16_t delta_s)
 {
-    int32_t value_s = (int32_t)(g_profile.steps[g_edit_step].duration_ms / 1000U) + delta_s;
-
-    if (value_s < PROFILE_DURATION_MIN_S) value_s = PROFILE_DURATION_MIN_S;
-    if (value_s > (int32_t)PROFILE_MAX_STEP_SECONDS) value_s = (int32_t)PROFILE_MAX_STEP_SECONDS;
-
-    g_profile.steps[g_edit_step].duration_ms = (uint32_t)value_s * 1000U;
+    profile_step_t step = profiles_segment(g_selected, g_edit_step);
+    profiles_set_step(g_edit_step, step.target_c_x10,
+                      clamp_edit((int32_t)(step.duration_ms / 1000U) + delta_s,
+                                 PROFILE_DURATION_MIN_S, PROFILE_MAX_STEP_SECONDS));
 }
 
 void profiles_adjust_step_count(int8_t delta)
 {
-    int16_t count = (int16_t)g_profile.step_count + delta;
-
-    if (count < PROFILE_MIN_STEP_COUNT) count = PROFILE_MIN_STEP_COUNT;
-    if (count > PROFILE_MAX_STEP_COUNT_UI) count = PROFILE_MAX_STEP_COUNT_UI;
-    for (uint8_t i = g_profile.step_count; i < count; ++i)
-    {
-        g_profile.steps[i].target_c_x10 = PROFILE_TARGET_MIN_C_X10;
-        g_profile.steps[i].duration_ms = PROFILE_DURATION_MIN_S * 1000U;
-    }
-    g_profile.step_count = (uint8_t)count;
-
-    for (uint8_t i = g_profile.step_count; i < PROFILE_MAX_STEPS; i++)
-    {
-        g_profile.steps[i].target_c_x10 = 0;
-        g_profile.steps[i].duration_ms = 0U;
-    }
-
-    if (g_edit_step >= g_profile.step_count)
-    {
-        g_edit_step = (uint8_t)(g_profile.step_count - 1U);
-    }
+    if (!can_edit(PROFILE_STEPS))
+        return;
+    uint8_t count = clamp_edit(g_profile.count + (int32_t)delta, 1U, PROFILE_MAX_STEPS);
+    while (g_profile.count < count)
+        insert_step(g_profile.count, PROFILE_TARGET_MIN_C_X10, PROFILE_DURATION_MIN_S);
+    while (g_profile.count > count)
+        profiles_delete_step(g_profile.count - 1U);
 }
 
 storage_save_result_t profiles_save(void)
 {
-    if (g_builtin_selected)
+    if (g_selected != &g_profile)
         return STORAGE_SAVE_FAILED;
 
-    g_saved_profile = g_profile;
-    profile_data_t data = {.step_count = g_saved_profile.step_count};
-    for (uint8_t i = 0U; i < g_saved_profile.step_count; ++i)
-    {
-        data.targets_c_x10[i] = g_saved_profile.steps[i].target_c_x10;
-        data.durations_s[i] = (uint16_t)(g_saved_profile.steps[i].duration_ms / 1000U);
-    }
-    return storage_save_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, &data, profile_data_valid);
+    /* Retain the edit in the session even when the flash write is refused. */
+    g_slots[g_slot] = g_profile;
+    return storage_save_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, g_slots, profile_table_valid);
 }
 
 storage_save_result_t profiles_restore_defaults(void)
 {
-    profiles_select_working_profile(&g_default_profile);
+    if (g_status.active)
+        return STORAGE_SAVE_FAILED;
+    reset_slots();
     g_edit_step = 0U;
+    profiles_select_slot(0U);
     return profiles_save();
+}
+
+static void select_profile(const profile_t *profile)
+{
+    g_selected = profile;
+    g_status.completed = 0U;
+    g_status.current_step = 0U;
+    g_status.current_target_c_x10 = 0;
+    g_status.step_elapsed_ms = 0U;
+    g_status.step_remaining_ms = 0U;
+    g_status.step_count = profiles_segment_count(profile);
 }
 
 void profiles_select_default(void)
@@ -507,33 +565,23 @@ void profiles_select_default(void)
 
 void profiles_select_builtin(profile_builtin_id_t builtin_id)
 {
-    if (g_status.active != 0U)
-    {
+    if (g_status.active)
         return;
-    }
-
-    g_builtin_selected = true;
-    memcpy(&g_profile, profiles_get_builtin_profile(builtin_id), sizeof(g_profile));
     g_edit_step = 0U;
-    g_status.completed = 0U;
-    g_status.current_step = 0U;
-    g_status.current_target_c_x10 = 0;
-    g_status.step_elapsed_ms = 0U;
-    g_status.step_remaining_ms = 0U;
-    g_status.step_count = g_profile.step_count;
+    select_profile(profiles_get_builtin_profile(builtin_id));
 }
 
-void profiles_select_saved(void)
+void profiles_select_slot(uint8_t slot)
 {
-    if (g_status.active != 0U)
-    {
+    if (g_status.active || slot >= PROFILE_CUSTOM_SLOTS)
         return;
-    }
+    g_slot = slot;
+    g_profile = g_slots[slot];
+    select_profile(&g_profile);
+    profiles_set_edit_step(g_edit_step);
+}
 
-    profiles_select_working_profile(&g_saved_profile);
-    g_status.completed = 0U;
-    g_status.current_step = 0U;
-    g_status.current_target_c_x10 = 0;
-    g_status.step_elapsed_ms = 0U;
-    g_status.step_remaining_ms = 0U;
+const char *profiles_get_slot_name(uint8_t slot)
+{
+    return slot < PROFILE_CUSTOM_SLOTS ? g_slots[slot].name : NULL;
 }

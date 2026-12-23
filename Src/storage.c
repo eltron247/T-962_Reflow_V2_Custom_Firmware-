@@ -170,9 +170,19 @@ int storage_diag_test(void)
 #define RECORD_HEADER_SIZE (2U * sizeof(uint32_t))
 #define RECORD_OVERHEAD (RECORD_HEADER_SIZE + sizeof(uint32_t))
 #define RECORD_VALID_MARK 0xA55AU
-#define MAX_FLASH_BODY_SIZE SETTINGS_FLASH_BODY_SIZE
+#define MAX_FLASH_BODY_SIZE PROFILE_FLASH_BODY_SIZE
 
-_Static_assert(PROFILE_FLASH_BODY_SIZE <= MAX_FLASH_BODY_SIZE, "profile record too large");
+#define FLASH_ERASE_MAX_US 40000U
+#define FLASH_HALFWORD_MAX_US 70U
+#define FLASH_CHARGE_MS(body_size) \
+    ((FLASH_ERASE_MAX_US + ((body_size) / 2U + 1U) * FLASH_HALFWORD_MAX_US + 999U) / 1000U)
+
+_Static_assert(PROFILE_FLASH_BODY_SIZE % 2U == 0U, "unaligned profile record");
+_Static_assert(PROFILE_FLASH_BODY_SIZE + sizeof(uint16_t) <= SETTINGS_PAGE_SIZE, "profile record too large");
+_Static_assert(SETTINGS_FLASH_BODY_SIZE <= MAX_FLASH_BODY_SIZE, "settings record too large");
+_Static_assert(FLASH_CHARGE_MS(SETTINGS_FLASH_BODY_SIZE) == 42U, "settings charge changed");
+
+static uint8_t g_record_body[MAX_FLASH_BODY_SIZE];
 
 static uint32_t flash_body_size(uint32_t address)
 {
@@ -203,15 +213,17 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
         (RCC->CR & (RCC_CR_HSION | RCC_CR_HSIRDY)) != (RCC_CR_HSION | RCC_CR_HSIRDY))
         goto lock;
 
-    /* DS5319 (STM32F103x8/xB): 40 ms max page erase + (46 / 2) half-words
-     * x 70 us max = 41.61 ms. IWDG minimum: 64 x (1249 + 1) / 60000 Hz
-     * = 1.333 s. The supervisor allows a 1000 ms cycle. Charge 42 ms
-     * per save even if SysTick loses ticks while flash stalls the CPU.
-     * The write budget caps time since the last normal feed at 500 ms
-     * through this write, leaving margin for the 250 ms control cadence
-     * and sensing before the next feed. The write never feeds the IWDG.
+    /* DS5319 (STM32F103x8/xB): 40 ms max erase plus 70 us per halfword,
+     * including the commit mark. Round up: settings 42 ms, profiles 74 ms.
+     * IWDG minimum is 64 x (1249 + 1) / 60000 Hz = 1.333 s. The supervisor
+     * caps elapsed time plus reserved stalls at 500 ms since the last feed,
+     * leaving room for the 250 ms control cadence and sensing within the
+     * 1000 ms cycle limit. CRC and payload checks run before the reservation
+     * with SysTick running, so their CPU time is included in elapsed time.
+     * The writer never feeds the IWDG.
      */
-    if (!supervisor_reserve_flash_time(HAL_GetTick(), 42U) || HAL_FLASH_Unlock() != HAL_OK)
+    if (!supervisor_reserve_flash_time(HAL_GetTick(), FLASH_CHARGE_MS(len)) ||
+        HAL_FLASH_Unlock() != HAL_OK)
         goto lock;
 
     FLASH_EraseInitTypeDef erase = {
@@ -342,7 +354,7 @@ storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
     if (record != NULL && memcmp(data, record + RECORD_HEADER_SIZE, payload_len) == 0)
         return STORAGE_SAVE_UNCHANGED;
 
-    uint8_t body[MAX_FLASH_BODY_SIZE];
+    uint8_t *body = g_record_body;
     uint32_t header[] = {version, sequence};
     memcpy(body, header, sizeof(header));
     memcpy(body + RECORD_HEADER_SIZE, data, payload_len);

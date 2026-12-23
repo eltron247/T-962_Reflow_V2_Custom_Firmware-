@@ -449,27 +449,17 @@ static void check_profile_start_name(const char *line)
 static void custom_profile_start_names(void)
 {
     boot(RCC_CSR_PORRSTF, false);
-    check_profile_start_name(START "CUSTOM\n");
+    check_profile_start_name(START "CUSTOM 1\n");
 
     profiles_adjust_edit_target_c_x10(5);
     CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
     boot(RCC_CSR_PORRSTF, false);
-    CHECK(profiles_get_profile()->steps[0].target_c_x10 == 1205);
-    check_profile_start_name(START "CUSTOM\n");
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1205);
+    check_profile_start_name(START "CUSTOM 1\n");
 
     CHECK(profiles_restore_defaults() == STORAGE_SAVE_WRITTEN);
-    CHECK(profiles_get_profile()->steps[0].target_c_x10 == 1200);
-    check_profile_start_name(START "CUSTOM\n");
-
-    /* Inject an invalid working count into RAM. The failed save keeps it
-     * in the session copy, so selecting that copy exercises the fallback.
-     */
-    profile_t *working = (profile_t *)profiles_get_profile();
-    working->step_count = 0;
-    CHECK(profiles_save() == STORAGE_SAVE_FAILED);
-    profiles_select_saved();
-    CHECK(profiles_get_profile()->step_count == 4);
-    check_profile_start_name(START "CUSTOM\n");
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1200);
+    check_profile_start_name(START "CUSTOM 1\n");
 
     profiles_select_builtin(PROFILE_BUILTIN_SAC305);
     check_profile_start_name(START "SAC305\n");
@@ -484,6 +474,6 @@ int main(void)
     failed |= test_case("reset reasons and stops latched at boot", boot_stops);
     failed |= test_case("EEPROM read error is reported once", dump_nack);
     failed |= test_case("EEPROM timeout is bounded and reported once", dump_timeout);
-    failed |= test_case("serial names custom profiles CUSTOM and built-in SAC305", custom_profile_start_names);
+    failed |= test_case("serial names custom profiles CUSTOM 1 and built-in SAC305", custom_profile_start_names);
     return failed;
 }

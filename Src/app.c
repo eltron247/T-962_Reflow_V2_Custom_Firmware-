@@ -107,14 +107,17 @@ static void app_run_trace_add_sample(uint32_t now_ms, int16_t temp_c_x10)
 static void app_run_trace_update_target_hits(uint32_t now_ms, const profile_status_t *profile, int16_t temp_c_x10)
 {
     const profile_t *selected = profiles_get_profile();
+    if (selected->kind != PROFILE_STEPS)
+        return;
+
     for (uint8_t step = 0U; step <= profile->current_step; ++step)
     {
         if (g_run_trace.target_hit_valid[step])
             continue;
 
-        int16_t target = selected->steps[step].target_c_x10;
+        int16_t target = profiles_segment(selected, step).target_c_x10;
         int16_t previous_target = step == 0U ? profile->start_c_x10 :
-                                               selected->steps[step - 1U].target_c_x10;
+                                               profiles_segment(selected, step - 1U).target_c_x10;
         int16_t last_temp = g_run_trace_cross_last_temp_c_x10;
         uint32_t hit_elapsed_ms = now_ms - g_run_trace_start_ms;
         bool rising = target >= previous_target;
@@ -684,9 +687,7 @@ void app_toggle_profile(uint32_t now_ms)
     control_set_enabled(0U);
     supervisor_end_run();
     const profile_t *profile = profiles_get_profile();
-    int16_t peak_target = profile->steps[0].target_c_x10;
-    for (uint8_t i = 1; i < profile->step_count; ++i)
-        peak_target = max_temp(peak_target, profile->steps[i].target_c_x10);
+    int16_t peak_target = profiles_get_highest_target_c_x10(profile);
     profiles_start(now_ms, start_c_x10);
     app_run_trace_start(now_ms, start_c_x10);
     supervisor_begin_profile(now_ms, profiles_get_status()->aim_c_x10,
@@ -754,7 +755,6 @@ settings_save_result_t app_factory_reset(void)
     settings_save_result_t settings_result = settings_save();
 
     storage_save_result_t profile_result = profiles_restore_defaults();
-    profiles_select_saved();
 
     sensors_filter_reset();
 

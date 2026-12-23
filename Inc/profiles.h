@@ -1,10 +1,16 @@
 #ifndef PROFILES_H
 #define PROFILES_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "storage.h"
 
-#define PROFILE_MAX_STEPS 5U
+#define PROFILE_CUSTOM_SLOTS 8U
+#define PROFILE_NAME_LENGTH 18U
+#define PROFILE_MAX_VALUES 48U
+#define PROFILE_MAX_STEPS 8U
+#define PROFILE_CURVE_INTERVAL_MS 10000U
+#define PROFILE_MAX_SEGMENTS (PROFILE_MAX_VALUES - 1U)
 #define PROFILE_MAX_STEP_SECONDS 600U
 #define PROFILE_WAIT_MAX_MS 120000U
 #define PROFILE_AMBIENT_C_X10 250
@@ -15,12 +21,21 @@ typedef struct
     uint32_t duration_ms;
 } profile_step_t;
 
+typedef enum
+{
+    PROFILE_STEPS = 0,
+    PROFILE_CURVE
+} profile_kind_t;
+
 typedef struct
 {
-    char name[12];
-    profile_step_t steps[PROFILE_MAX_STEPS];
-    uint8_t step_count;
+    char name[PROFILE_NAME_LENGTH + 1U];
+    uint8_t kind;
+    uint16_t count;
+    uint16_t values[PROFILE_MAX_VALUES];
 } profile_t;
+
+_Static_assert(sizeof(profile_t) == 118U, "profile layout changed");
 
 typedef enum
 {
@@ -57,7 +72,11 @@ uint8_t profiles_can_pause(uint32_t now_ms);
 void profiles_toggle_pause(uint32_t now_ms);
 void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_temp_c_x10);
 const profile_status_t *profiles_get_status(void);
+/* The current built-in or the custom slot working copy. */
 const profile_t *profiles_get_profile(void);
+uint8_t profiles_segment_count(const profile_t *profile);
+profile_step_t profiles_segment(const profile_t *profile, uint8_t index);
+int16_t profiles_get_highest_target_c_x10(const profile_t *profile);
 uint32_t profiles_get_total_duration_ms(const profile_t *profile);
 int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms, int16_t start_c_x10);
 
@@ -71,6 +90,12 @@ storage_save_result_t profiles_restore_defaults(void);
 void profiles_select_default(void);
 void profiles_select_builtin(profile_builtin_id_t builtin_id);
 const char *profiles_get_builtin_name(profile_builtin_id_t builtin_id);
-void profiles_select_saved(void);
+/* Slot and point indices are zero-based. Selection loads the session copy. */
+void profiles_select_slot(uint8_t slot);
+const char *profiles_get_slot_name(uint8_t slot);
+bool profiles_set_step(uint8_t index, uint16_t target_c_x10, uint16_t seconds);
+bool profiles_set_curve_point(uint8_t index, uint16_t target_c);
+bool profiles_insert_step_after(uint8_t index);
+bool profiles_delete_step(uint8_t index);
 
 #endif /* PROFILES_H */

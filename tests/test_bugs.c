@@ -96,7 +96,8 @@ static void no_automatic_restart(void)
 
 static void builtin_curve_steps(void)
 {
-    static const profile_t expected[PROFILE_BUILTIN_COUNT] = {
+    static const struct { uint8_t step_count; profile_step_t steps[5]; }
+        expected[PROFILE_BUILTIN_COUNT] = {
         [PROFILE_BUILTIN_SN63PB37] = {
             .step_count = 4,
             .steps = {{1100, 90000U}, {1400, 90000U}, {2050, 35000U}, {1700, 50000U}}
@@ -123,11 +124,11 @@ static void builtin_curve_steps(void)
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         profiles_select_builtin((profile_builtin_id_t)id);
         const profile_t *profile = profiles_get_profile();
-        CHECK(expected[id].step_count > 0 && profile->step_count == expected[id].step_count);
-        for (unsigned i = 0; i < PROFILE_MAX_STEPS; ++i) {
-            CHECK(profile->steps[i].target_c_x10 <= 2150);
-            CHECK(profile->steps[i].target_c_x10 == expected[id].steps[i].target_c_x10);
-            CHECK(profile->steps[i].duration_ms == expected[id].steps[i].duration_ms);
+        CHECK(expected[id].step_count > 0 && profiles_segment_count(profile) == expected[id].step_count);
+        for (unsigned i = 0; i < expected[id].step_count; ++i) {
+            CHECK(profiles_segment(profile, i).target_c_x10 <= 2150);
+            CHECK(profiles_segment(profile, i).target_c_x10 == expected[id].steps[i].target_c_x10);
+            CHECK(profiles_segment(profile, i).duration_ms == expected[id].steps[i].duration_ms);
         }
     }
 }
@@ -149,14 +150,14 @@ static void custom_profile_boot_defaults(void)
     memcpy(host_eeprom + 0x00c0U, legacy_record, sizeof legacy_record);
     readings(250, 250);
     app_init();
-    profiles_select_saved();
+    profiles_select_slot(0U);
 
     const profile_t *profile = profiles_get_profile();
-    CHECK(!strcmp(profile->name, "CUSTOM"));
-    CHECK(profile->step_count == sizeof default_steps / sizeof default_steps[0]);
-    for (unsigned i = 0; i < profile->step_count; ++i) {
-        CHECK(profile->steps[i].target_c_x10 == default_steps[i].target_c_x10);
-        CHECK(profile->steps[i].duration_ms == default_steps[i].duration_ms);
+    CHECK(!strcmp(profile->name, "CUSTOM 1"));
+    CHECK(profiles_segment_count(profile) == sizeof default_steps / sizeof default_steps[0]);
+    for (unsigned i = 0; i < profiles_segment_count(profile); ++i) {
+        CHECK(profiles_segment(profile, i).target_c_x10 == default_steps[i].target_c_x10);
+        CHECK(profiles_segment(profile, i).duration_ms == default_steps[i].duration_ms);
     }
     CHECK(host_eeprom_reads == 0);
 }
