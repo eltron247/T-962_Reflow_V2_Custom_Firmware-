@@ -34,17 +34,27 @@ firmware; see NOTICE and LICENSE.
   remains available for the session. Service RESTORE 8 PROFILES restores CUSTOM 1 through CUSTOM 8.
   Factory reset also selects SAC305. The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
-  The first ramp starts at the oven's measured average, or 25 C if no average is available. The LCD target and serial
-  Set column show the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the
+  The first ramp starts at the oven's measured average, or 25 C if no average is available. The serial Set column
+  shows the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the
   last highest point. Heat cuts off there and stays off through the end. The fan uses the profile duty setting on
   flat or falling segments when more than 3 C above the curve, and runs until the average returns to the curve.
-  The post-run ACTUAL graph marks targets the measured oven temperature reached.
+- The live run graph shows the measured oven average as a solid line and the heater aim and remaining profile
+  curve as a dotted line. The line below shows measured/aim temperature in C or F and remaining profile time
+  in minutes and seconds.
 - Below the lower of 150 C and the peak minus 60 C, the curve can wait up to 120 seconds total if the oven is
   more than 15 C behind and the curve is still before its last highest point. PAUSE is available below that same
-  temperature limit. Pause turns heat off and freezes the curve. Resume requires a fresh OK after one second.
-  When PAUSE disappears, ABORT is highlighted and the next OK stops the run. A double tap on OK cannot start heating.
+  curve temperature limit. Pause turns heat off and freezes the curve. RESUME requires a fresh OK after one second.
+  ABORT is always available and is highlighted when neither PAUSE nor RESUME is shown. A button chord cannot start
+  or resume heating. A double tap on OK cannot start heating.
+- The post-run ACTUAL graph marks targets the measured oven temperature reached. Its header shows the highest
+  measured oven average, the melting point used and whole seconds at or above it. The melting point is 217 C for
+  SAC305, 138 C for LOWTEMP and 183 C for SN63PB37, SN60PB40 and NC191AX50. Custom profiles use 217 C for peak
+  targets of 230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
-  more than 10 minutes total triggers TIME LIMIT. Each manual hold gets its own one-hour limit and temperature ceiling.
+  more than 10 minutes total triggers TIME LIMIT.
+- MAN HOLD TIME can be set to OFF (0) or 1 to 720 minutes. The countdown starts when a valid oven average is
+  within 2 C of the target and the cold junction reading is valid and within its limit. The supervisor allows one
+  hour from START HOLD plus the set time. When the countdown finishes, the hold ends with three long beeps.
   Manual fan ON applies while idle and resumes when a hold or profile ends normally.
 - A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
   stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
