@@ -10,9 +10,9 @@
 static volatile uint32_t crash_record __attribute__((section(".noinit")));
 static supervisor_stop_t stop;
 static supervisor_cycle_t last;
-static uint32_t last_cycle, run_start, last_rise, off_start;
+static uint32_t last_cycle, run_start, last_rise, off_start, low_start[2];
 static int16_t ceiling[2], low[2], heat_average;
-static unsigned bad[2], disagreement;
+static unsigned bad[2], bad_cj, disagreement;
 static bool low_valid[2], watchdog_started, heat_on;
 
 void safety_early_heat_off(void)
@@ -55,6 +55,7 @@ bool supervisor_init(uint32_t now)
     stop = (supervisor_stop_t){0};
     memset(&last, 0, sizeof last);
     memset(bad, 0, sizeof bad);
+    bad_cj = 0;
     memset(low_valid, 0, sizeof low_valid);
     disagreement = 0;
     heat_on = false;
@@ -102,7 +103,7 @@ static bool stuck(const supervisor_cycle_t *c, unsigned side)
 
 static bool cause_clear(const supervisor_cycle_t *c)
 {
-    if (!c->cj_valid || !c->valid[0] || !c->valid[1] ||
+    if (!c->cj_valid || c->cj_hot || !c->valid[0] || !c->valid[1] ||
         c->peak[0] > 2800 || c->peak[1] > 2800)
         return false;
 
@@ -128,7 +129,9 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
     unsigned hotter = c->calibrated[1] > c->calibrated[0];
     int16_t average = (int16_t)((c->calibrated[0] + c->calibrated[1]) / 2);
 
-    if (!c->cj_valid)
+    bool cj_bad = !c->cj_valid || c->cj_hot;
+    bad_cj = cj_bad ? bad_cj + (bad_cj < 3) : 0;
+    if (bad_cj >= 3)
         latch(STOP_CJ, SIDE_CJ);
 
     for (unsigned i = 0; i < 2; ++i) {
@@ -141,6 +144,8 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
         if (!heat_on && now - off_start >= 45000U && c->cj_valid && c->valid[i]) {
             if (!low_valid[i] || c->uncalibrated[i] < low[i]) {
                 low[i] = c->uncalibrated[i];
+                if (!low_valid[i])
+                    low_start[i] = now;
                 low_valid[i] = true;
             }
             if (stuck(c, i))
@@ -156,6 +161,8 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
         if (readable && c->calibrated[hotter] > ceiling[hotter] + 300)
             latch(STOP_ABOVE_TARGET, hotter ? SIDE_RIGHT : SIDE_LEFT);
         if (readable && heat_on) {
+            if (average < heat_average)
+                heat_average = average;
             if (average - heat_average >= 50) {
                 last_rise = now;
                 heat_average = average;
@@ -173,11 +180,20 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
         disagreement = 0;
     }
 
+    if (!heat_on && stop.cause == STOP_NONE && c->cj_valid) {
+        for (unsigned i = 0; i < 2; ++i) {
+            if (c->valid[i] && low_valid[i] && now - low_start[i] >= 600000U) {
+                low[i] = c->uncalibrated[i];
+                low_start[i] = now;
+            }
+        }
+    }
+
     stop.ready = stop.cause != STOP_NONE && cause_clear(c);
-    bool enable = stop.cause == STOP_NONE && readable && c->heating &&
+    bool enable = stop.cause == STOP_NONE && readable && !c->cj_hot && c->heating &&
                   c->heat_request && watchdog_started && timely && c->control_complete;
     bool fan = stop.cause != STOP_NONE || c->fan_request ||
-               (!c->heating && (!readable || c->peak[0] > 500 || c->peak[1] > 500));
+               (!c->heating && (!readable || c->cj_hot || c->peak[0] > 500 || c->peak[1] > 500));
     if (enable) {
         if (!heat_on) {
             last_rise = now;

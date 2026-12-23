@@ -438,6 +438,7 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case 'T': return (uint8_t[]){0x01,0x01,0x7F,0x01,0x01}[col];
     case 'U': return (uint8_t[]){0x3F,0x40,0x40,0x40,0x3F}[col];
     case 'V': return (uint8_t[]){0x1F,0x20,0x40,0x20,0x1F}[col];
+    case 'W': return (uint8_t[]){0x3F,0x40,0x38,0x40,0x3F}[col];
     default: return 0x00;
   }
 }
@@ -2756,7 +2757,7 @@ void ui_task(uint32_t now_ms)
           {
             app_abort_profile();
             g_ui.page = (uint8_t)UI_PAGE_PROFILE;
-            g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
+            g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_BACK;
             SafeCopy3(g_ui.last_button, "ABT");
             Buzzer_BeepCount(2U);
           }

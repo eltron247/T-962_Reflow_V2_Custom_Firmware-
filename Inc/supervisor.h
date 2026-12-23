@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct {
     int16_t calibrated[2], uncalibrated[2], peak[2];
-    bool valid[2], cj_valid;
+    bool valid[2], cj_valid, cj_hot;
     bool heating, profile, heat_request, fan_request, control_complete;
     int16_t target;
 } supervisor_cycle_t;

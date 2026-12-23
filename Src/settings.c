@@ -93,6 +93,7 @@ static int32_t clamp_calibration(int32_t value, int32_t low, int32_t high)
 
 static void settings_sanitize(void)
 {
+    g_settings.hold_target_c_x10 = clamp_calibration(g_settings.hold_target_c_x10, 300, 2600);
     g_settings.left_gain_x1000 = clamp_calibration(g_settings.left_gain_x1000, 800, 1200);
     g_settings.right_gain_x1000 = clamp_calibration(g_settings.right_gain_x1000, 800, 1200);
     g_settings.left_offset_c_x10 = clamp_calibration(g_settings.left_offset_c_x10, -200, 200);

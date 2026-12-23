@@ -13,8 +13,8 @@
 #define APP_TEMP_UPDATE_MS 250U
 #define APP_HEAT_PWM_WINDOW_MS 2000U
 #define APP_PROFILE_FAN_PULSE_PERIOD_MS 3000U
-#define APP_TARGET_MIN_C_X10        0
-#define APP_TARGET_MAX_C_X10     3000
+#define APP_TARGET_MIN_C_X10      300
+#define APP_TARGET_MAX_C_X10     2600
 #define APP_DEADBAND_MIN_C_X10      5
 #define APP_DEADBAND_MAX_C_X10    300
 #define APP_COOL_MARGIN_MIN_C_X10  10
@@ -445,8 +445,8 @@ static void app_update_temperature_snapshot(void)
     int16_t raw_cj = temps_cold_junction_mv_to_temp_c_x10(cj_sample.raw_mv);
     supervisor_cycle_t cycle = {
         .valid = {left_sample.valid, right_sample.valid},
-        .cj_valid = cj_sample.valid && cj_sample.raw_mv >= 100U && cj_sample.raw_mv <= 3200U &&
-                    raw_cj <= 700 && g_app.temps.cj_c_x10 <= 700,
+        .cj_valid = cj_sample.valid && cj_sample.raw_mv >= 100U && cj_sample.raw_mv <= 3200U,
+        .cj_hot = raw_cj > 700 || g_app.temps.cj_c_x10 > 700,
         .calibrated = {g_app.temps.left_c_x10, g_app.temps.right_c_x10},
     };
     g_app.temps.left_uncalibrated_c_x10 =
@@ -638,6 +638,12 @@ void app_toggle_display_units(void)
     settings_save();
 }
 
+static void app_heat_off(void)
+{
+    board_heat_off();
+    g_app.heat_output_on = 0U;
+}
+
 void app_toggle_heat_force(uint32_t now_ms)
 {
     if (!profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE)
@@ -647,7 +653,7 @@ void app_toggle_heat_force(uint32_t now_ms)
         if (g_app.control_enabled)
             supervisor_begin_run(now_ms, settings_get()->hold_target_c_x10);
         else
-            board_heat_off();
+            app_heat_off();
     }
 }
 
@@ -751,7 +757,7 @@ void app_toggle_profile(uint32_t now_ms)
         return;
     if (profiles_get_status()->active)
     {
-        board_heat_off();
+        app_heat_off();
         profiles_abort();
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
         control_set_target_override(0U, 0);
@@ -784,7 +790,7 @@ void app_toggle_profile_pause(uint32_t now_ms)
     g_app.profile_paused = profiles_get_status()->paused;
     if (g_app.profile_paused != 0U)
     {
-        board_heat_off();
+        app_heat_off();
         control_set_enabled(0U);
     }
     else
@@ -801,7 +807,7 @@ void app_abort_profile(void)
         return;
     }
 
-    board_heat_off();
+    app_heat_off();
     profiles_abort();
     app_run_trace_finish(HAL_GetTick(), g_app.temps.oven_avg_c_x10, 0U);
     control_set_target_override(0U, 0);

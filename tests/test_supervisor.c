@@ -33,14 +33,25 @@ static void cycles(unsigned count)
         step(250);
 }
 
-static void ok(bool down)
+static void button(uint16_t pin, bool down)
 {
     if (down)
-        GPIOB->IDR &= ~OK_START_Pin;
+        GPIOB->IDR &= ~pin;
     else
-        GPIOB->IDR |= OK_START_Pin;
+        GPIOB->IDR |= pin;
     step(10);
     step(20);
+}
+
+static void ok(bool down)
+{
+    button(OK_START_Pin, down);
+}
+
+static void tap(uint16_t pin)
+{
+    button(pin, true);
+    button(pin, false);
 }
 
 static void start(bool profile)
@@ -67,9 +78,9 @@ static const struct {
     {"disagreement", STOP_DISAGREE, SIDE_BOTH, 250, 250, 800, 48},
     {"ADC failure", STOP_PROBE, SIDE_RIGHT, 250, 250, 250, 3},
     {"ADC out of range", STOP_PROBE, SIDE_RIGHT, 250, 250, 250, 3},
-    {"CJ conversion", STOP_CJ, SIDE_CJ, 250, 250, 250, 1},
-    {"CJ voltage", STOP_CJ, SIDE_CJ, 250, 250, 250, 1},
-    {"CJ over-temperature", STOP_CJ, SIDE_CJ, 250, 250, 250, 1},
+    {"CJ conversion", STOP_CJ, SIDE_CJ, 250, 250, 250, 3},
+    {"CJ voltage", STOP_CJ, SIDE_CJ, 250, 250, 250, 3},
+    {"CJ over-temperature", STOP_CJ, SIDE_CJ, 250, 250, 250, 3},
     {"time limit", STOP_TIME, SIDE_BOTH, 1350, 1350, 1350, 0},
 };
 
@@ -105,11 +116,137 @@ static void stop_case(void)
         CHECK(app_get_status()->temps.right_filtered_raw == before);
         count -= 2;
     }
+    if (spec->cause == STOP_CJ) {
+        cycles(1);
+        CHECK(supervisor_stop()->cause == STOP_NONE && !heat());
+        cycles(1);
+        CHECK(supervisor_stop()->cause == STOP_NONE && !heat());
+        count -= 2;
+    }
     cycles(count);
     CHECK(supervisor_stop()->cause == spec->cause);
     CHECK(supervisor_stop()->side == spec->side);
     CHECK(!heat() && fan());
     CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled);
+    if (spec->cause == STOP_ABOVE_TARGET || spec->cause == STOP_DISAGREE) {
+        tap(OK_START_Pin);
+        CHECK(supervisor_stop()->cause == spec->cause);
+    }
+}
+
+static void profile_buttons(void)
+{
+    readings(250, 250);
+    app_init();
+    tap(OK_START_Pin);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(profiles_get_status()->active && heat());
+
+    tap(OK_START_Pin);
+    CHECK(profiles_get_status()->paused && !heat());
+    cycles(3);
+    CHECK(profiles_get_status()->paused && !heat());
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(profiles_get_status()->active && !profiles_get_status()->paused && heat());
+
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    CHECK(!profiles_get_status()->active && !heat());
+    cycles(3);
+    CHECK(!app_get_status()->control_enabled && !heat());
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(profiles_get_status()->active && heat());
+
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin);
+    cycles(3);
+    CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled && !heat());
+}
+
+static void cj_noise(void)
+{
+    readings(250, 250);
+    app_init();
+    start(false);
+    cycles(1);
+    CHECK(heat());
+    host_adc_fail[6] = 1;
+    cycles(1);
+    CHECK(!heat() && supervisor_stop()->cause == STOP_NONE);
+    host_adc_fail[6] = 0;
+    cycles(1);
+    CHECK(heat());
+    host_adc_fail[6] = 1;
+    cycles(2);
+    CHECK(!heat() && supervisor_stop()->cause == STOP_NONE);
+    cycles(1);
+    CHECK(supervisor_stop()->cause == STOP_CJ);
+}
+
+static void stuck_after_hot_cj(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .cj_hot = true};
+    supervisor_init(0);
+    for (uint32_t now = 250; now <= 45000; now += 250)
+        CHECK(!supervisor_step(now, &c));
+    CHECK(supervisor_stop()->cause == STOP_CJ && !supervisor_acknowledge());
+    c.uncalibrated[0] = 200;
+    CHECK(!supervisor_step(45250, &c));
+    CHECK(supervisor_stop()->cause == STOP_STUCK);
+}
+
+static void idle_warming(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true};
+    supervisor_init(0);
+    for (uint32_t now = 1000; now <= 10800000; now += 1000) {
+        c.uncalibrated[0] = c.uncalibrated[1] = 250 + 10 * (now / 300000);
+        CHECK(!supervisor_step(now, &c));
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+    }
+}
+
+static void idle_stuck(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true};
+    supervisor_init(0);
+    for (uint32_t seconds = 1; seconds <= 145; ++seconds) {
+        c.uncalibrated[0] = 250 + 2 * seconds;
+        CHECK(!supervisor_step(seconds * 1000, &c));
+    }
+    CHECK(supervisor_stop()->cause == STOP_STUCK);
+}
+
+static void rise_after_dip(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
+        .heat_request = true, .control_complete = true, .target = 1500};
+    supervisor_init(0);
+    for (uint32_t seconds = 1; seconds <= 65; ++seconds) {
+        int temperature = seconds <= 20 ? 1000 - 5 * (int)seconds :
+                          900 + 3 * ((int)seconds - 20);
+        c.calibrated[0] = c.calibrated[1] = temperature;
+        CHECK(supervisor_step(seconds * 1000, &c));
+    }
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+}
+
+static void cooling_with_dead_heater(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
+        .heat_request = true, .control_complete = true, .target = 1500};
+    supervisor_init(0);
+    for (uint32_t seconds = 1; seconds <= 61; ++seconds) {
+        c.calibrated[0] = c.calibrated[1] = 1000 - seconds;
+        CHECK(supervisor_step(seconds * 1000, &c) == (seconds < 61));
+    }
+    CHECK(supervisor_stop()->cause == STOP_NO_RISE);
 }
 
 static void stuck_after_over_temperature(void)
@@ -327,6 +464,13 @@ int main(void)
     failed |= test_case("stuck heater overrides over-temperature in hold", stuck_after_over_temperature);
     profile_mode = true;
     failed |= test_case("stuck heater overrides over-temperature in profile", stuck_after_over_temperature);
+    failed |= test_case("profile pause, abort, and double tap", profile_buttons);
+    failed |= test_case("isolated cold junction failure", cj_noise);
+    failed |= test_case("stuck heater overrides hot cold junction", stuck_after_hot_cj);
+    failed |= test_case("slow idle warming", idle_warming);
+    failed |= test_case("stuck heater warming from idle", idle_stuck);
+    failed |= test_case("heater recovery after a dip", rise_after_dip);
+    failed |= test_case("dead heater in cooling oven", cooling_with_dead_heater);
     failed |= test_case("fresh OK, clear cause, and deliberate restart", acknowledge);
     failed |= test_case("normal hold", normal_hold);
     failed |= test_case("normal profile", normal_profile);
