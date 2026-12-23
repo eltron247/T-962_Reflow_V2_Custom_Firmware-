@@ -20,6 +20,9 @@ int host_eeprom_fail, host_eeprom_hang;
 unsigned host_usart_priority;
 int host_usart_irq_enabled;
 static int usart_stalled;
+unsigned host_usart_sr_reads, host_usart_dr_reads;
+uint32_t host_usart_dr_cr1;
+static int usart_sr_read;
 
 void NVIC_DisableIRQ(int irq) { if (irq == USART1_IRQn) host_usart_irq_enabled = 0; }
 void NVIC_ClearPendingIRQ(int irq) {}
@@ -34,6 +37,32 @@ void host_usart_stall(int stalled)
 {
     usart_stalled = stalled;
     USART1->SR = stalled ? 0U : USART_SR_TXE;
+}
+
+uint32_t host_usart_read_sr(void)
+{
+    ++host_usart_sr_reads;
+    usart_sr_read = 1;
+    return USART1->SR;
+}
+
+uint32_t host_usart_read_dr(void)
+{
+    ++host_usart_dr_reads;
+    host_usart_dr_cr1 = USART1->CR1;
+    USART1->SR &= ~USART_SR_RXNE;
+    if (usart_sr_read)
+        USART1->SR &= ~(USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE);
+    usart_sr_read = 0;
+    return USART1->DR;
+}
+
+void host_usart_receive(uint8_t byte, uint32_t sr)
+{
+    usart_sr_read = 0;
+    USART1->DR = byte;
+    USART1->SR = sr;
+    USART1_IRQHandler();
 }
 
 int host_usart_step(void)
@@ -80,7 +109,7 @@ unsigned host_flash_corrupt_program, host_flash_fail_program;
 uint32_t host_flash_last_erase, host_flash_last_program;
 int host_flash_locked = 1, host_flash_fail_unlock, host_flash_fail_erase;
 int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
-unsigned host_heat_off_writes, host_flash_heat_off_writes_at_erase;
+unsigned host_heat_on_writes, host_heat_off_writes, host_flash_heat_off_writes_at_erase;
 void (*host_flash_power_cut)(void);
 
 void host_flash_reset_controller(void)
@@ -188,9 +217,11 @@ void HAL_Delay(uint32_t ms) { host_tick += ms; }
 void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *config) {}
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState state)
 {
-    if (state == GPIO_PIN_SET)
+    if (state == GPIO_PIN_SET) {
+        if (port == HEAT_CTRL_GPIO_Port && pin == HEAT_CTRL_Pin)
+            ++host_heat_on_writes;
         port->ODR |= pin;
-    else {
+    } else {
         if (port == LCD_E_GPIO_Port && pin == LCD_E_Pin && (port->ODR & pin))
             lcd_latch();
         if (port == HEAT_CTRL_GPIO_Port && pin == HEAT_CTRL_Pin)

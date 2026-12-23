@@ -59,6 +59,11 @@ extern USART_TypeDef host_usart1;
 #define USART1 (&host_usart1)
 #define USART1_IRQn 37
 #define __NVIC_PRIO_BITS 4U
+#define USART_SR_PE (1U << 0)
+#define USART_SR_FE (1U << 1)
+#define USART_SR_NE (1U << 2)
+#define USART_SR_ORE (1U << 3)
+#define USART_SR_RXNE (1U << 5)
 #define USART_SR_TXE (1U << 7)
 #define USART_CR1_RE (1U << 2)
 #define USART_CR1_TE (1U << 3)
@@ -93,6 +98,13 @@ extern unsigned host_usart_priority;
 extern int host_usart_irq_enabled;
 void host_usart_stall(int stalled);
 int host_usart_step(void);
+void host_usart_receive(uint8_t byte, uint32_t sr);
+extern unsigned host_usart_sr_reads, host_usart_dr_reads;
+extern uint32_t host_usart_dr_cr1;
+uint32_t host_usart_read_sr(void);
+uint32_t host_usart_read_dr(void);
+#define SERIAL_READ_SR() host_usart_read_sr()
+#define SERIAL_READ_DR() host_usart_read_dr()
 void NVIC_DisableIRQ(int irq);
 void NVIC_ClearPendingIRQ(int irq);
 void NVIC_SetPriority(int irq, unsigned priority);
@@ -112,7 +124,7 @@ extern unsigned host_flash_corrupt_program, host_flash_fail_program;
 extern uint32_t host_flash_last_erase, host_flash_last_program;
 extern int host_flash_locked, host_flash_fail_unlock, host_flash_fail_erase;
 extern int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
-extern unsigned host_heat_off_writes, host_flash_heat_off_writes_at_erase;
+extern unsigned host_heat_on_writes, host_heat_off_writes, host_flash_heat_off_writes_at_erase;
 extern void (*host_flash_power_cut)(void);
 void host_flash_reset_controller(void);
 const uint8_t *host_flash_address(uint32_t address);

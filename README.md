@@ -59,11 +59,12 @@ firmware; see NOTICE and LICENSE.
   within 2 C of the target and the cold junction reading is valid and within its limit. The supervisor allows one
   hour from START HOLD plus the set time. When the countdown finishes, the hold ends with three long beeps.
   Manual fan ON applies while idle and resumes when a hold or profile ends normally.
-- A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
+- A serial log at 115200 baud, 8N1, with one row a second plus lines starting `#` for boot, reset reason,
   stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
   the fault. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
   also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
-  that, and a read error ends it with one `#` line. Nothing sent to the oven is read.
+  that, and a read error ends it with one `#` line. Send `help` or `?` followed by CR or LF to see the
+  command list. Replies end with `# ok` or `# error: <reason>`. Send CAN (0x18) then LF to flush a partial line.
 
 ## What does not work yet, or is not known
 
@@ -71,11 +72,11 @@ firmware; see NOTICE and LICENSE.
   are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
   run, and only attended.
 - The temperature shown is at the air sensors, not on the board.
-- The serial output pin, PA9, comes from documents and has not been confirmed on a real T-962 V2 board. Measure the
+- The serial pins, PA9 (TX) and PA10 (RX), have not been confirmed on a real T-962 V2 board. Measure the
   connector's voltage and isolation before connecting anything to it.
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
   timing, the serial port, the sensors and calibration.
-- No serial commands, and no way to import or export profiles.
+- Serial commands other than `help` and `?` are pending, including profile import and export.
 - The files under docs/ describe the original firmware and have not been updated. Where they differ, this file and the
   code are right.
 

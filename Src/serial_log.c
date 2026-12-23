@@ -7,6 +7,14 @@
 
 #define TX_SIZE 256U
 #define TX_MASK (TX_SIZE - 1U)
+#define RX_SIZE 512U
+#define RX_MASK (RX_SIZE - 1U)
+#define RX_ERRORS (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
+#define RX_BAD_BYTE (USART_SR_NE | USART_SR_FE | USART_SR_PE)
+#ifndef SERIAL_READ_SR
+#define SERIAL_READ_SR() (USART1->SR)
+#define SERIAL_READ_DR() (USART1->DR)
+#endif
 #define EVENT_COUNT 32U
 #define SAFETY_RESERVE 16U
 #define LOG_HEADER "# Time, Temp0, Temp1, Temp2, Temp3, Set, Actual, Heat, Fan, ColdJ, Mode\n"
@@ -25,11 +33,17 @@ typedef struct {
 
 static char tx[TX_SIZE];
 static volatile unsigned head, tail;
+static uint8_t rx[RX_SIZE];
+static volatile unsigned rx_head, rx_tail;
+static uint32_t rx_last_tick;
+static bool rx_open;
 static log_event_t events[EVENT_COUNT];
 static unsigned event_head, event_tail, event_used, boot_step;
 static bool event_overflow, dump_failed;
 static uint16_t dump_offset;
 static uint32_t mode_start, last_row;
+static bool row_pending;
+static char row[80];
 static log_mode_t mode;
 
 static unsigned tx_free(void)
@@ -59,9 +73,60 @@ static bool enqueue_text(const char *line)
     return enqueue(line, strlen(line));
 }
 
+bool serial_log_reply_line(const char *line)
+{
+    return !row_pending && enqueue_text(line);
+}
+
+unsigned serial_rx_pending(void)
+{
+    unsigned count = rx_head - rx_tail;
+    __DMB();
+    return count;
+}
+
+uint8_t serial_rx_read(void)
+{
+    unsigned next = rx_tail;
+    uint8_t byte = rx[next & RX_MASK];
+    __DMB();
+    rx_tail = next + 1U;
+    return byte;
+}
+
+static void receive(uint8_t byte)
+{
+    unsigned next = rx_head;
+    unsigned free = RX_SIZE - (next - rx_tail);
+    if (!free)
+        return;
+    /* Reserve the final slot to mark the first byte lost to overflow. */
+    rx[next & RX_MASK] = free == 1U ? 0U : byte;
+    __DMB();
+    rx_head = next + 1U;
+}
+
 void USART1_IRQHandler(void)
 {
-    if (tail != head && (USART1->CR1 & USART_CR1_TXEIE) && (USART1->SR & USART_SR_TXE)) {
+    uint32_t sr = SERIAL_READ_SR();
+    if (sr & (USART_SR_RXNE | RX_ERRORS)) {
+        uint8_t byte = (uint8_t)SERIAL_READ_DR();
+        uint32_t now = HAL_GetTick();
+        /* The 10 s gap is the requirement. Keep the line open but damage it. */
+        if (rx_open && now - rx_last_tick >= 10000U)
+            receive(0U);
+        rx_last_tick = now;
+        if ((sr & USART_SR_RXNE) && !(sr & RX_BAD_BYTE)) {
+            receive(byte);
+            rx_open = byte != '\r' && byte != '\n';
+        }
+        /* With ORE the byte in DR predates the loss, even if it ended a line. */
+        if (sr & RX_ERRORS) {
+            receive(0U);
+            rx_open = true;
+        }
+    }
+    if (tail != head && (USART1->CR1 & USART_CR1_TXEIE) && (sr & USART_SR_TXE)) {
         USART1->DR = (uint8_t)tx[tail];
         tail = (tail + 1U) & TX_MASK;
     }
@@ -80,13 +145,17 @@ void serial_log_init(uint32_t now)
     USART1->BRR = (8000000U + 115200U / 2U) / 115200U;
 
     head = tail = 0;
+    rx_head = rx_tail = 0;
+    rx_open = row_pending = false;
     event_head = event_tail = event_used = boot_step = 0;
     event_overflow = dump_failed = false;
     dump_offset = 0;
     mode_start = last_row = now;
     mode = STANDBY;
 
-    USART1->CR1 = USART_CR1_UE | USART_CR1_TE;
+    (void)SERIAL_READ_SR();
+    (void)SERIAL_READ_DR();
+    USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
     NVIC_ClearPendingIRQ(USART1_IRQn);
     NVIC_SetPriority(USART1_IRQn, (1U << __NVIC_PRIO_BITS) - 1U);
     NVIC_EnableIRQ(USART1_IRQn);
@@ -196,11 +265,11 @@ static void decimal(char out[8], int16_t value)
     snprintf(out, 8, "%s%u.%u", value < 0 ? "-" : "", magnitude / 10U, magnitude % 10U);
 }
 
-static void send_row(uint32_t now, const profile_status_t *profile)
+static void format_row(uint32_t now, const profile_status_t *profile)
 {
     static const char *const mode_names[] = {"STANDBY", "BAKE", "REFLOW"};
     const app_temps_t *temps = &app_get_status()->temps;
-    char left[8], right[8], average[8], cj[8], line[80];
+    char left[8], right[8], average[8], cj[8];
     int sum = temps->left_c_x10 + temps->right_c_x10;
     int target = mode == REFLOW ? profile->current_target_c_x10 :
                  mode == BAKE ? settings_get()->hold_target_c_x10 : 0;
@@ -209,12 +278,11 @@ static void send_row(uint32_t now, const profile_status_t *profile)
     decimal(right, temps->right_c_x10);
     decimal(average, (sum + (sum < 0 ? -1 : 1)) / 2);
     decimal(cj, temps->cj_c_x10);
-    snprintf(line, sizeof line, "%lu.%lu,%s,%s,0.0,0.0,%d,%s,%u,%u,%s,%s\n",
+    snprintf(row, sizeof row, "%lu.%lu,%s,%s,0.0,0.0,%d,%s,%u,%u,%s,%s\n",
              elapsed / 1000U, elapsed / 100U % 10U, left, right,
              (target + (target < 0 ? -5 : 5)) / 10, average,
              HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin ? 255U : 0U,
              FAN_CTRL_GPIO_Port->ODR & FAN_CTRL_Pin ? 255U : 0U, cj, mode_names[mode]);
-    enqueue_text(line);
 }
 
 static void send_dump_chunk(void)
@@ -260,10 +328,13 @@ void serial_log_task(uint32_t now, bool eeprom_time)
     uint32_t row_periods = (now - last_row) / 1000U;
     if (row_periods) {
         last_row += row_periods * 1000U;
-        if (events_sent)
-            send_row(now, profiles_get_status());
+        /* Keep the latest due row when TX is busy. Give it room to catch up. */
+        format_row(now, profiles_get_status());
+        row_pending = true;
     }
-    if (events_sent && eeprom_time && mode == STANDBY &&
+    if (events_sent && row_pending)
+        row_pending = !enqueue_text(row);
+    if (events_sent && !row_pending && eeprom_time && mode == STANDBY &&
         supervisor_stop()->cause == STOP_NONE && !dump_failed)
         send_dump_chunk();
 }

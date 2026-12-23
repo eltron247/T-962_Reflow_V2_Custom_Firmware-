@@ -1,5 +1,7 @@
 #include "app.h"
+#include "commands.h"
 #include "serial_log.h"
+#include "settings.h"
 #include "storage.h"
 #include "test.h"
 #include <ctype.h>
@@ -20,8 +22,8 @@ static void check_uart(void)
 {
     CHECK(RCC->APB2ENR & RCC_APB2ENR_USART1EN);
     CHECK(USART1->BRR == 69 && USART1->CR2 == 0 && USART1->CR3 == 0);
-    CHECK((USART1->CR1 & ~USART_CR1_TXEIE) == (USART_CR1_TE | USART_CR1_UE));
-    CHECK(!(USART1->CR1 & (USART_CR1_RE | USART_CR1_RXNEIE)));
+    CHECK((USART1->CR1 & ~USART_CR1_TXEIE) ==
+          (USART_CR1_TE | USART_CR1_UE | USART_CR1_RE | USART_CR1_RXNEIE));
     CHECK(host_usart_irq_enabled && host_usart_priority == 15);
 }
 
@@ -467,6 +469,378 @@ static void custom_profile_start_names(void)
     check_profile_start_name(START "SAC305\n");
 }
 
+#define DAMAGED "# error: damaged line\n"
+#define LONG "# error: line too long\n"
+#define UNKNOWN "# error: unknown command\n"
+#define RX_ERRORS (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
+static const char help_reply[] =
+    "# help ?\n# about\n# values\n# list profiles\n# list settings\n"
+    "# select profile <id>\n# reflow\n# bake <C> [seconds]\n# stop\n# quiet\n"
+    "# setting <id> <value>\n# dump profile <id>\n# export profile <id>\n"
+    "# import profile <slot> t,t,...\n# import steps <slot> t/s,t/s,...\n"
+    "# name profile <slot> <text>\n# backup\n# eeprom dump\n# ok\n";
+
+static void rx(uint8_t byte, uint32_t sr)
+{
+    unsigned sr_reads = host_usart_sr_reads, dr_reads = host_usart_dr_reads;
+    host_usart_receive(byte, sr);
+    CHECK(host_usart_sr_reads == sr_reads + 1U);
+    CHECK(host_usart_dr_reads == dr_reads + !!(sr & (USART_SR_RXNE | RX_ERRORS)));
+    CHECK(!(USART1->SR & (USART_SR_RXNE | RX_ERRORS)));
+}
+
+static void send(const char *bytes)
+{
+    for (; *bytes; ++bytes)
+        rx((uint8_t)*bytes, USART_SR_RXNE);
+}
+
+static void clear_wire(void)
+{
+    wire_len = 0;
+    wire[0] = '\0';
+}
+
+static void passes(unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        task_at(host_tick);
+        drain();
+    }
+}
+
+static void ready(void)
+{
+    boot(RCC_CSR_PORRSTF, false);
+    CHECK(!commands_heat_start_allowed());
+    passes(40);
+    CHECK(parse_capture(NULL, 0, 0).dumped == 256);
+    clear_wire();
+}
+
+static void expect_reply(const char *expected)
+{
+    passes(25);
+    CHECK(!strcmp(wire, expected));
+    CHECK(serial_rx_pending() == 0);
+    clear_wire();
+}
+
+static void line_rules(void)
+{
+    ready();
+    send("hel");
+    expect_reply("");
+    send("p\r\n?\n");
+    passes(1);
+    CHECK(!commands_heat_start_allowed() && wire_len == 0);
+    CHECK(serial_rx_pending() == 3);
+    for (const char *p = help_reply; *p;) {
+        const char *end = strchr(p, '\n') + 1;
+        passes(1);
+        CHECK(wire_len == (size_t)(end - help_reply));
+        CHECK_BYTES(wire, help_reply, wire_len);
+        CHECK(serial_rx_pending() == 3);
+        p = end;
+    }
+    clear_wire();
+    passes(1);
+    CHECK(commands_heat_start_allowed() && wire_len == 0);
+    expect_reply(help_reply);
+    send("\r\n\n");
+    expect_reply("");
+
+    send("Help\n help\nhelp \nhelp ?\nhelp  ?\n??\nbake 150 60\n");
+    expect_reply(UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN);
+    for (unsigned i = 0; i < 250; ++i)
+        send("x");
+    send("\n");
+    expect_reply(UNKNOWN);
+    for (unsigned i = 0; i < 251; ++i)
+        send("x");
+    send("\n");
+    expect_reply(LONG);
+    for (unsigned i = 0; i < 251; ++i)
+        send("x");
+    send("\x18\n");
+    expect_reply(DAMAGED);
+    for (unsigned i = 0; i <= UINT8_MAX; ++i) {
+        if ((i >= 0x20 && i <= 0x7E) || i == '\r' || i == '\n')
+            continue;
+        rx((uint8_t)i, USART_SR_RXNE);
+        send("\n");
+        expect_reply(DAMAGED);
+    }
+    send("hel\x18\np\n");
+    expect_reply(DAMAGED UNKNOWN);
+
+    ready();
+    send("\n?");
+    expect_reply("");
+    send("\n");
+    expect_reply(help_reply);
+    CHECK(commands_heat_start_allowed());
+    commands_init();
+    CHECK(!commands_heat_start_allowed());
+}
+
+static void rx_faults(void)
+{
+    ready();
+    (void)host_usart_read_dr();
+    USART1->DR = '?';
+    USART1->SR = USART_SR_RXNE | RX_ERRORS;
+    unsigned sr_reads = host_usart_sr_reads, dr_reads = host_usart_dr_reads;
+    serial_log_init(host_tick);
+    CHECK(host_usart_sr_reads == sr_reads + 1U && host_usart_dr_reads == dr_reads + 1U);
+    CHECK(!(host_usart_dr_cr1 & (USART_CR1_RE | USART_CR1_RXNEIE)));
+    CHECK(!(USART1->SR & (USART_SR_RXNE | RX_ERRORS)));
+    passes(40);
+    clear_wire();
+    send("\n");
+    expect_reply("");
+    rx('?', 0);
+    send("\n");
+    expect_reply("");
+
+    const uint32_t errors[] = {USART_SR_NE, USART_SR_FE, USART_SR_PE};
+    for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; ++i) {
+        rx('\n', errors[i]); /* Error with no new byte in DR. */
+        send("\n");
+        expect_reply(DAMAGED);
+        send("help");
+        rx('\n', USART_SR_RXNE | errors[i]); /* Bad delimiter must be discarded. */
+        expect_reply("");
+        send("\n");
+        expect_reply(DAMAGED);
+    }
+    send("help");
+    rx('\n', USART_SR_RXNE | USART_SR_ORE | USART_SR_FE);
+    expect_reply("");
+    send("\n");
+    expect_reply(DAMAGED);
+}
+
+static void rx_overrun_and_full(void)
+{
+    ready();
+    send("help");
+    rx('\r', USART_SR_RXNE | USART_SR_ORE);
+    send("\n");
+    passes(45);
+    CHECK(!strncmp(wire, help_reply, sizeof help_reply - 1));
+    CHECK(!strcmp(wire + sizeof help_reply - 1, DAMAGED));
+    clear_wire();
+
+    send("help");
+    rx('\n', USART_SR_ORE);
+    expect_reply("");
+    send("\n");
+    expect_reply(DAMAGED);
+    send("hel");
+    rx('p', USART_SR_RXNE | USART_SR_ORE);
+    send("\n");
+    expect_reply(DAMAGED);
+
+    for (unsigned i = 0; i < 506; ++i)
+        send("x");
+    send("\nhelp\nx\n");
+    CHECK(serial_rx_pending() == 512);
+    expect_reply(LONG);
+    send("\n");
+    expect_reply(DAMAGED);
+    send("?\n");
+    expect_reply(help_reply);
+}
+
+static void expect_row_reply(const char *expected)
+{
+    passes(25);
+    char *end = strchr(wire, '\n');
+    CHECK(end && !strcmp(end + 1, expected));
+    *end = '\0';
+    parse_row(wire, NULL);
+    clear_wire();
+}
+
+static void stale_lines(void)
+{
+    ready();
+    host_tick = 1U;
+    send("hel");
+    host_tick += 9999U;
+    send("p\n");
+    expect_row_reply(help_reply);
+    host_tick += 10000U;
+    send("?\n");
+    expect_row_reply(help_reply);
+
+    host_tick += 10000U;
+    send("hel");
+    host_tick += 10000U;
+    send("p\n");
+    expect_row_reply(DAMAGED);
+
+    host_tick = UINT32_MAX - 5000U;
+    send("hel");
+    host_tick = 4999U;
+    send("p\n");
+    expect_row_reply(DAMAGED);
+    send("help");
+    host_tick += 10000U;
+    send("\n");
+    expect_row_reply(DAMAGED);
+}
+
+static void reply_pressure(void)
+{
+    ready();
+    char full[256];
+    memset(full, 'x', sizeof full);
+    full[0] = '#';
+    full[1] = ' ';
+    full[254] = '\n';
+    full[255] = '\0';
+    CHECK(serial_log_reply_line(full));
+    host_usart_stall(true);
+    send("bake\n?");
+    rx('\n', USART_SR_RXNE | USART_SR_TXE);
+    CHECK(USART1->DR == '#'); /* Simultaneous RX and TX. */
+    wire[wire_len++] = (char)USART1->DR;
+    for (unsigned i = 0; i < 10; ++i)
+        task_at(1000);
+    CHECK(serial_rx_pending() == 2);
+    CHECK(host_usart_step() == -1);
+    host_usart_stall(false);
+
+    /* Free TX space more slowly than a reply line needs it. */
+    while (wire_len < 255U) {
+        int byte = host_usart_step();
+        CHECK(byte >= 0);
+        wire[wire_len++] = (char)byte;
+        task_at(1000);
+    }
+    CHECK_BYTES(wire, full, 255);
+    passes(25);
+    char *row = wire + 255;
+    char *end = strchr(row, '\n');
+    CHECK(end);
+    *end = '\0';
+    parse_row(row, NULL);
+    CHECK(!strncmp(end + 1, UNKNOWN, sizeof UNKNOWN - 1));
+    CHECK(!strcmp(end + sizeof UNKNOWN, help_reply));
+    CHECK(!serial_rx_pending());
+}
+
+static uint32_t rng = 0xD1A5962U;
+static uint32_t random_word(void)
+{
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return rng;
+}
+
+static void cadence_pass(void)
+{
+    uint32_t now = host_tick + 10U;
+    unsigned before = host_adc_polls;
+    IWDG->KR = 0;
+    task_at(now);
+    CHECK(host_tick == now);
+    CHECK(host_adc_polls - before == (now % 250U == 0 ? 3U : 0U));
+    CHECK(IWDG->KR == (now % 250U == 0 ? 0xAAAAU : 0U));
+    CHECK(!output(HEAT_CTRL_Pin) && !app_get_status()->heat_output_on);
+    drain();
+}
+
+static void seeded_lines(void)
+{
+    ready();
+    uint8_t flash[sizeof host_flash], eeprom[sizeof host_eeprom];
+    unsigned writes = host_flash_programs, erases = host_flash_erases, heat = host_heat_on_writes;
+    unsigned rows = 0;
+    settings_data_t settings;
+    memcpy(flash, host_flash, sizeof flash);
+    memcpy(eeprom, host_eeprom, sizeof eeprom);
+    memcpy(&settings, settings_get(), sizeof settings);
+
+    for (unsigned i = 0; i < 4096; ++i) {
+        const char *expected = UNKNOWN;
+        const char *base = "bake 150 60";
+        unsigned index = random_word() % strlen(base);
+        unsigned mutation = random_word() % 8;
+        switch (mutation) {
+        case 0: /* Valid diagnostic command among the mutations. */
+            send("?");
+            expected = help_reply;
+            break;
+        case 1: /* Lost or substituted character without status flags. */
+        case 2:
+            for (unsigned j = 0; base[j]; ++j) {
+                if (j != index)
+                    rx((uint8_t)base[j], USART_SR_RXNE);
+                else if (mutation == 2)
+                    send("x");
+            }
+            break;
+        case 3: /* Cut text or merge with a neighbouring command. */
+            for (unsigned j = 0; j <= index; ++j)
+                rx((uint8_t)base[j], USART_SR_RXNE);
+            if (random_word() & 1U)
+                send("help");
+            break;
+        case 4:
+            send("hel");
+            rx('p', USART_SR_RXNE | (1U << (random_word() % 4)));
+            expected = DAMAGED;
+            break;
+        case 5:
+            send("help");
+            rx((uint8_t)(0x7FU + random_word() % 129U), USART_SR_RXNE);
+            expected = DAMAGED;
+            break;
+        case 6:
+            for (unsigned j = 0, len = 251U + random_word() % 250U; j < len; ++j)
+                rx((uint8_t)(' ' + random_word() % 95U), USART_SR_RXNE);
+            expected = LONG;
+            break;
+        case 7:
+            rx('\n', 1U << (random_word() % 4));
+            expected = DAMAGED;
+            break;
+        }
+        if (random_word() & 1U)
+            cadence_pass();
+        send(random_word() & 1U ? "\r\n" : "\n");
+        const char *next = expected;
+        for (unsigned pass = 0; pass < 24; ++pass)
+            cadence_pass();
+        for (char *p = wire; *p;) {
+            char *end = strchr(p, '\n');
+            CHECK(end && end != p);
+            if (*p == '#') {
+                size_t length = (size_t)(end + 1 - p);
+                CHECK(!strncmp(p, next, length));
+                next += length;
+            } else {
+                *end = '\0';
+                parse_row(p, NULL);
+                ++rows;
+            }
+            p = end + 1;
+        }
+        CHECK(!*next && !serial_rx_pending());
+        CHECK_BYTES(settings_get(), &settings, sizeof settings);
+        CHECK_BYTES(host_flash, flash, sizeof flash);
+        CHECK_BYTES(host_eeprom, eeprom, sizeof eeprom);
+        CHECK(host_flash_programs == writes && host_flash_erases == erases && !host_eeprom_writes);
+        CHECK(host_heat_on_writes == heat);
+        CHECK(rows == host_tick / 1000U);
+        clear_wire();
+    }
+}
+
 int main(void)
 {
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
@@ -477,5 +851,11 @@ int main(void)
     failed |= test_case("EEPROM read error is reported once", dump_nack);
     failed |= test_case("EEPROM timeout is bounded and reported once", dump_timeout);
     failed |= test_case("serial names custom profiles CUSTOM 1 and built-in SAC305", custom_profile_start_names);
+    failed |= test_case("serial line boundaries, grammar, lengths and one reply line per pass", line_rules);
+    failed |= test_case("USART clears stale state and discards bad or stale DR", rx_faults);
+    failed |= test_case("USART overrun order, RX overflow marker and recovery", rx_overrun_and_full);
+    failed |= test_case("partial lines expire at 10 seconds, including tick wrap", stale_lines);
+    failed |= test_case("TX stall protects whole replies and gives rows priority", reply_pressure);
+    failed |= test_case("4096 seeded serial mutations preserve control cadence and stored data", seeded_lines);
     return failed;
 }

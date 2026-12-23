@@ -1,5 +1,6 @@
 #include "app.h"
 #include "board.h"
+#include "commands.h"
 #include "control.h"
 #include "faults.h"
 #include "profiles.h"
@@ -316,7 +317,6 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         app_clear_bake();
         app_run_trace_finish(now_ms, 0U);
         g_run_summary_cooling = 0U;
-        g_run_trace.completed = 0U;
         g_app.fan_forced_on = 0U;
         g_app.control_enabled = 0U;
         g_app.control_heat_request = 0U;
@@ -551,6 +551,7 @@ void app_init(void)
     sensors_filter_reset();
     g_last_temp_update_ms = HAL_GetTick();
     serial_log_init(g_last_temp_update_ms);
+    commands_init();
     bool factory_reset = supervisor_init(g_last_temp_update_ms);
     settings_save_result_t reset_result = factory_reset ? app_factory_reset() : SETTINGS_SAVE_UNCHANGED;
     settings = settings_get();
@@ -572,6 +573,7 @@ void app_task(uint32_t now_ms)
     uint32_t now = HAL_GetTick();
     /* Leave time for the EEPROM read and main's next 10 ms poll. */
     serial_log_task(now, now - g_last_temp_update_ms < APP_TEMP_UPDATE_MS - STORAGE_DUMP_BUDGET_MS - 10U);
+    commands_task();
 }
 
 const app_status_t *app_get_status(void)

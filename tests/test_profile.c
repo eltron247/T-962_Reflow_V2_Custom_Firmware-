@@ -1435,7 +1435,7 @@ static void cooling_summary_ends_on_stop(void)
     const app_run_trace_t *trace = app_get_run_trace();
     host_adc_fail[6] = 1;
     cycles(3);
-    CHECK(supervisor_stop()->cause == STOP_CJ && !trace->completed);
+    CHECK(supervisor_stop()->cause == STOP_CJ && trace->completed);
     host_adc_fail[6] = 0;
     cycles(1);
     CHECK(supervisor_stop()->ready);
@@ -1813,7 +1813,7 @@ int main(void)
     failed |= test_case("cooling summary follows valid samples and updates only the header", cooling_summary);
     failed |= test_case("starting a hold ends the cooling summary", cooling_summary_ends_on_hold);
     failed |= test_case("new runs replace the cooling summary and aborts leave none", cooling_summary_ends_on_run_or_abort);
-    failed |= test_case("a stop ends the cooling summary", cooling_summary_ends_on_stop);
+    failed |= test_case("a stop ends the cooling summary and preserves the completed run", cooling_summary_ends_on_stop);
     failed |= test_case("factory reset clears the cooling summary", cooling_summary_ends_on_factory_reset);
     failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
     failed |= test_case("run summary credits full late control intervals", jittered_run_summary);
