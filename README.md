@@ -13,16 +13,18 @@ firmware; see NOTICE and LICENSE.
 
 - Built-in reflow profiles, one custom profile and a manual temperature hold, on three buttons and the LCD.
 - One safety supervisor is the only code that turns the heater on. It latches a stop, turns the heater off, runs the
-  fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above what was asked for; it
+  fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
   sides disagree; a sensor or the cold junction fails; or a run lasts too long.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
   oven starts idle and shows why.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
+- OK pressed again within a second does not start or resume heating. Stopping is never delayed.
 - A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
-  stops and acknowledgements. Once after each boot it also prints the 256 bytes of the EEPROM in hex, so the factory
-  data can be saved. Nothing sent to the oven is read.
+  stops and acknowledgements. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
+  also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
+  that, and a read error ends it with one `#` line. Nothing sent to the oven is read.
 
 ## What does not work yet, or is not known
 
@@ -47,7 +49,8 @@ You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). Point CR
     make test                                     # host tests, no hardware needed
     make clean
 
-The program must stay under 60 KB; the last 4 KB of a 64 KB part are reserved for settings and profiles.
+The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it,
+profiles do not use theirs yet.
 
 ## Factory firmware
 
