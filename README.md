@@ -31,8 +31,8 @@ firmware; see NOTICE and LICENSE.
   Both save immediately and respect the one-to-eight-step limits. CURVE profiles offer POINT, TEMP and BACK
   and keep their 10 s spacing. A stop or the UP+DOWN service shortcut cancels the value currently being edited.
 - The eight custom profiles share two flash pages at 0x0800F800 and 0x0800FC00. NOT SAVED means the edit
-  remains available for the session. Service RESTORE 8 PROFILES restores CUSTOM 1 through CUSTOM 8.
-  Factory reset also selects SAC305. The LCD displays profile names in capitals.
+  remains available for the session. Factory reset restores all eight custom profiles and selects SAC305.
+  The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The serial Set column
   shows the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the

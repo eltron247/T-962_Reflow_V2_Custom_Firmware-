@@ -51,7 +51,6 @@ typedef enum
   UI_PAGE_GRAPH_TIME_SCALE,
   UI_PAGE_CONTROL,
   UI_PAGE_FAN,
-  UI_PAGE_PROFILE_DEFAULTS,
   UI_PAGE_FACTORY_RESET,
   UI_PAGE_COUNT
 } ui_page_t;
@@ -116,7 +115,6 @@ typedef enum
   UI_SERVICE_CAL,
   UI_SERVICE_MANUAL,
   UI_SERVICE_SETTINGS,
-  UI_SERVICE_PROFILE,
   UI_SERVICE_RESET,
   UI_SERVICE_COUNT
 } ui_service_item_t;
@@ -1578,7 +1576,6 @@ static const char *UI_GetServiceItemLabel(uint8_t item)
     case UI_SERVICE_CAL: return "CALIBRATION";
     case UI_SERVICE_MANUAL: return "MANUAL OUT";
     case UI_SERVICE_SETTINGS: return "SETTINGS";
-    case UI_SERVICE_PROFILE: return "RESTORE 8 PROFILES";
     case UI_SERVICE_RESET: return "FACTORY RESET";
     default: return "SERVICE";
   }
@@ -1592,7 +1589,6 @@ static uint8_t UI_GetServiceItemStartPage(uint8_t item)
     case UI_SERVICE_CAL: return (uint8_t)UI_PAGE_CALIB;
     case UI_SERVICE_MANUAL: return (uint8_t)UI_PAGE_CONTROL;
     case UI_SERVICE_SETTINGS: return (uint8_t)UI_PAGE_TARGET;
-    case UI_SERVICE_PROFILE: return (uint8_t)UI_PAGE_PROFILE_DEFAULTS;
     case UI_SERVICE_RESET: return (uint8_t)UI_PAGE_FACTORY_RESET;
     default: return (uint8_t)UI_PAGE_SERVICE;
   }
@@ -1623,8 +1619,6 @@ static uint8_t UI_GetServicePageGroup(uint8_t page)
     case UI_PAGE_GRAPH_TEMP_SCALE:
     case UI_PAGE_GRAPH_TIME_SCALE:
       return UI_SERVICE_SETTINGS;
-    case UI_PAGE_PROFILE_DEFAULTS:
-      return UI_SERVICE_PROFILE;
     case UI_PAGE_FACTORY_RESET:
       return UI_SERVICE_RESET;
     default:
@@ -1640,7 +1634,6 @@ static uint8_t UI_GetFirstServiceSubPage(uint8_t group)
     case UI_SERVICE_CAL:      return (uint8_t)UI_PAGE_CALIB;
     case UI_SERVICE_MANUAL:   return (uint8_t)UI_PAGE_CONTROL;
     case UI_SERVICE_SETTINGS: return (uint8_t)UI_PAGE_TARGET;
-    case UI_SERVICE_PROFILE:  return (uint8_t)UI_PAGE_PROFILE_DEFAULTS;
     case UI_SERVICE_RESET:    return (uint8_t)UI_PAGE_FACTORY_RESET;
     default:                  return (uint8_t)UI_PAGE_SERVICE;
   }
@@ -1654,7 +1647,6 @@ static uint8_t UI_GetLastServiceSubPage(uint8_t group)
     case UI_SERVICE_CAL:      return (uint8_t)UI_PAGE_CAL_RIGHT_GAIN;
     case UI_SERVICE_MANUAL:   return (uint8_t)UI_PAGE_FAN;
     case UI_SERVICE_SETTINGS: return (uint8_t)UI_PAGE_GRAPH_TIME_SCALE;
-    case UI_SERVICE_PROFILE:  return (uint8_t)UI_PAGE_PROFILE_DEFAULTS;
     case UI_SERVICE_RESET:    return (uint8_t)UI_PAGE_FACTORY_RESET;
     default:                  return (uint8_t)UI_PAGE_SERVICE;
   }
@@ -2149,12 +2141,6 @@ static void UI_Render(void)
       break;
     }
 
-    case UI_PAGE_PROFILE_DEFAULTS:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "RESTORE DEFAULTS");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK RESTORE");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "ALL 8 PROFILES");
-      break;
-
     default:
       break;
   }
@@ -2198,7 +2184,6 @@ static bool UI_IsServicePage(ui_page_t page)
     case UI_PAGE_GRAPH_TIME_SCALE:
     case UI_PAGE_CONTROL:
     case UI_PAGE_FAN:
-    case UI_PAGE_PROFILE_DEFAULTS:
     case UI_PAGE_FACTORY_RESET:
       return true;
 
@@ -3154,11 +3139,6 @@ void ui_task(uint32_t now_ms)
           UI_Render();
         break;
       }
-
-      case UI_PAGE_PROFILE_DEFAULTS:
-        UI_ReportSave(profiles_restore_defaults());
-        UI_Render();
-        break;
 
       default:
         SafeCopy3(g_ui.last_button, "OK ");

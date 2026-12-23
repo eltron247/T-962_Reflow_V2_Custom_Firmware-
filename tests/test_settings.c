@@ -1412,26 +1412,6 @@ static void editor_service(void)
     tap(OK_START_Pin);
     CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1010);
     editor_cycle_power();
-
-    service_menu();
-    tap(UP_Pin);
-    tap(UP_Pin);
-    CHECK(host_lcd[6][12] == 0x80); /* Inverted R. */
-    CHECK(host_lcd[6][12 + 17 * 6] == 0xb9); /* Final S fits. */
-    tap(OK_START_Pin); /* Restore page, then UP goes straight back to service. */
-    CHECK(host_lcd[0][0] == 0x7f && host_lcd[0][6] == 0x7f); /* RE */
-    CHECK(host_lcd[4][0] == 0x7e && host_lcd[4][24] == 0x36); /* ALL 8 */
-    tap(UP_Pin);
-    tap(OK_START_Pin);
-    tap(OK_START_Pin); /* Confirm restore. */
-    check_feedback(SETTINGS_SAVE_WRITTEN);
-    idle();
-    boot_app();
-    for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
-        profiles_select_slot(slot);
-        CHECK(profiles_get_profile()->count == 4);
-        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1200);
-    }
 }
 
 static void editor_cancel_point_and_time(void)
@@ -1460,6 +1440,43 @@ static void editor_cancel_point_and_time(void)
     CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 30000);
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
     idle_heat();
+}
+
+static void editor_service_requires_ok_release(void)
+{
+    editor_fixture(false, 3);
+    editor_open();
+    GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
+    step();
+    for (unsigned i = 0; i < 119; ++i)
+        step();
+    GPIOB->IDR &= ~OK_START_Pin; /* First sampled as the chord opens Service. */
+    step();
+    CHECK(host_lcd[0][12] == (uint8_t)~0x7f); /* Selected DIAGNOSTICS. */
+    button(UP_Pin | DOWN_Pin, false); /* Keep OK held through debounce. */
+    CHECK(host_lcd[0][12] == (uint8_t)~0x7f);
+    button(OK_START_Pin, false);
+    tap(OK_START_Pin);
+    CHECK(host_lcd[0][127] == 0); /* Diagnostics has no inverted menu row. */
+    CHECK(!storage_diag_has_run());
+    tap(OK_START_Pin);
+    CHECK(storage_diag_has_run());
+}
+
+static void editor_reopens_at_first_point(void)
+{
+    editor_fixture(false, 3);
+    editor_open();
+    tap(OK_START_Pin); /* Enter POINT. */
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    CHECK(profiles_get_edit_step() == 1);
+    tap(UP_Pin); /* BACK. */
+    tap(OK_START_Pin);
+    CHECK(profiles_get_edit_step() == 1);
+    tap(OK_START_Pin); /* EDIT again. */
+    editor_row(POINT, false);
+    CHECK(profiles_get_edit_step() == 0);
 }
 
 static void editor_curve_limits(void)
@@ -1924,6 +1941,94 @@ static void units_stop_restores(void)
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
 }
 
+static void check_service_records(const settings_data_t *settings, const profile_t *profile,
+                                  const uint8_t *flash)
+{
+    CHECK_BYTES(settings_get(), settings, sizeof *settings);
+    CHECK_BYTES(profiles_get_profile(), profile, sizeof *profile);
+    CHECK(app_get_status()->display_units_f == settings->display_units_f);
+    CHECK(control_get_status()->target_c_x10 == settings->hold_target_c_x10);
+    CHECK(control_get_status()->deadband_c_x10 == settings->control_deadband_c_x10);
+    CHECK(control_get_status()->cool_margin_c_x10 == settings->control_cool_margin_c_x10);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0 && host_eeprom_writes == 0);
+    CHECK_BYTES(host_flash, flash, HOST_FLASH_SIZE);
+    CHECK(host_resets == 0 && supervisor_stop()->cause == STOP_NONE);
+}
+
+static void service_two_presses(void)
+{
+    enum { DIAG, CAL, MANUAL, SETTINGS, RESET, GROUPS };
+    static const unsigned pages[] = {1, 5, 2, 8, 1};
+    static uint8_t flash[HOST_FLASH_SIZE];
+    static profile_t slots[PROFILE_CUSTOM_SLOTS];
+    editor_fixture(false, 3); /* Valid flash records with all eight slots non-default. */
+    change_settings(1);
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    idle();
+    boot_app();
+    settings_data_t settings = *settings_get();
+    snapshot_slots(slots);
+    profiles_select_slot(0);
+    memcpy(flash, host_flash, sizeof flash);
+
+    for (unsigned group = 0; group < GROUPS; ++group) {
+        for (unsigned entry = 0; entry <= pages[group]; ++entry) {
+            boot_app();
+            storage_diag_reset();
+            service_menu();
+            for (unsigned i = 0; i < group; ++i)
+                tap(DOWN_Pin);
+            if (entry) {
+                tap(OK_START_Pin);
+                for (unsigned i = 1; i < entry; ++i)
+                    tap(DOWN_Pin);
+            }
+
+            for (unsigned press = 0; press < 2; ++press) {
+                for (unsigned i = 0; i < 50; ++i)
+                    step(); /* Beyond the simulated start guard. */
+                tap(OK_START_Pin);
+
+                CHECK((control_get_status()->enabled != 0) ==
+                      (group == MANUAL && ((entry == 0 && press == 1) ||
+                                           (entry == 1 && press == 0))));
+                CHECK((app_get_status()->fan_forced_on != 0) ==
+                      (group == MANUAL && entry == 2 && press == 0));
+                CHECK(!profiles_get_status()->active);
+                CHECK((storage_diag_has_run() != 0) ==
+                      (group == DIAG && (entry != 0 || press == 1)));
+                check_service_records(&settings, &slots[0], flash);
+            }
+            if (control_get_status()->enabled)
+                app_toggle_heat_force(host_tick);
+            for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
+                profiles_select_slot(slot);
+                check_profile(&slots[slot]);
+            }
+        }
+    }
+
+    boot_app();
+    service_menu();
+    uint8_t first_row[sizeof host_lcd[0]];
+    memcpy(first_row, host_lcd[0], sizeof first_row);
+    for (unsigned i = 0; i < GROUPS; ++i)
+        tap(DOWN_Pin);
+    CHECK_BYTES(host_lcd[0], first_row, sizeof first_row);
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Factory Reset with BACK selected. */
+    tap(UP_Pin); /* Explicitly select RESET ALL. */
+    tap(OK_START_Pin);
+    CHECK(host_resets == 1);
+    boot_app();
+    CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_SAC305);
+    for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
+        profiles_select_slot(slot);
+        CHECK(profiles_get_profile()->count == 4);
+        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1200);
+    }
+}
+
 static void reset_through_buttons(settings_save_result_t result)
 {
     service_menu();
@@ -2062,8 +2167,11 @@ int main(void)
     failed |= test_case("POINT and unchanged TEMP or TIME never create a flash record", editor_no_record_on_unchanged_leave);
     failed |= test_case("unchanged TEMP and TIME retry a failed profile save", editor_retry_failed_save);
     failed |= test_case("editor save points write one record and survive reboot", profile_save_buttons);
-    failed |= test_case("editor refuses saves, rolls back on service entry and restores all eight slots", editor_service);
+    failed |= test_case("editor refuses saves and rolls back on service entry", editor_service);
     failed |= test_case("service shortcut cancels POINT and TIME even with OK held", editor_cancel_point_and_time);
+    failed |= test_case("service from editor requires OK release", editor_service_requires_ok_release);
+    failed |= test_case("EDIT reopens at the first point", editor_reopens_at_first_point);
+    failed |= test_case("service pages preserve records and expose existing OK actions", service_two_presses);
     failed |= test_case("curve edits clamp to whole degrees 1 through 260", editor_curve_limits);
     failed |= test_case("curve marker tracks point zero, temperature and the last point", editor_curve_pixels);
     failed |= test_case("step marker follows time changes and temperature uses display units", editor_step_pixels);
