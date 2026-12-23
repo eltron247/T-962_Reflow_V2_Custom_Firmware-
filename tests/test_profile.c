@@ -330,6 +330,38 @@ static void falling_fan(void)
     CHECK(!control_get_status()->fan_request);
 }
 
+static void toggle_service_menu(void)
+{
+    GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
+    advance(10);
+    cycles(5);
+    GPIOB->IDR |= UP_Pin | DOWN_Pin;
+    advance(30);
+}
+
+static void forced_fan_before_profile(void)
+{
+    readings(250);
+    app_init();
+    toggle_service_menu();
+    tap(DOWN_Pin);
+    tap(DOWN_Pin); /* MANUAL service group. */
+    tap(OK_START_Pin); /* CONTROL. */
+    tap(DOWN_Pin); /* MANUAL FAN. */
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(app_get_status()->fan_forced_on && fan() && !heat());
+
+    toggle_service_menu();
+    tap(OK_START_Pin); /* Built-in menu. */
+    tap(OK_START_Pin); /* Profile preview. */
+    cycles(2);
+    tap(OK_START_Pin); /* START. */
+    cycles(1);
+    CHECK(profiles_get_status()->active && app_get_status()->fan_forced_on);
+    CHECK(heat() && !fan() && supervisor_stop()->cause == STOP_NONE);
+}
+
 static void manual_hold(void)
 {
     readings(1000);
@@ -353,6 +385,24 @@ static void manual_hold(void)
     readings(1055);
     cycles(24);
     CHECK(!fan() && !heat());
+}
+
+static void supervisor_ignores_paused_heat_request(void)
+{
+    const supervisor_cycle_t cycle = {
+        .valid = {true, true}, .cj_valid = true, .heating = true,
+        .heat_request = true, .control_complete = true
+    };
+    supervisor_init(host_tick);
+    supervisor_begin_profile(host_tick, 1000, 30000);
+    supervisor_set_profile_paused(host_tick, true);
+    host_tick += 250U;
+    CHECK(!supervisor_step(host_tick, &cycle));
+    CHECK(!heat() && supervisor_stop()->cause == STOP_NONE);
+
+    supervisor_set_profile_paused(host_tick, false);
+    host_tick += 250U;
+    CHECK(supervisor_step(host_tick, &cycle) && heat());
 }
 
 static void independent_deadline(void)
@@ -548,7 +598,9 @@ int main(void)
     failed |= test_case("heater hysteresis follows a moving aim", profile_hysteresis);
     failed |= test_case("profile fan thresholds, output duty, and rising inhibit", profile_fan);
     failed |= test_case("fan hysteresis follows the falling setpoint", falling_fan);
+    failed |= test_case("manual fan override does not block profile heat", forced_fan_before_profile);
     failed |= test_case("manual heat and the configured fan deadband are preserved", manual_hold);
+    failed |= test_case("supervisor blocks a heat request while paused", supervisor_ignores_paused_heat_request);
     failed |= test_case("supervisor deadline survives restart requests and clamps length", independent_deadline);
     failed |= test_case("engine restart, longer curve and false pause cannot extend a live run", engine_cannot_extend_deadline);
     failed |= test_case("full clock waits and short pauses finish inside the supervisor deadline", healthy_deadline);
