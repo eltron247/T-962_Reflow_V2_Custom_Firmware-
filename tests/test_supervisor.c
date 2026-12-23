@@ -148,6 +148,8 @@ static void profile_buttons(void)
     tap(OK_START_Pin);
     CHECK(profiles_get_status()->paused && !heat());
     tap(OK_START_Pin);
+    cycles(3);
+    CHECK(profiles_get_status()->paused && !heat());
     tap(OK_START_Pin);
     cycles(3);
     CHECK(profiles_get_status()->paused && !heat());
