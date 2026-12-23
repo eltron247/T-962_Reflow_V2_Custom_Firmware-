@@ -2,6 +2,7 @@
 #define PROFILES_H
 
 #include <stdint.h>
+#include "storage.h"
 
 #define PROFILE_MAX_STEPS 5U
 #define PROFILE_MAX_STEP_SECONDS 600U
@@ -65,8 +66,8 @@ uint8_t profiles_get_edit_step(void);
 void profiles_adjust_edit_target_c_x10(int16_t delta_c_x10);
 void profiles_adjust_edit_duration_s(int16_t delta_s);
 void profiles_adjust_step_count(int8_t delta);
-void profiles_save(void);
-void profiles_restore_defaults(void);
+storage_save_result_t profiles_save(void);
+storage_save_result_t profiles_restore_defaults(void);
 void profiles_select_default(void);
 void profiles_select_builtin(profile_builtin_id_t builtin_id);
 const char *profiles_get_builtin_name(profile_builtin_id_t builtin_id);

@@ -1,7 +1,6 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 
-#include "main.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -17,6 +16,18 @@ bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BY
 #define SETTINGS_SLOT_B_ADDR 0x0800F400U
 #define SETTINGS_PAGE_SIZE   1024U
 #define SETTINGS_FLASH_BODY_SIZE 44U
+#define PROFILE_SLOT_A_ADDR 0x0800F800U
+#define PROFILE_SLOT_B_ADDR 0x0800FC00U
+#define PROFILE_FLASH_BODY_SIZE 34U
+
+typedef enum
+{
+    STORAGE_SAVE_FAILED,
+    STORAGE_SAVE_WRITTEN,
+    STORAGE_SAVE_UNCHANGED
+} storage_save_result_t;
+
+typedef bool (*storage_record_check_t)(const void *data);
 
 typedef struct
 {
@@ -34,9 +45,12 @@ typedef struct
 int storage_read_bytes(uint16_t base_addr, uint8_t *dst, uint32_t len);
 int storage_write_bytes(uint16_t base_addr, const uint8_t *src, uint32_t len);
 
-void storage_read_settings_page(uint32_t address, void *dst, uint32_t len);
-int storage_write_settings_page(uint32_t address, const void *body, uint32_t len,
-                                uint16_t valid_mark);
+bool storage_load_record(uint32_t slot_a, uint32_t version, void *data,
+                         storage_record_check_t check);
+storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
+                                          const void *data, storage_record_check_t check);
+int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
+                             uint16_t valid_mark);
 
 const storage_status_t *storage_get_status(void);
 void storage_diag_reset(void);

@@ -763,14 +763,16 @@ settings_save_result_t app_factory_reset(void)
     g_app.fan_forced_on = 0U;
 
     settings_set_defaults();
-    settings_save_result_t result = settings_save();
+    settings_save_result_t settings_result = settings_save();
 
-    profiles_restore_defaults();
+    storage_save_result_t profile_result = profiles_restore_defaults();
     profiles_select_saved();
 
     sensors_filter_reset();
 
     g_app.display_units_f = settings_get()->display_units_f;
     serial_log_mode_update(HAL_GetTick());
-    return result;
+    if (settings_result == SETTINGS_SAVE_FAILED || profile_result == STORAGE_SAVE_FAILED)
+        return SETTINGS_SAVE_FAILED;
+    return profile_result == STORAGE_SAVE_WRITTEN ? SETTINGS_SAVE_WRITTEN : settings_result;
 }

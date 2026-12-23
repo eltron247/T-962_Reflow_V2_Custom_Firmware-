@@ -80,17 +80,15 @@ static void cut_power(void)
     longjmp(power_cut, 1);
 }
 
-static void interrupt_save(unsigned operation)
+static void interrupt_save(unsigned operation, storage_save_result_t (*save)(void))
 {
     host_flash_power_cut = cut_power;
     host_flash_cut_at = operation;
     if (setjmp(power_cut) == 0) {
-        settings_save();
+        save();
         CHECK(0 && "save did not reach the selected operation");
     }
     CHECK(host_flash_ops == operation);
-    idle();
-    settings_init();
 }
 
 static void power_loss(void)
@@ -126,7 +124,9 @@ static void power_loss(void)
                 change_settings(generation);
                 host_flash_ops = 0;
                 host_flash_cut_erase_tail = erase_tail;
-                interrupt_save(operation);
+                interrupt_save(operation, settings_save);
+                idle();
+                settings_init();
                 bool committed = memcmp(page_at(target), after + (target - HOST_FLASH_BASE),
                                         RECORD_SIZE) == 0;
                 CHECK_BYTES(settings_get(), committed ? &next : &old, sizeof old);
@@ -191,12 +191,32 @@ static void newest_and_no_wear(void)
     CHECK(host_eeprom_reads == 0 && host_eeprom_writes == 0);
 }
 
+static void head_settings_record(void)
+{
+    /* HEAD v9 record, including the original CRC, independent of the live layout. */
+    static const uint8_t fixture[] = {
+        0x09,0x00,0x00,0x00, 0x07,0x00,0x00,0x00,
+        0xe5,0x03,0x00,0x00, 0xeb,0xff,0x00,0x00,
+        0xf4,0x03,0x00,0x00, 0x13,0x00,0xd2,0x04,
+        0x3e,0x00,0x78,0x00, 0x01,0x2d,0x03,0x0f,
+        0x12,0x00,0xa4,0x01, 0xfe,0xff,0x03,0x00,
+        0xdd,0xce,0x22,0x78, 0x5a,0xa5
+    };
+    memcpy(page_at(SETTINGS_SLOT_A_ADDR), fixture, sizeof fixture);
+    idle();
+    settings_init();
+    CHECK(settings_get()->hold_target_c_x10 == 1234);
+    CHECK(settings_get()->left_offset_c_x10 == -21);
+    CHECK_BYTES(settings_get(), fixture + 8, 32);
+    CHECK(settings_save() == SETTINGS_SAVE_UNCHANGED && host_flash_erases == 0);
+}
+
 static void check_refusal(uint32_t address)
 {
     uint8_t body[SETTINGS_FLASH_BODY_SIZE] = {0};
     uint8_t before[HOST_FLASH_SIZE];
     memcpy(before, host_flash, sizeof before);
-    CHECK(storage_write_settings_page(address, body, sizeof body, VALID_MARK) != 0);
+    CHECK(storage_write_flash_page(address, body, sizeof body, VALID_MARK) != 0);
     CHECK(host_flash_ops == 1); /* Only the defensive lock, even for a valid flash page. */
     CHECK(host_flash_erases == 0 && host_flash_programs == 0 && host_flash_locked);
     CHECK_BYTES(host_flash, before, sizeof before);
@@ -231,7 +251,11 @@ static void storage_guards(void)
     check_refusal(SETTINGS_SLOT_B_ADDR);
 
     idle();
-    check_refusal(0x0800F800U);
+    check_refusal(PROFILE_SLOT_A_ADDR);
+    idle();
+    check_refusal(PROFILE_SLOT_B_ADDR);
+    idle();
+    check_refusal(0x08010000U);
     idle();
     RCC->CR = RCC_CR_HSION;
     check_refusal(SETTINGS_SLOT_A_ADDR);
@@ -242,9 +266,14 @@ static void storage_guards(void)
     idle();
     uint8_t body[SETTINGS_FLASH_BODY_SIZE] = {0};
     unsigned off_writes = host_heat_off_writes;
-    CHECK(storage_write_settings_page(SETTINGS_SLOT_A_ADDR, body, sizeof body, VALID_MARK) == 0);
+    CHECK(storage_write_flash_page(SETTINGS_SLOT_A_ADDR, body, sizeof body, VALID_MARK) == 0);
     CHECK(host_flash_erases == 1 && host_flash_heat_low_at_erase);
     CHECK(host_flash_heat_off_writes_at_erase > off_writes && host_flash_locked);
+
+    uint8_t profile_body[PROFILE_FLASH_BODY_SIZE] = {0};
+    CHECK(storage_write_flash_page(SETTINGS_SLOT_A_ADDR, profile_body, sizeof profile_body, VALID_MARK) != 0);
+    CHECK(storage_write_flash_page(SETTINGS_SLOT_B_ADDR, profile_body, sizeof profile_body, VALID_MARK) != 0);
+    CHECK(host_flash_erases == 1);
 }
 
 static void failed_writes(void)
@@ -356,6 +385,195 @@ static void idle_heat(void)
 {
     CHECK(!profiles_get_status()->active && !control_get_status()->enabled);
     CHECK(!(HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin));
+}
+
+static void check_profile(const profile_t *expected)
+{
+    const profile_t *actual = profiles_get_profile();
+    CHECK(strcmp(actual->name, expected->name) == 0);
+    CHECK(actual->step_count == expected->step_count);
+    for (uint8_t i = 0; i < actual->step_count; ++i) {
+        CHECK(actual->steps[i].target_c_x10 == expected->steps[i].target_c_x10);
+        CHECK(actual->steps[i].duration_ms == expected->steps[i].duration_ms);
+    }
+    idle_heat();
+}
+
+static void change_profile(unsigned generation)
+{
+    profiles_adjust_step_count((generation % 2 == 0) ? -1 : 1);
+    for (uint8_t i = 0; i < profiles_get_profile()->step_count; ++i) {
+        profiles_set_edit_step(i);
+        profiles_adjust_edit_target_c_x10(15);
+        profiles_adjust_edit_duration_s(5);
+    }
+}
+
+static void profile_round_trip(void)
+{
+    boot_app();
+    profiles_adjust_step_count(1);
+    CHECK(profiles_get_profile()->steps[4].target_c_x10 == 300);
+    CHECK(profiles_get_profile()->steps[4].duration_ms == 5000);
+    profiles_set_edit_step(0);
+    profiles_adjust_edit_target_c_x10(1400);
+    profiles_adjust_edit_duration_s(510);
+    profile_t expected = *profiles_get_profile();
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    CHECK(host_flash_last_erase == PROFILE_SLOT_A_ADDR);
+    idle();
+    boot_app();
+    check_profile(&expected);
+    /* Delete and re-add a step with the same values. */
+    profiles_adjust_step_count(-1);
+    profiles_adjust_step_count(1);
+    CHECK(profiles_save() == STORAGE_SAVE_UNCHANGED);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
+    CHECK(profiles_save() == STORAGE_SAVE_FAILED);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    profiles_select_saved();
+    check_profile(&expected);
+}
+
+static void profile_power_loss(void)
+{
+    idle();
+    boot_app();
+    change_profile(1);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    uint32_t newest = PROFILE_SLOT_A_ADDR;
+    for (unsigned generation = 2; generation <= 4; ++generation) {
+        uint8_t before[HOST_FLASH_SIZE], after[HOST_FLASH_SIZE];
+        profile_t old = *profiles_get_profile();
+        uint32_t target = newest == PROFILE_SLOT_A_ADDR ? PROFILE_SLOT_B_ADDR : PROFILE_SLOT_A_ADDR;
+        page_at(target)[SETTINGS_PAGE_SIZE - 1U] = 0x11U;
+        memcpy(before, host_flash, sizeof before);
+
+        idle();
+        change_profile(generation);
+        profile_t next = *profiles_get_profile();
+        CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+        CHECK(host_flash_erases == 1 && host_flash_last_erase == target);
+        CHECK(host_flash_programs == PROFILE_FLASH_BODY_SIZE / 2U + 1U);
+        CHECK(host_flash_last_program == target + PROFILE_FLASH_BODY_SIZE);
+        unsigned operations = host_flash_ops;
+        memcpy(after, host_flash, sizeof after);
+
+        for (unsigned operation = 1; operation <= operations; ++operation) {
+            for (unsigned erase_tail = 0; erase_tail <= 1; ++erase_tail) {
+                memcpy(host_flash, before, sizeof before);
+                idle();
+                boot_app();
+                change_profile(generation);
+                host_flash_ops = 0;
+                host_flash_cut_erase_tail = erase_tail;
+                interrupt_save(operation, profiles_save);
+                idle();
+                boot_app();
+                bool committed = memcmp(page_at(target), after + (target - HOST_FLASH_BASE),
+                                        PROFILE_FLASH_BODY_SIZE + sizeof(uint16_t)) == 0;
+                check_profile(committed ? &next : &old);
+                CHECK_BYTES(page_at(newest), before + (newest - HOST_FLASH_BASE), SETTINGS_PAGE_SIZE);
+                CHECK_BYTES(host_flash, before, 2U * SETTINGS_PAGE_SIZE);
+            }
+        }
+        memcpy(host_flash, after, sizeof after);
+        boot_app();
+        check_profile(&next);
+        newest = target;
+    }
+}
+
+static void profile_invalid_records(void)
+{
+    idle();
+    boot_app();
+    profile_t defaults = *profiles_get_profile();
+    change_profile(0);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    profile_t old = *profiles_get_profile();
+    change_profile(1);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    uint8_t a[SETTINGS_PAGE_SIZE], b[SETTINGS_PAGE_SIZE];
+    memcpy(a, page_at(PROFILE_SLOT_A_ADDR), sizeof a);
+    memcpy(b, page_at(PROFILE_SLOT_B_ADDR), sizeof b);
+
+    /* Version, count, the last active target, and the last active duration. */
+    static const struct { unsigned offset; uint16_t value; } invalid_fields[] = {
+        {0, 2}, {8, 0}, {8, PROFILE_MAX_STEPS + 1U},
+        {16, 299}, {16, 2601}, {26, 4}, {26, 601},
+        {18, 300}, {28, 5}  /* Unused fifth step must be zero. */
+    };
+    for (unsigned i = 0; i < 3 + sizeof invalid_fields / sizeof invalid_fields[0]; ++i) {
+        uint8_t *newer = page_at(PROFILE_SLOT_B_ADDR);
+        memcpy(newer, b, sizeof b);
+        if (i == 0) {
+            memset(newer, 0xFF, sizeof b);
+        } else if (i == 1) {
+            newer[PROFILE_FLASH_BODY_SIZE - 1U] ^= 1U;
+        } else if (i == 2) {
+            newer[PROFILE_FLASH_BODY_SIZE] ^= 1U;
+        } else {
+            unsigned offset = invalid_fields[i - 3].offset;
+            uint16_t value = invalid_fields[i - 3].value;
+            memcpy(newer + offset, &value, sizeof value);
+            uint32_t crc = test_crc(newer, PROFILE_FLASH_BODY_SIZE - sizeof(uint32_t));
+            memcpy(newer + PROFILE_FLASH_BODY_SIZE - sizeof crc, &crc, sizeof crc);
+        }
+
+        memcpy(page_at(PROFILE_SLOT_A_ADDR), a, sizeof a);
+        boot_app();
+        check_profile(&old);
+        memset(page_at(PROFILE_SLOT_A_ADDR), 0xFF, sizeof a);
+        boot_app();
+        check_profile(&defaults);
+    }
+}
+
+static void profile_save_refusals(void)
+{
+    RCC->CR = RCC_CR_HSION | RCC_CR_HSIRDY;
+    profiles_init();
+    CHECK(profiles_save() == STORAGE_SAVE_FAILED); /* Watchdog has yet to start. */
+    idle();
+    profiles_init();
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    profile_t old = *profiles_get_profile();
+    uint8_t before[HOST_FLASH_SIZE];
+    memcpy(before, host_flash, sizeof before);
+
+    for (unsigned refusal = 0; refusal < 10; ++refusal) {
+        idle();
+        profiles_init();
+        profiles_adjust_edit_target_c_x10(5);
+        profile_t changed = *profiles_get_profile();
+        switch (refusal) {
+        case 0: HEAT_CTRL_GPIO_Port->ODR |= HEAT_CTRL_Pin; break;
+        case 1: profiles_start(host_tick, 250); break;
+        case 2: profiles_start(host_tick, 250); profiles_toggle_pause(host_tick); break;
+        case 3: control_set_enabled(1U); break;
+        case 4:
+            RCC->CSR = RCC_CSR_IWDGRSTF;
+            CHECK(!supervisor_init(host_tick) && supervisor_stop()->cause == STOP_WATCHDOG);
+            break;
+        case 5: RCC->CR = RCC_CR_HSION; break;
+        case 6: RCC->CR = RCC_CR_HSIRDY; break;
+        case 7: CHECK(supervisor_reserve_flash_time(host_tick, 459U)); break;
+        case 8: host_tick += 459U; break;
+        case 9: host_flash_fail_unlock = 1; break;
+        }
+        CHECK(profiles_save() == STORAGE_SAVE_FAILED);
+        CHECK(host_flash_erases == 0 && host_flash_programs == 0 && host_flash_locked);
+        CHECK_BYTES(host_flash, before, sizeof before);
+        HEAT_CTRL_GPIO_Port->ODR &= ~HEAT_CTRL_Pin;
+        idle();
+        profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
+        profiles_select_saved();
+        check_profile(&changed);
+        boot_app();
+        check_profile(&old);
+    }
 }
 
 static void step(void)
@@ -499,9 +717,74 @@ static void custom_target_limit(void)
     tap(UP_Pin);
     CHECK(profile->steps[0].target_c_x10 == 2600);
     tap(OK_START_Pin);
-    profiles_select_saved();
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    boot_app();
     CHECK(profile->steps[0].target_c_x10 == 2600);
     idle_heat();
+}
+
+static void profile_save_buttons(void)
+{
+    boot_app();
+    profile_t defaults = *profiles_get_profile();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Custom menu. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Edit custom. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Target page. */
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(host_flash_erases == 0);
+    host_flash_fail_erase = 1;
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_FAILED);
+    profile_t kept = *profiles_get_profile();
+    CHECK(kept.steps[0].target_c_x10 == 1205);
+
+    host_flash_fail_erase = 0;
+    for (unsigned i = 0; i < 3; ++i)
+        tap(DOWN_Pin);
+    tap(OK_START_Pin); /* SAVE retries the kept edit. */
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    unsigned erases = host_flash_erases;
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_UNCHANGED);
+    CHECK(host_flash_erases == erases);
+
+    for (unsigned i = 0; i < 3; ++i)
+        tap(UP_Pin);
+    tap(OK_START_Pin); /* Target page. */
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(profiles_get_profile()->steps[0].target_c_x10 == 1210);
+    service_menu(); /* Leave the unconfirmed edit using the existing combo. */
+    check_profile(&kept);
+    CHECK(host_flash_erases == erases);
+
+    tap(UP_Pin);
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Service profile step page. */
+    for (unsigned i = 0; i < 3; ++i)
+        tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Edit step count. */
+    tap(UP_Pin);
+    host_flash_fail_erase = 1;
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_FAILED);
+    CHECK(profiles_get_profile()->step_count == 5);
+
+    host_flash_fail_erase = 0;
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Service save page. */
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    CHECK(host_flash_erases == erases + 2); /* Failed erase and successful retry. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Restore profile defaults. */
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    CHECK(host_flash_erases == erases + 3);
+    boot_app();
+    check_profile(&defaults);
 }
 
 static void manual_feedback(void)
@@ -601,17 +884,24 @@ static void factory_reset_feedback(void)
 {
     boot_app();
     settings_data_t defaults = *settings_get();
+    profile_t profile_defaults = *profiles_get_profile();
     change_settings(1);
     CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
     settings_data_t old = *settings_get();
+    change_profile(1);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    profile_t old_profile = *profiles_get_profile();
 
     host_flash_fail_erase = 1;
     reset_through_buttons();
     check_feedback(SETTINGS_SAVE_FAILED);
+    check_profile(&profile_defaults);
     tap(OK_START_Pin);
     idle_heat();
     settings_init();
     CHECK_BYTES(settings_get(), &old, sizeof old);
+    profiles_init();
+    check_profile(&old_profile);
 
     host_flash_fail_erase = 0;
     reset_through_buttons();
@@ -620,6 +910,8 @@ static void factory_reset_feedback(void)
     idle_heat();
     settings_init();
     CHECK_BYTES(settings_get(), &defaults, sizeof defaults);
+    profiles_init();
+    check_profile(&profile_defaults);
 
     unsigned erases = host_flash_erases;
     reset_through_buttons();
@@ -633,13 +925,19 @@ int main(void)
 {
     int failed = test_case("power cut at every save operation across both pages", power_loss);
     failed |= test_case("flash selects newest, validates metadata, handles wrap and avoids wear", newest_and_no_wear);
+    failed |= test_case("HEAD settings record loads byte-for-byte and needs no rewrite", head_settings_record);
     failed |= test_case("direct flash safety and page guards", storage_guards);
     failed |= test_case("flash error and read-back paths relock and preserve the old record", failed_writes);
     failed |= test_case("each invalid loaded field falls back independently", range_checks);
     failed |= test_case("flash budget accounts for stalls without feeding the watchdog", flash_feed_budget);
+    failed |= test_case("custom profile survives reboot, skips unchanged saves and excludes built-ins", profile_round_trip);
+    failed |= test_case("profile survives a cut at every operation in either slot", profile_power_loss);
+    failed |= test_case("invalid profile records fall back to the older copy or defaults, idle", profile_invalid_records);
+    failed |= test_case("profile flash refusals keep the custom edit in RAM until reboot", profile_save_refusals);
     failed |= test_case("built-in selection feedback and guarded START", builtin_feedback);
     failed |= test_case("UNTESTED appears in every built-in preview and is absent from custom", builtin_preview_label);
     failed |= test_case("custom target editor saves 260 C and clamps higher edits", custom_target_limit);
+    failed |= test_case("profile save buttons report outcomes, discard abandoned edit and persist defaults", profile_save_buttons);
     failed |= test_case("manual save feedback and safe next OK", manual_feedback);
     failed |= test_case("failed save guards START and stop screen clears feedback", stop_clears_save_feedback);
     failed |= test_case("holding UP in UNITS saves only on OK", units_hold_saves_on_confirm);

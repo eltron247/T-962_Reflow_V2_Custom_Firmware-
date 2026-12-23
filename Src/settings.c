@@ -1,8 +1,6 @@
 #include "settings.h"
 #include "profiles.h"
 #include "storage.h"
-#include <stdbool.h>
-#include <stddef.h>
 #include <string.h>
 
 #define SETTINGS_DEFAULT_HOLD_TARGET_C_X10       750
@@ -18,64 +16,9 @@
 #define SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT 10U
 
 static settings_data_t g_settings;
-#define SETTINGS_VALID_MARK 0xA55AU
-
-typedef struct
-{
-    uint32_t version;
-    uint32_t sequence;
-    settings_data_t data;
-    uint32_t crc;
-    uint16_t valid;
-} settings_block_t;
-
-#define SETTINGS_BODY_SIZE offsetof(settings_block_t, valid)
-#define SETTINGS_RECORD_SIZE (SETTINGS_BODY_SIZE + sizeof(uint16_t))
-
 _Static_assert(sizeof(settings_data_t) == 32U, "settings data layout changed");
-_Static_assert(SETTINGS_BODY_SIZE == SETTINGS_FLASH_BODY_SIZE, "settings record layout changed");
-
-static uint32_t settings_crc(const settings_block_t *block)
-{
-    const uint8_t *bytes = (const uint8_t *)block;
-    uint32_t crc = UINT32_MAX;
-
-    for (size_t i = 0; i < offsetof(settings_block_t, crc); ++i)
-    {
-        crc ^= bytes[i];
-        for (unsigned j = 0; j < 8U; ++j)
-            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
-    }
-    return ~crc;
-}
-
-static bool settings_block_is_valid(const settings_block_t *block)
-{
-    return block->valid == SETTINGS_VALID_MARK && block->version == SETTINGS_VERSION &&
-           block->crc == settings_crc(block);
-}
-
-static uint32_t settings_read_newest(settings_block_t *newest)
-{
-    settings_block_t a, b;
-    storage_read_settings_page(SETTINGS_SLOT_A_ADDR, &a, SETTINGS_RECORD_SIZE);
-    storage_read_settings_page(SETTINGS_SLOT_B_ADDR, &b, SETTINGS_RECORD_SIZE);
-    bool valid_a = settings_block_is_valid(&a);
-    bool valid_b = settings_block_is_valid(&b);
-
-    /* Serial number comparison also handles wrap from UINT32_MAX to zero. */
-    if (valid_b && (!valid_a || b.sequence - a.sequence < 0x80000000U))
-    {
-        memcpy(newest, &b, SETTINGS_RECORD_SIZE);
-        return SETTINGS_SLOT_B_ADDR;
-    }
-    if (valid_a)
-    {
-        memcpy(newest, &a, SETTINGS_RECORD_SIZE);
-        return SETTINGS_SLOT_A_ADDR;
-    }
-    return 0U;
-}
+_Static_assert(sizeof(settings_data_t) + 3U * sizeof(uint32_t) == SETTINGS_FLASH_BODY_SIZE,
+               "settings record layout changed");
 
 void settings_set_defaults(void)
 {
@@ -240,26 +183,13 @@ void settings_set_last_builtin_profile_id(uint8_t builtin_id)
 
 void settings_init(void)
 {
-    settings_block_t newest;
+    settings_data_t data;
     settings_set_defaults();
-    if (settings_read_newest(&newest) != 0U)
-        settings_load_checked(&newest.data);
+    if (storage_load_record(SETTINGS_SLOT_A_ADDR, SETTINGS_VERSION, &data, NULL))
+        settings_load_checked(&data);
 }
 
 settings_save_result_t settings_save(void)
 {
-    settings_block_t newest;
-    uint32_t active = settings_read_newest(&newest);
-    if (active != 0U && memcmp(&g_settings, &newest.data, sizeof(g_settings)) == 0)
-        return SETTINGS_SAVE_UNCHANGED;
-
-    settings_block_t next = {
-        .version = SETTINGS_VERSION,
-        .sequence = active != 0U ? newest.sequence + 1U : 1U,
-        .data = g_settings
-    };
-    next.crc = settings_crc(&next);
-    uint32_t target = active == SETTINGS_SLOT_A_ADDR ? SETTINGS_SLOT_B_ADDR : SETTINGS_SLOT_A_ADDR;
-    return storage_write_settings_page(target, &next, SETTINGS_BODY_SIZE, SETTINGS_VALID_MARK) == 0
-           ? SETTINGS_SAVE_WRITTEN : SETTINGS_SAVE_FAILED;
+    return storage_save_record(SETTINGS_SLOT_A_ADDR, SETTINGS_VERSION, &g_settings, NULL);
 }

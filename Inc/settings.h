@@ -2,6 +2,7 @@
 #define SETTINGS_H
 
 #include <stdint.h>
+#include "storage.h"
 
 #define SETTINGS_VERSION 0x0009U
 
@@ -45,12 +46,10 @@ uint8_t settings_get_graph_time_scale_extra_percent(void);
 uint8_t settings_get_last_builtin_profile_id(void);
 void settings_set_last_builtin_profile_id(uint8_t builtin_id);
 
-typedef enum
-{
-  SETTINGS_SAVE_FAILED,
-  SETTINGS_SAVE_WRITTEN,
-  SETTINGS_SAVE_UNCHANGED
-} settings_save_result_t;
+typedef storage_save_result_t settings_save_result_t;
+#define SETTINGS_SAVE_FAILED STORAGE_SAVE_FAILED
+#define SETTINGS_SAVE_WRITTEN STORAGE_SAVE_WRITTEN
+#define SETTINGS_SAVE_UNCHANGED STORAGE_SAVE_UNCHANGED
 
 settings_save_result_t settings_save(void);
 

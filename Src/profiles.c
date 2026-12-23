@@ -12,6 +12,20 @@
 #define PROFILE_WAIT_PEAK_MARGIN_C_X10 600
 #define PROFILE_WAIT_LAG_C_X10 150
 #define PROFILE_STOP_LAG_C_X10 400
+#define PROFILE_FLASH_VERSION 1U
+
+/* The custom name is fixed. Store whole seconds, as edited on the LCD. */
+typedef struct
+{
+    uint16_t step_count;
+    int16_t targets_c_x10[PROFILE_MAX_STEPS];
+    uint16_t durations_s[PROFILE_MAX_STEPS];
+} profile_data_t;
+
+_Static_assert(sizeof(profile_data_t) == (1U + 2U * PROFILE_MAX_STEPS) * sizeof(uint16_t),
+               "profile data must have no padding");
+_Static_assert(sizeof(profile_data_t) + 3U * sizeof(uint32_t) == PROFILE_FLASH_BODY_SIZE,
+               "profile record layout changed");
 
 static const profile_t g_default_profile =
 {
@@ -93,6 +107,7 @@ static const profile_t g_nc191ax50_profile =
 
 static profile_t g_profile;
 static profile_t g_saved_profile;
+static bool g_builtin_selected;
 static profile_status_t g_status;
 static uint32_t g_profile_start_ms;
 static uint32_t g_total_ms, g_peak_ms, g_last_clock_ms, g_wait_ms, g_paused_ms;
@@ -135,6 +150,7 @@ const char *profiles_get_builtin_name(profile_builtin_id_t builtin_id)
 
 static void profiles_select_working_profile(const profile_t *src)
 {
+    g_builtin_selected = false;
     memcpy(&g_profile, src, sizeof(g_profile));
 
     if ((g_profile.step_count < PROFILE_MIN_STEP_COUNT) ||
@@ -158,10 +174,45 @@ static int16_t clamp_i16(int16_t value, int16_t min_v, int16_t max_v)
     return value;
 }
 
+static bool profile_data_valid(const void *bytes)
+{
+    profile_data_t data;
+    memcpy(&data, bytes, sizeof(data));
+    if (data.step_count < PROFILE_MIN_STEP_COUNT || data.step_count > PROFILE_MAX_STEP_COUNT_UI)
+        return false;
+
+    for (uint8_t i = 0U; i < PROFILE_MAX_STEPS; ++i)
+    {
+        int16_t target = data.targets_c_x10[i];
+        uint16_t duration = data.durations_s[i];
+        if (i < data.step_count)
+        {
+            if (target < PROFILE_TARGET_MIN_C_X10 || target > PROFILE_TARGET_MAX_C_X10 ||
+                duration < PROFILE_DURATION_MIN_S || duration > PROFILE_MAX_STEP_SECONDS)
+                return false;
+        }
+        else if (target != 0 || duration != 0U)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void profiles_init(void)
 {
+    profile_data_t data;
     memset(&g_status, 0, sizeof(g_status));
     profiles_copy_defaults(&g_saved_profile);
+    if (storage_load_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, &data, profile_data_valid))
+    {
+        g_saved_profile.step_count = (uint8_t)data.step_count;
+        for (uint8_t i = 0U; i < PROFILE_MAX_STEPS; ++i)
+        {
+            g_saved_profile.steps[i].target_c_x10 = data.targets_c_x10[i];
+            g_saved_profile.steps[i].duration_ms = (uint32_t)data.durations_s[i] * 1000U;
+        }
+    }
     g_edit_step = 0U;
     profiles_select_working_profile(&g_saved_profile);
 }
@@ -405,13 +456,17 @@ void profiles_adjust_edit_duration_s(int16_t delta_s)
 void profiles_adjust_step_count(int8_t delta)
 {
     int16_t count = (int16_t)g_profile.step_count + delta;
-    uint8_t i;
 
     if (count < PROFILE_MIN_STEP_COUNT) count = PROFILE_MIN_STEP_COUNT;
     if (count > PROFILE_MAX_STEP_COUNT_UI) count = PROFILE_MAX_STEP_COUNT_UI;
+    for (uint8_t i = g_profile.step_count; i < count; ++i)
+    {
+        g_profile.steps[i].target_c_x10 = PROFILE_TARGET_MIN_C_X10;
+        g_profile.steps[i].duration_ms = PROFILE_DURATION_MIN_S * 1000U;
+    }
     g_profile.step_count = (uint8_t)count;
 
-    for (i = g_profile.step_count; i < PROFILE_MAX_STEPS; i++)
+    for (uint8_t i = g_profile.step_count; i < PROFILE_MAX_STEPS; i++)
     {
         g_profile.steps[i].target_c_x10 = 0;
         g_profile.steps[i].duration_ms = 0U;
@@ -423,16 +478,26 @@ void profiles_adjust_step_count(int8_t delta)
     }
 }
 
-void profiles_save(void)
+storage_save_result_t profiles_save(void)
 {
+    if (g_builtin_selected)
+        return STORAGE_SAVE_FAILED;
+
     g_saved_profile = g_profile;
+    profile_data_t data = {.step_count = g_saved_profile.step_count};
+    for (uint8_t i = 0U; i < g_saved_profile.step_count; ++i)
+    {
+        data.targets_c_x10[i] = g_saved_profile.steps[i].target_c_x10;
+        data.durations_s[i] = (uint16_t)(g_saved_profile.steps[i].duration_ms / 1000U);
+    }
+    return storage_save_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, &data, profile_data_valid);
 }
 
-void profiles_restore_defaults(void)
+storage_save_result_t profiles_restore_defaults(void)
 {
-    profiles_copy_defaults(&g_profile);
+    profiles_select_working_profile(&g_default_profile);
     g_edit_step = 0U;
-    profiles_save();
+    return profiles_save();
 }
 
 void profiles_select_default(void)
@@ -447,6 +512,7 @@ void profiles_select_builtin(profile_builtin_id_t builtin_id)
         return;
     }
 
+    g_builtin_selected = true;
     memcpy(&g_profile, profiles_get_builtin_profile(builtin_id), sizeof(g_profile));
     g_edit_step = 0U;
     g_status.completed = 0U;

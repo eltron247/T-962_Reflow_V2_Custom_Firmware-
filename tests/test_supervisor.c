@@ -610,6 +610,6 @@ int main(void)
     failed |= test_case("warm boot, drawer rebound, fan to 50 C", cooldown);
     failed |= test_case("watchdog feed gating", watchdog);
     failed |= test_case("crash and watchdog reset reporting", reset_reporting);
-    failed |= test_case("EEPROM stays read-only and profile saves in RAM", eeprom);
+    failed |= test_case("EEPROM stays read-only during profile saves and factory reset", eeprom);
     return failed;
 }

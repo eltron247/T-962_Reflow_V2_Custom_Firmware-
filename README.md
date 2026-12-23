@@ -22,6 +22,9 @@ firmware; see NOTICE and LICENSE.
   oven starts idle and shows why.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
+- The custom profile is kept across power-off in two flash pages, at 0x0800F800 and 0x0800FC00. OK to finish
+  an edit, SAVE, restore defaults and factory reset all save the custom profile. If a save fails, the profile
+  stays available for the current session and the screen shows NOT SAVED.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The LCD target and serial
   Set column show the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the
@@ -40,7 +43,6 @@ firmware; see NOTICE and LICENSE.
 
 ## What does not work yet, or is not known
 
-- **The custom profile is kept only until power-off.** The screen says it is in RAM.
 - **All built-in profiles are marked UNTESTED on the preview screen and await qualification.** Their peak setpoints
   are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
   run, and only attended.
@@ -61,8 +63,8 @@ You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). Point CR
     make test                                     # host tests, no hardware needed
     make clean
 
-The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it,
-profiles do not use theirs yet.
+The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it and
+the custom profile the other 2 KB.
 
 ## Factory firmware
 

@@ -46,7 +46,6 @@ static uint8_t storage_scan_eeprom_addresses(void)
  *   - 8-bit internal word address works in the 0x00-0xFF range.
  *
  * Read the installed 256-byte EEPROM using 8-bit memory addresses.
- * The custom profile is only edited in RAM.
  */
 #define EEPROM_BASE_ADDR        (0x50U << 1)
 #define EEPROM_PAGE_SIZE        8U
@@ -165,19 +164,39 @@ int storage_diag_test(void)
 #define STORAGE_FLASH_ADDRESS(address) ((const uint8_t *)(uintptr_t)(address))
 #endif
 
-void storage_read_settings_page(uint32_t address, void *dst, uint32_t len)
+/* Both record formats are version, sequence, payload, CRC-32, valid mark.
+ * The words use the STM32's little-endian byte order, as in settings v9.
+ */
+#define RECORD_HEADER_SIZE (2U * sizeof(uint32_t))
+#define RECORD_OVERHEAD (RECORD_HEADER_SIZE + sizeof(uint32_t))
+#define RECORD_VALID_MARK 0xA55AU
+#define MAX_FLASH_BODY_SIZE SETTINGS_FLASH_BODY_SIZE
+
+_Static_assert(PROFILE_FLASH_BODY_SIZE <= MAX_FLASH_BODY_SIZE, "profile record too large");
+
+static uint32_t flash_body_size(uint32_t address)
 {
-    memcpy(dst, STORAGE_FLASH_ADDRESS(address), len);
+    switch (address)
+    {
+        case SETTINGS_SLOT_A_ADDR:
+        case SETTINGS_SLOT_B_ADDR:
+            return SETTINGS_FLASH_BODY_SIZE;
+        case PROFILE_SLOT_A_ADDR:
+        case PROFILE_SLOT_B_ADDR:
+            return PROFILE_FLASH_BODY_SIZE;
+        default:
+            return 0U;
+    }
 }
 
-int storage_write_settings_page(uint32_t address, const void *body, uint32_t len,
-                                uint16_t valid_mark)
+int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
+                             uint16_t valid_mark)
 {
     int result = -1;
     const profile_status_t *profile = profiles_get_status();
 
-    if ((address != SETTINGS_SLOT_A_ADDR && address != SETTINGS_SLOT_B_ADDR) ||
-        body == NULL || len != SETTINGS_FLASH_BODY_SIZE || valid_mark == UINT16_MAX ||
+    if (len == 0U || len != flash_body_size(address) ||
+        body == NULL || valid_mark == UINT16_MAX ||
         (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) != 0U ||
         profile->active || profile->paused || control_get_status()->enabled ||
         supervisor_stop()->cause != STOP_NONE ||
@@ -230,4 +249,106 @@ lock:
     if (HAL_FLASH_Lock() != HAL_OK)
         result = -1;
     return result;
+}
+
+static uint32_t record_crc(const uint8_t *bytes, uint32_t len)
+{
+    uint32_t crc = UINT32_MAX;
+    for (uint32_t i = 0; i < len; ++i)
+    {
+        crc ^= bytes[i];
+        for (unsigned j = 0; j < 8U; ++j)
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
+    }
+    return ~crc;
+}
+
+static bool record_is_valid(const uint8_t *record, uint32_t len, uint32_t version,
+                            storage_record_check_t check)
+{
+    uint16_t mark;
+    uint32_t stored_version, crc;
+    uint32_t crc_offset = len - sizeof(crc);
+    memcpy(&mark, record + len, sizeof(mark));
+    memcpy(&stored_version, record, sizeof(stored_version));
+    memcpy(&crc, record + crc_offset, sizeof(crc));
+    return mark == RECORD_VALID_MARK && stored_version == version &&
+           crc == record_crc(record, crc_offset) &&
+           (check == NULL || check(record + RECORD_HEADER_SIZE));
+}
+
+static const uint8_t *newest_record(uint32_t slot_a, uint32_t slot_b, uint32_t len,
+                                    uint32_t version, storage_record_check_t check,
+                                    uint32_t *target, uint32_t *sequence)
+{
+    const uint8_t *a = STORAGE_FLASH_ADDRESS(slot_a);
+    const uint8_t *b = STORAGE_FLASH_ADDRESS(slot_b);
+    bool valid_a = record_is_valid(a, len, version, check);
+    bool valid_b = record_is_valid(b, len, version, check);
+    uint32_t seq_a, seq_b;
+    memcpy(&seq_a, a + sizeof(uint32_t), sizeof(seq_a));
+    memcpy(&seq_b, b + sizeof(uint32_t), sizeof(seq_b));
+
+    /* Serial number comparison also handles wrap from UINT32_MAX to zero. */
+    if (valid_b && (!valid_a || seq_b - seq_a < 0x80000000U))
+    {
+        *target = slot_a;
+        *sequence = seq_b + 1U;
+        return b;
+    }
+    *target = valid_a ? slot_b : slot_a;
+    *sequence = valid_a ? seq_a + 1U : 1U;
+    return valid_a ? a : NULL;
+}
+
+static uint32_t second_slot(uint32_t slot_a)
+{
+    switch (slot_a)
+    {
+        case SETTINGS_SLOT_A_ADDR: return SETTINGS_SLOT_B_ADDR;
+        case PROFILE_SLOT_A_ADDR: return PROFILE_SLOT_B_ADDR;
+        default: return 0U;
+    }
+}
+
+bool storage_load_record(uint32_t slot_a, uint32_t version, void *data,
+                         storage_record_check_t check)
+{
+    uint32_t slot_b = second_slot(slot_a);
+    if (slot_b == 0U)
+        return false;
+
+    uint32_t len = flash_body_size(slot_a);
+    uint32_t target, sequence;
+    const uint8_t *record = newest_record(slot_a, slot_b, len, version, check, &target, &sequence);
+    if (record == NULL)
+        return false;
+
+    memcpy(data, record + RECORD_HEADER_SIZE, len - RECORD_OVERHEAD);
+    return true;
+}
+
+storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
+                                          const void *data, storage_record_check_t check)
+{
+    uint32_t slot_b = second_slot(slot_a);
+    if (slot_b == 0U || (check != NULL && !check(data)))
+        return STORAGE_SAVE_FAILED;
+
+    uint32_t len = flash_body_size(slot_a);
+    uint32_t payload_len = len - RECORD_OVERHEAD;
+    uint32_t target, sequence;
+    const uint8_t *record = newest_record(slot_a, slot_b, len, version, check, &target, &sequence);
+    if (record != NULL && memcmp(data, record + RECORD_HEADER_SIZE, payload_len) == 0)
+        return STORAGE_SAVE_UNCHANGED;
+
+    uint8_t body[MAX_FLASH_BODY_SIZE];
+    uint32_t header[] = {version, sequence};
+    memcpy(body, header, sizeof(header));
+    memcpy(body + RECORD_HEADER_SIZE, data, payload_len);
+    uint32_t crc_offset = len - sizeof(uint32_t);
+    uint32_t crc = record_crc(body, crc_offset);
+    memcpy(body + crc_offset, &crc, sizeof(crc));
+    return storage_write_flash_page(target, body, len, RECORD_VALID_MARK) == 0
+           ? STORAGE_SAVE_WRITTEN : STORAGE_SAVE_FAILED;
 }

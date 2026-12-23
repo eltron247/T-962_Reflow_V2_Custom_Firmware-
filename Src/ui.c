@@ -1650,13 +1650,13 @@ static void UI_Render(void)
       switch (g_ui.custom_edit_item)
       {
         case UI_CUSTOM_EDIT_SAVE:
-          FormatHomeLine(line, "KEEP CUSTOM IN RAM", 1U);
+          FormatHomeLine(line, "SAVE CUSTOM", 1U);
           break;
         case UI_CUSTOM_EDIT_BACK:
           FormatHomeLine(line, "BACK", 1U);
           break;
         default:
-          FormatHomeLine(line, "KEEP CUSTOM IN RAM", 0U);
+          FormatHomeLine(line, "SAVE CUSTOM", 0U);
           break;
       }
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
@@ -1973,7 +1973,7 @@ static void UI_Render(void)
       FormatProfileEditStepLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, g_ui.edit_mode ? "UPDN SELECT" : "OK EDIT");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "MENU PSTEP");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "MENU PSTEP");
       break;
 
     case UI_PAGE_PROFILE_TARGET:
@@ -1983,7 +1983,7 @@ static void UI_Render(void)
       FormatProfileEditStepLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
       if (g_ui.edit_mode) LCD_BufferWriteString(g_ui.lcd_back, 72U, 4U, "UPDN ADJ");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "OK EDIT");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "OK EDIT");
       break;
 
     case UI_PAGE_PROFILE_DURATION:
@@ -1993,7 +1993,7 @@ static void UI_Render(void)
       FormatProfileEditStepLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
       if (g_ui.edit_mode) LCD_BufferWriteString(g_ui.lcd_back, 72U, 4U, "UPDN ADJ");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "OK EDIT");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "OK EDIT");
       break;
 
     case UI_PAGE_PROFILE_COUNT:
@@ -2001,21 +2001,19 @@ static void UI_Render(void)
       FormatProfileEditCountLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, g_ui.edit_mode ? "UPDN ADJST" : "OK EDIT");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "MENU PCNT");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "MENU PCNT");
       break;
 
     case UI_PAGE_PROFILE_SAVE:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE RAM");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK KEEP IN RAM");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE SAVE");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK SAVE");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "STEP/TGT/DUR");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "RAM ONLY");
       break;
 
     case UI_PAGE_PROFILE_DEFAULTS:
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE DFLT");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK RESTORE");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "LEADFREE 4STP");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "RAM ONLY");
       break;
 
     default:
@@ -2682,11 +2680,12 @@ void ui_task(uint32_t now_ms)
           case UI_CUSTOM_EDIT_COUNT:
             g_ui.page = (uint8_t)UI_PAGE_PROFILE_COUNT; SafeCopy3(g_ui.last_button, "PCN"); break;
           case UI_CUSTOM_EDIT_SAVE:
-            profiles_save(); g_ui.save_message = "RAM ONLY"; break;
+            UI_ReportSave(profiles_save()); break;
           default:
             g_ui.page = (uint8_t)UI_PAGE_CUSTOM_MENU; SafeCopy3(g_ui.last_button, "BAK"); break;
         }
-        Buzzer_BeepCount(1U);
+        if (g_ui.save_message == NULL)
+          Buzzer_BeepCount(1U);
         UI_Render();
         break;
 
@@ -2771,13 +2770,11 @@ void ui_task(uint32_t now_ms)
         if (g_ui.edit_mode != 0U)
         {
           g_ui.edit_mode = 0U;
-          profiles_save();
+          UI_ReportSave(profiles_save());
           if (g_ui.service_mode == 0U)
           {
             g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
           }
-          g_ui.save_message = "RAM ONLY";
-          Buzzer_BeepCount(1U);
         }
         else
         {
@@ -2887,24 +2884,20 @@ void ui_task(uint32_t now_ms)
       }
 
       case UI_PAGE_PROFILE_SAVE:
-        profiles_save();
+        UI_ReportSave(profiles_save());
         if (g_ui.service_mode == 0U)
         {
           g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
         }
-        g_ui.save_message = "RAM ONLY";
-        Buzzer_BeepCount(1U);
         UI_Render();
         break;
 
       case UI_PAGE_PROFILE_DEFAULTS:
-        profiles_restore_defaults();
+        UI_ReportSave(profiles_restore_defaults());
         if (g_ui.service_mode == 0U)
         {
           g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
         }
-        g_ui.save_message = "RAM ONLY";
-        Buzzer_BeepCount(1U);
         UI_Render();
         break;
 
