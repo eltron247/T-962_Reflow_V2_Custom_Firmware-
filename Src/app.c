@@ -188,9 +188,10 @@ static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10, int16_t pea
     g_run_trace.peak_c_x10 = INT16_MIN;
     g_run_trace.melting_c_x10 = profiles_get_melting_c_x10(peak_target);
     g_live_interval_ds = 2U;
-    app_live_sample(now_ms, profiles_get_status(), g_app.temps.oven_avg_valid);
+    bool average_valid = g_app.temps.oven_avg_valid && g_app.temps.cj_valid;
+    app_live_sample(now_ms, profiles_get_status(), average_valid);
 
-    g_run_trace_cross_valid = 1U;
+    g_run_trace_cross_valid = average_valid;
     g_run_trace_cross_last_ms = now_ms;
     g_run_trace_cross_last_temp_c_x10 = temp_c_x10;
 }
@@ -490,8 +491,13 @@ static void app_update_temperature_snapshot(void)
         app_live_sample(now_ms, profile, average_valid);
         app_run_summary_sample(now_ms, summary_valid);
     }
-    if (was_active && g_app.temps.oven_avg_valid)
-        app_run_trace_update_target_hits(now_ms, profile, g_app.temps.oven_avg_c_x10);
+    if (was_active)
+    {
+        if (average_valid)
+            app_run_trace_update_target_hits(now_ms, profile, g_app.temps.oven_avg_c_x10);
+        else
+            g_run_trace_cross_valid = 0U;
+    }
 
     if (was_active && !profile->active)
     {
@@ -559,8 +565,8 @@ void app_init(void)
 
 void app_task(uint32_t now_ms)
 {
-    /* An already queued stop takes effect before another control sample or button. */
-    commands_scan_stop();
+    /* A received stop takes effect before another control sample or button. */
+    commands_apply_stop();
     if ((now_ms - g_last_temp_update_ms) >= APP_TEMP_UPDATE_MS)
     {
         g_last_temp_update_ms = now_ms;

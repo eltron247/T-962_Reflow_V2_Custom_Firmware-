@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the PC script against the host firmware over a PTY."""
 
-from contextlib import contextmanager, nullcontext, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import os
@@ -146,13 +146,12 @@ def test_firmware(directory, executable):
 
         source.write_bytes(b"# allow valid commands through\nname profile 1 Applied\n"
                            b"import profile 2 30,261\nname profile 3 Unapplied\n")
-        partial = run(port, "restore", source, code=1)
-        assert b"line 3" in partial.stderr and b"1 already applied" in partial.stderr
-        assert audit.read_bytes()[len(before):] == (
-            FLUSH + b"name profile 1 Applied\n" + FLUSH + b"import profile 2 30,261\n"
-        )
+        rejected = run(port, "restore", source, code=2)
+        assert b"line 3" in rejected.stderr and audit.read_bytes() == before
+        rejected = run(port, "send", source, 1, code=2)
+        assert b"line 3" in rejected.stderr and audit.read_bytes() == before
         run(port, "backup", restored)
-        assert restored.read_bytes() == expected.replace(b"name profile 1 Slot 1", b"name profile 1 Applied")
+        assert restored.read_bytes() == expected
 
         run(port, "cmd", "reflow")
         assert b"mode REFLOW" in run(port, "cmd", "values").stdout
@@ -275,8 +274,119 @@ def test_unconfirmed_stop():
         ), redirect_stderr(errors):
             assert main() == 1
         assert wire.writes == [FLUSH + b"stop\n"], wire.writes
-        assert "stop was sent but not confirmed" in errors.getvalue()
+        assert "stop was sent but the oven was not confirmed stopped" in errors.getvalue()
         assert "Check the oven" in errors.getvalue()
+
+
+def test_stop_requires_standby():
+    tool = runpy.run_path(str(SCRIPT))
+    values = b"# left 25.0 right 25.0 actual 25.0 cold junction 25.0 set 0.0 heat 0 fan 0 mode "
+    for report, status in ((values + b"STANDBY stop none\n", 0),
+                           (values + b"REFLOW stop none\n", 1), (b"", 1)):
+        # The first # ok can belong to an earlier command.
+        exchanges = iter([FLUSH + b"stop\n", DAMAGED + b"# ok\n",
+                          FLUSH, b"# ok\n" + DAMAGED, b"values\n", report + b"# ok\n"])
+        wire = SimpleNamespace(in_waiting=255)
+
+        def write(data):
+            assert next(exchanges) == data
+            return len(data)
+
+        wire.write = write
+        wire.read = lambda _: next(exchanges)
+        main = tool["main"]
+        output = StringIO()
+        errors = StringIO()
+        fake = {
+            "open_port": lambda *_: nullcontext(wire),
+            "time": SimpleNamespace(monotonic=lambda: 0),
+        }
+        with patch.dict(main.__globals__, fake), patch.object(
+            sys, "argv", [str(SCRIPT), "--port", "fake", "cmd", "stop"],
+        ), redirect_stdout(output), redirect_stderr(errors):
+            assert main() == status
+        assert next(exchanges, None) is None
+        if status:
+            assert "stop was sent but the oven was not confirmed stopped" in errors.getvalue()
+        else:
+            assert output.getvalue() == "# ok\n"
+
+
+def test_profile_data(directory):
+    tool = runpy.run_path(str(SCRIPT))
+    source = directory / "profile-data"
+    valid = [
+        b"import profile 0008 0001,0260,000,0",
+        b"import profile 1 " + b",".join([b"260"] * 48),
+        b"import steps 1 0030/005,260.0/600,30.1/5",
+        b"import steps 1 " + b",".join([b"30/5"] * 8),
+        b"name profile 8 " + b" " * 18,
+    ]
+    invalid = [
+        b"import profile 1 " + payload for payload in (
+            b"1", b"1,0", b"0,1,2", b"1,2,0,3", b"1,261", b"1,2.0", b"1,2," + b"0," * 46 + b"0",
+        )
+    ] + [
+        b"import steps 8 " + payload for payload in (
+            b"29.9/5", b"260.1/5", b"30/4", b"30/601", b"30.00/5", b"30./5", b".5/5", b"30/5," * 8 + b"30/5",
+        )
+    ] + [b"name profile 1 " + b"x" * 19, b"name profile 1 ", b"name profile 0 x",
+         b"name profile 9 x", b"name profile 1 \x7f"]
+    for line in valid:
+        source.write_bytes(line + b"\r\n")
+        assert tool["read_profile_file"](source, None) == [(1, line)]
+    for line in invalid:
+        source.write_bytes(valid[0] + b"\n" + line + b"\n")
+        for slot in (None, 1):
+            try:
+                tool["read_profile_file"](source, slot)
+            except tool["InputError"] as exc:
+                assert "line 2" in str(exc), line
+            else:
+                raise AssertionError(line)
+    source.write_bytes(b"\r".join(valid) + b"\r")
+    assert tool["read_profile_file"](source, None) == list(enumerate(valid, 1))
+
+    complete = [line for slot in range(1, 9) for line in
+                (b"import steps %d 30/5" % slot, b"name profile %d Valid" % slot)]
+    output = directory / "checked-export"
+    for data, profile_id in (
+        (complete[2:4] + complete[:2] + complete[4:], None),
+        (complete[:-1] + [complete[-2]], None),
+        (complete[:-1] + [b"name profile 7 Duplicate slot"], None),
+        (complete[:-2] + [b"import steps 8 29/5", complete[-1]], None),
+        ([b"import profile 2 30,50"], 4),
+        ([b"import profile 1 30,50"], 12),
+        ([b"import profile 8 30,261"], 12),
+        ([b"import steps 8 30/5"], 12),
+    ):
+        output.write_bytes(b"previous\n")
+        oven = SimpleNamespace(command=lambda _: (data, b"# ok"))
+        try:
+            tool["save_profiles"](oven, output, profile_id)
+        except tool["OvenError"]:
+            assert output.read_bytes() == b"previous\n"
+        else:
+            raise AssertionError((data, profile_id))
+
+
+def test_log_rejects_damaged_numbers():
+    tool = runpy.run_path(str(SCRIPT))
+    row = b"1.0,-0.5,25.0,0.0,0.0,150,12.3,255,0,25.0,BAKE\n"
+    fields = row.split(b",")
+    damaged = [b",".join(fields[:i] + [b"x"] + fields[i + 1:]) for i in range(10)]
+    source = iter([*damaged, row])
+    plotted = []
+    target = StringIO()
+    log = tool["log"]
+    with patch.dict(log.__globals__, {"live_plot": lambda: plotted.append}):
+        try:
+            log(SimpleNamespace(read_line=lambda: next(source)),
+                SimpleNamespace(write=lambda raw: target.write(raw.decode()), flush=lambda: None), True)
+        except StopIteration:
+            pass
+    assert target.getvalue().encode() == row
+    assert plotted == [None] * len(damaged) + [row]
 
 
 def test_port_and_ordering(serial):
@@ -364,6 +474,12 @@ def main():
             print("PASS log append, profile start and link failure")
             test_unconfirmed_stop()
             print("PASS stop sent in one write without a reply and reported as unconfirmed")
+            test_stop_requires_standby()
+            print("PASS stop confirmation requires values to report STANDBY")
+            test_profile_data(directory)
+            print("PASS profile payloads, backup order and export slots are checked")
+            test_log_rejects_damaged_numbers()
+            print("PASS damaged numeric rows are neither logged nor plotted")
             test_port_and_ordering(serial)
             print("PASS serial open settings, port discovery and one-line reply ordering")
     finally:

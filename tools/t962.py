@@ -14,7 +14,12 @@ HEADER = b"Time,Temp0,Temp1,Temp2,Temp3,Set,Actual,Heat,Fan,ColdJ,Mode\n"
 DAMAGED = b"# error: damaged line"
 ERROR = b"# error: "
 REPLY_TIMEOUT = 30
-ROW = re.compile(rb"[0-9]+\.[0-9],(?:[^,\r\n]+,){9}(?:STANDBY|BAKE|REFLOW)")
+ROW_SHAPE = re.compile(rb"[0-9]+\.[0-9],(?:[^,\r\n]+,){9}(?:STANDBY|BAKE|REFLOW)")
+ROW = re.compile(
+    rb"[0-9]+\.[0-9],(?:-?[0-9]+\.[0-9],){4}-?[0-9]+,-?[0-9]+\.[0-9],"
+    rb"[0-9]+,[0-9]+,-?[0-9]+\.[0-9],(?:STANDBY|BAKE|REFLOW)"
+)
+STANDBY = re.compile(rb"# left .* mode STANDBY stop \S+(?: \S+)?")
 PRINTABLE_LINE = re.compile(rb"[ -~]{1,250}")
 PROFILE_LINE = re.compile(
     rb"(import profile|import steps|name profile) ([0-9]+) (.+)"
@@ -47,21 +52,40 @@ def profile_line(line):
     if not PRINTABLE_LINE.fullmatch(line):
         return None
     match = PROFILE_LINE.fullmatch(line)
-    if match:
-        kind, _, payload = match.groups()
-        syntax = {b"import profile": CURVE, b"import steps": STEPS}.get(kind)
-        if syntax is None or syntax.fullmatch(payload):
-            return match
-    return None
+    if not match:
+        return None
+    kind, slot, payload = match.groups()
+    if not 1 <= int(slot) <= 8:
+        return None
+    if kind == b"name profile":
+        return match if len(payload) <= 18 else None
+    items = payload.split(b",")
+    if kind == b"import profile":
+        if len(items) > 48 or not CURVE.fullmatch(payload):
+            return None
+        values = list(map(int, items))
+        while values and values[-1] == 0:
+            values.pop()
+        if len(values) < 2 or any(not 1 <= value <= 260 for value in values):
+            return None
+    else:
+        if len(items) > 8 or not STEPS.fullmatch(payload):
+            return None
+        for item in items:
+            target, seconds = item.split(b"/")
+            whole, _, tenth = target.partition(b".")
+            if not 300 <= 10 * int(whole) + int(tenth or b"0") <= 2600:
+                return None
+            if not 5 <= int(seconds) <= 600:
+                return None
+    return match
 
 
 def read_profile_file(path, slot):
     commands = []
     with open(path, "rb") as source:
-        for number, raw in enumerate(source, 1):
-            line = line_text(raw)
-            if b"\r" in line:
-                raise InputError(f"{path}, line {number}: unexpected carriage return")
+        lines = (line for raw in source for line in line_text(raw).split(b"\r"))
+        for number, line in enumerate(lines, 1):
             if not line.strip(b" \t") or line.lstrip(b" \t").startswith(b"#"):
                 continue
             match = profile_line(line)
@@ -138,10 +162,17 @@ class Oven:
         stop = command == b"stop"
         self.write(b"\x18\nstop\n" if stop else b"\x18\n")
         try:
-            return self._finish_command(command, stop)
-        except LinkError as exc:
+            reply, end = self._finish_command(command, stop)
             if stop:
-                raise LinkError(f"stop was sent but not confirmed. Check the oven ({exc})") from exc
+                if end != b"# ok":
+                    raise OvenError(display(end))
+                values, values_end = self.command(b"values")
+                if values_end != b"# ok" or len(values) != 1 or not STANDBY.fullmatch(values[0]):
+                    raise OvenError("values did not report STANDBY")
+            return reply, end
+        except (LinkError, OvenError, KeyboardInterrupt) as exc:
+            if stop:
+                raise OvenError(f"stop was sent but the oven was not confirmed stopped. Check the oven ({exc})") from exc
             raise
 
     def _finish_command(self, command, command_sent):
@@ -166,7 +197,7 @@ class Oven:
                 if command == b"eeprom dump" and line != b"# eeprom read failed":
                     eeprom.append(line)
             elif (line not in (b"# boot", b"# log event overflow")
-                  and not line.startswith(EVENTS) and not ROW.fullmatch(line)):
+                  and not line.startswith(EVENTS) and not ROW_SHAPE.fullmatch(line)):
                 reply.append(line)
 
 
@@ -184,14 +215,28 @@ def apply_profiles(oven, path, commands):
             raise OvenError(f"{path}, line {number} failed ({applied} already applied): {exc}") from exc
 
 
-def save_profiles(oven, path, command, count):
+def save_profiles(oven, path, profile_id=None):
+    backup = profile_id is None
+    command = b"backup" if backup else b"export profile %d" % profile_id
     reply, end = oven.command(command)
     if end != b"# ok":
         raise OvenError(display(end))
-    if len(reply) != count or any(not profile_line(line) for line in reply):
-        raise OvenError(f"expected {count} profile data line(s) from the oven")
-    if count == 1 and not reply[0].startswith(b"import profile "):
-        raise OvenError("expected an export profile line from the oven")
+    received = []
+    for line in reply:
+        match = profile_line(line)
+        if not match:
+            raise OvenError("invalid profile data from the oven")
+        kind, slot, _ = match.groups()
+        received.append((kind, int(slot)))
+    if backup:
+        if len(received) != 16 or any(
+            kind not in (b"import profile", b"import steps") or import_slot != slot
+            or name != (b"name profile", slot)
+            for slot, ((kind, import_slot), name) in enumerate(zip(received[::2], received[1::2]), 1)
+        ):
+            raise OvenError("expected an import and name for each slot in order")
+    elif received != [(b"import profile", max(1, profile_id - 4))]:
+        raise OvenError("expected an exported curve for the requested slot")
 
     destination = Path(path)
     temporary = None
@@ -301,9 +346,7 @@ def main():
             elif args.action in ("send", "restore"):
                 apply_profiles(oven, args.file, commands)
             elif args.action in ("backup", "fetch"):
-                backup = args.action == "backup"
-                save_profiles(oven, args.file, b"backup" if backup else b"export profile %d" % args.id,
-                              16 if backup else 1)
+                save_profiles(oven, args.file, getattr(args, "id", None))
             else:
                 reply, end = oven.command(command)
                 for line in reply + [end]:

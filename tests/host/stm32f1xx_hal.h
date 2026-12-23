@@ -119,6 +119,7 @@ uint32_t host_usart_read_dr(void);
 #define SERIAL_READ_SR() host_usart_read_sr()
 #define SERIAL_READ_DR() host_usart_read_dr()
 void NVIC_DisableIRQ(int irq);
+unsigned NVIC_GetEnableIRQ(int irq);
 void NVIC_ClearPendingIRQ(int irq);
 void NVIC_SetPriority(int irq, unsigned priority);
 void NVIC_EnableIRQ(int irq);

@@ -13,10 +13,15 @@ bool serial_log_reply_line(const char *line);
 bool serial_log_toggle_quiet(void);
 typedef enum { SERIAL_DUMP_WAIT, SERIAL_DUMP_SENT, SERIAL_DUMP_FAILED } serial_dump_result_t;
 serial_dump_result_t serial_log_dump_chunk(uint16_t offset, bool command);
-/* Peek and consume from main only, within the sampled pending count. */
+/* Consume from main only, within the sampled pending count. */
+enum { SERIAL_RX_STOP_END = 1, SERIAL_RX_CANCEL_END };
 unsigned serial_rx_pending(void);
 uint8_t serial_rx_read(void);
-uint8_t serial_rx_peek(unsigned offset);
+bool serial_rx_take_stop(void);
+void serial_rx_retire_stop_fence(void);
+bool serial_rx_start_blocked(void);
+bool serial_rx_before_flash(void);
+void serial_rx_after_flash(bool was_enabled);
 void USART1_IRQHandler(void);
 
 #endif

@@ -1708,6 +1708,25 @@ static void missed_single_step_marker(void)
     CHECK(trace->completed && !trace->target_hit_valid[0]);
 }
 
+static void invalid_cj_target_marker(void)
+{
+    static const profile_step_t steps[] = {{1450, 5000}};
+    readings(1400);
+    app_init();
+    select_steps(steps, 1);
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    app_adjust_left_cal_offset_c_x10(200);
+    app_adjust_right_cal_offset_c_x10(200);
+    host_adc_fail[6] = 1;
+    cycles(1);
+    CHECK(!app_get_status()->temps.cj_valid && app_get_status()->temps.oven_avg_valid);
+    CHECK(trace->live_latest.measured_c_x10 == INT16_MIN && !trace->target_hit_valid[0]);
+    host_adc_fail[6] = 0;
+    cycles(1);
+    CHECK(trace->target_hit_valid[0] && trace->target_hit_elapsed_ms[0] == 500U);
+}
+
 static void check_cooldown_marker(bool reached)
 {
     static const profile_step_t steps[] = {{1900, 10000}, {1600, 10000}};
@@ -1808,6 +1827,7 @@ int main(void)
     failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
     failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
     failed |= test_case("live and ACTUAL measured graphs leave invalid samples blank", measured_graph_gaps);
+    failed |= test_case("invalid cold junction leaves a gap and no target hit", invalid_cj_target_marker);
     failed |= test_case("ACTUAL spreads samples and target hits over a ten-minute pause", actual_graph_after_pause);
     failed |= test_case("ACTUAL honors a longer planned time scale", actual_graph_planned_scale);
     failed |= test_case("cooling summary follows valid samples and updates only the header", cooling_summary);

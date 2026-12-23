@@ -94,11 +94,7 @@ typedef struct {
     unsigned length;
     enum { LINE_OK, LINE_LONG, LINE_DAMAGED } state;
 } line_reader_t;
-static line_reader_t reader, lookahead;
-/* Offsets from the command reader's tail, bounded by the RX ring capacity.
- * The latest stop fences all older starts until its delimiter is consumed. */
-static unsigned scanned, stop_end;
-static bool stop_prefix;
+static line_reader_t reader;
 static bool seen_end, prior_end;
 static const char *const *reply_data;
 static const char *reply_end;
@@ -106,9 +102,7 @@ static const char *reply_end;
 void commands_init(void)
 {
     write_kind = WRITE_NONE;
-    reader = lookahead = (line_reader_t){0};
-    scanned = stop_end = 0;
-    stop_prefix = true;
+    reader = (line_reader_t){0};
     seen_end = prior_end = false;
     reply = NO_DATA;
     reply_data = NULL;
@@ -144,46 +138,30 @@ static bool running(void)
     return profiles_get_status()->active || control_get_status()->enabled;
 }
 
-/* Both readers accept the same line boundaries, damage markers and length. */
-static bool line_byte(line_reader_t *input, uint8_t byte)
+static bool line_byte(uint8_t byte)
 {
     if (byte == '\r' || byte == '\n')
         return true;
     if (byte < 0x20U || byte > 0x7EU)
-        input->state = LINE_DAMAGED;
-    else if (input->state == LINE_OK) {
-        if (input->length == LINE_LIMIT)
-            input->state = LINE_LONG;
+        reader.state = LINE_DAMAGED;
+    else if (reader.state == LINE_OK) {
+        if (reader.length == LINE_LIMIT)
+            reader.state = LINE_LONG;
         else
-            ++input->length;
+            ++reader.length;
     }
     return false;
 }
 
-void commands_scan_stop(void)
+void commands_apply_stop(void)
 {
-    static const char stop_word[] = "stop";
-    unsigned pending = serial_rx_pending();
-    while (scanned < pending) {
-        uint8_t byte = serial_rx_peek(scanned++);
-        unsigned at = lookahead.length;
-        if (!line_byte(&lookahead, byte)) {
-            stop_prefix = stop_prefix && at < sizeof stop_word - 1U && byte == stop_word[at];
-            continue;
-        }
-        if (lookahead.state == LINE_OK && at == sizeof stop_word - 1U && stop_prefix) {
-            stop_end = scanned;
-            if (supervisor_stop()->cause == STOP_NONE && running()) {
-                bool reflow = profiles_get_status()->active;
-                if (reflow)
-                    app_abort_profile();
-                else
-                    app_stop_hold(HAL_GetTick());
-                ui_serial_run_changed(reflow, false);
-            }
-        }
-        lookahead = (line_reader_t){0};
-        stop_prefix = true;
+    if (serial_rx_take_stop() && supervisor_stop()->cause == STOP_NONE && running()) {
+        bool reflow = profiles_get_status()->active;
+        if (reflow)
+            app_abort_profile();
+        else
+            app_stop_hold(HAL_GetTick());
+        ui_serial_run_changed(reflow, false);
     }
 }
 
@@ -233,10 +211,14 @@ static bool format_curve(const profile_t *profile, unsigned slot)
         for (unsigned i = 0; i < profile->count; ++i) {
             seconds += profile->values[2U * i + 1U];
             unsigned rounded = (seconds + 5U) / 10U;
+            /* Leave one point for each remaining step. */
+            unsigned last = PROFILE_MAX_VALUES - profile->count + i;
+            if (rounded > last)
+                rounded = last;
             end = rounded > end ? rounded : end + 1U;
             ends[i] = end;
         }
-        if (seconds > 470U || end >= PROFILE_MAX_VALUES)
+        if (seconds > 470U)
             return false;
     }
 
@@ -585,10 +567,9 @@ static void start_command(bool reflow)
         }
     }
 
-    commands_scan_stop();
     const supervisor_stop_t *stop = supervisor_stop();
     uint32_t faults = app_get_status()->fault_bits;
-    if (stop_end)
+    if (serial_rx_start_blocked())
         reply_end = "# error: stopped\n";
     else if (stop->cause != STOP_NONE) {
         snprintf(line, sizeof line, "# error: stop %s %s\n",
@@ -682,8 +663,6 @@ static void dispatch(void)
         start_command(true);
     } else if (!strncmp(line, "bake ", 5U)) {
         start_command(false);
-    } else if (!strcmp(line, "stop")) {
-        /* Already handled by the lookahead. Preserve the ordered reply. */
     } else if (!strcmp(line, "backup")) {
         for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
             snapshot.slots[i] = *profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
@@ -705,7 +684,7 @@ bool commands_eeprom_active(void)
 
 void commands_task(bool eeprom_time, uint32_t flash_deadline)
 {
-    commands_scan_stop();
+    serial_rx_retire_stop_fence();
     if (write_kind != WRITE_NONE) {
         attempt_write(flash_deadline);
         return;
@@ -746,13 +725,19 @@ void commands_task(bool eeprom_time, uint32_t flash_deadline)
         return;
     }
 
-    while (scanned) {
+    for (unsigned pending = serial_rx_pending(); pending; --pending) {
         uint8_t byte = serial_rx_read();
-        --scanned;
-        if (stop_end)
-            --stop_end;
         unsigned at = reader.length;
-        if (line_byte(&reader, byte)) {
+        if (byte == SERIAL_RX_STOP_END || byte == SERIAL_RX_CANCEL_END) {
+            reader = (line_reader_t){0};
+            seen_end = true;
+            if (byte == SERIAL_RX_CANCEL_END)
+                continue;
+            prepared = false;
+            reply_end = "# ok\n";
+            return;
+        }
+        if (line_byte(byte)) {
             prior_end = seen_end;
             seen_end = true;
             if (!reader.length && reader.state == LINE_OK)

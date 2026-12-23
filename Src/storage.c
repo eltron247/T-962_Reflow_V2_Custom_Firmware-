@@ -2,6 +2,7 @@
 #include "board.h"
 #include "control.h"
 #include "profiles.h"
+#include "serial_log.h"
 #include "supervisor.h"
 #include <string.h>
 
@@ -276,14 +277,20 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
     };
     uint32_t page_error;
     board_heat_off();
-    if (HAL_FLASHEx_Erase(&erase, &page_error) != HAL_OK || page_error != UINT32_MAX)
+    bool rx_enabled = serial_rx_before_flash();
+    HAL_StatusTypeDef status = HAL_FLASHEx_Erase(&erase, &page_error);
+    serial_rx_after_flash(rx_enabled);
+    if (status != HAL_OK || page_error != UINT32_MAX)
         goto finished;
 
     const uint8_t *bytes = body;
     for (uint32_t i = 0; i < len; i += 2U)
     {
         uint16_t halfword = (uint16_t)bytes[i] | ((uint16_t)bytes[i + 1U] << 8);
-        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + i, halfword) != HAL_OK)
+        rx_enabled = serial_rx_before_flash();
+        status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + i, halfword);
+        serial_rx_after_flash(rx_enabled);
+        if (status != HAL_OK)
             goto finished;
     }
 
@@ -292,7 +299,9 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
         goto finished;
 
     /* The verified commit mark decides which record the loader will use. */
+    rx_enabled = serial_rx_before_flash();
     (void)HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + len, valid_mark);
+    serial_rx_after_flash(rx_enabled);
 
     flash = STORAGE_FLASH_ADDRESS(address);
     if (flash[len] == (uint8_t)valid_mark && flash[len + 1U] == (uint8_t)(valid_mark >> 8) &&

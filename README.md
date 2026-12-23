@@ -46,7 +46,7 @@ firmware; see NOTICE and LICENSE.
   curve temperature limit. Pause turns heat off and freezes the curve. RESUME requires a fresh OK after one second.
   ABORT is always available and is highlighted when neither PAUSE nor RESUME is shown. A button chord cannot start
   or resume heating. A double tap on OK cannot start heating.
-- The post-run ACTUAL graph marks targets the measured oven temperature reached. Its header shows the highest
+- The post-run ACTUAL graph marks targets reached on samples with a valid cold junction and oven average. Its header shows the highest
   measured oven average, the melting point used and whole seconds at or above it. After a normal finish,
   the summary keeps tracking both values from valid samples until the average falls below melting and more than
   2 C below the peak.
@@ -76,8 +76,8 @@ firmware; see NOTICE and LICENSE.
 - `list profiles` shows built-ins at IDs 0–4 and custom slots 1–8 at IDs 5–12. `dump profile <id>`
   shows the stored steps or points. `export profile <id>` emits one `import profile` line with 48
   whole-C values, padded with zeros. Built-ins export to slot 1. Step exports sample from 25 C at
-  10-second intervals and round step ends onto that grid. A raw or rounded duration greater than 470
-  seconds produces an error.
+  10-second intervals. Each step ends at the nearest available grid point while leaving one point
+  for each remaining step. A total duration greater than 470 seconds produces an error.
 - `backup` emits an import line and a name line for each of the eight custom slots. It preserves
   steps to one decimal place and keeps the exact times, curve points, and names. It reads the slot
   table, including edits already applied to a slot. Replay the lines in order and wait for each
@@ -117,13 +117,17 @@ requested inactive when opening.
     python3 tools/t962.py --port PORT restore profiles.txt
 
 `cmd` sends one line. Try `cmd help` for the command list and `cmd "list settings"` for the IDs used by
-`setting <id> <value>`. `fetch` saves a single exported curve, and `backup` saves all eight custom slots.
+`setting <id> <value>`. `fetch` saves a validated curve for the export slot of the requested ID.
+`backup` checks for a valid import and name for each custom slot in order before saving.
 `send` puts one import and its optional name into the requested slot. `restore` applies profile lines in order
-and reports the failing line and how many previous lines were accepted. Both check the full file before sending.
-`log` appends until Ctrl-C. `--plot` shows set and actual temperatures when matplotlib is available.
+and reports the failing line and how many previous lines were accepted on an oven refusal.
+Both check the full file against the firmware's profile limits before sending.
+`log` appends until Ctrl-C and skips rows with malformed numbers.
+`--plot` shows set and actual temperatures when matplotlib is available.
 
 Use one serial client at a time. The tool flushes a partial command with CAN and LF and waits for the flush reply
-before sending the command. `cmd stop` sends the flush and command together, then waits for both replies.
+before sending the command. `cmd stop` sends the flush and command together, then waits for both replies
+and queries `values`. It reports success only when the oven reports `mode STANDBY`.
 The serial port has no checksum or reply IDs. Exit status is 0 for success, 1 for an oven
 refusal, missing reply or link failure, and 2 for usage, file, port selection or opening, or dependency errors.
 
@@ -138,18 +142,20 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   saved target and TIME.
 - A start requires a prior line ending since boot, idle heat, a valid cold junction reading, healthy probes and
   no active oven edit or latched stop. Commands are case-sensitive and require a complete
-  CR- or LF-terminated line. A gap of 10 seconds in a partial line damages it. A UART
+  CR- or LF-terminated line. A gap of 10 seconds or a flash write damages a partial line. A UART
   overrun reported with a delimiter damages both adjacent lines. Serial starts and stops
   require release of held buttons before a fresh press can act on the new screen.
 - `stop` ends an active or paused profile or a hold and selects BACK on the resulting page.
   With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
-  oven's OK button can acknowledge a latched stop. The receive lookahead acts on a complete,
-  clean `stop` even when replies or saves are pending. Its own reply stays in order and any
-  older queued start returns `# error: stopped`.
+  oven's OK button can acknowledge a latched stop. The UART interrupt recognizes a complete,
+  clean `stop` even when replies or saves are pending. The main loop applies it at the start
+  of its next pass. Any older queued start returns `# error: stopped`.
 - The 512-byte receive ring uses its last slot to mark overflow damage and discards bytes
-  while full. A stop that loses any byte or its delimiter cannot be recognized. Let the
-  queue drain, send CAN then LF to resynchronize, and resend `stop`. The oven's controls
-  remain available. Disconnecting the cable leaves a run under the same supervisor limits.
+  while full. A clean `stop` still takes effect when its bytes are discarded from the ring.
+  It gets an ordered `# ok` when retained and has no reply when discarded. A stop with
+  bytes missing or damaged on the UART, an expired gap or an unfinished line needs a fresh
+  complete line. The oven's controls remain available. Disconnecting the cable leaves a run
+  under the same supervisor limits.
 
 ## What does not work yet, or is not known
 

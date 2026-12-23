@@ -1002,7 +1002,9 @@ static void seed_serial_profiles(profile_t slots[PROFILE_CUSTOM_SLOTS])
     slots[0] = (profile_t){.name = " #ok, trailing  ", .count = 5,
                           .values = {305, 5, 405, 5, 335, 5, 410, 14, 320, 16}};
     slots[1] = (profile_t){.name = "RAW TOO LONG", .count = 1, .values = {1303, 471}};
-    slots[2] = (profile_t){.name = "GRID TOO LONG", .count = 2, .values = {1333, 465, 2222, 5}};
+    slots[2] = (profile_t){.name = "CROWDED 470", .count = 8,
+                          .values = {1333, 435, 1410, 5, 1510, 5, 1610, 5,
+                                     1710, 5, 1810, 5, 1910, 5, 2222, 5}};
     slots[3] = (profile_t){.name = "EXACT 470", .count = 2, .values = {1250, 450, 1350, 20}};
     slots[4] = (profile_t){.name = "SHORT CURVE", .kind = PROFILE_CURVE, .count = 3,
                           .values = {1, 260, 38}};
@@ -1084,6 +1086,10 @@ static void profile_exports(void)
     const uint16_t short_steps[PROFILE_MAX_VALUES] = {25, 31, 41, 34, 41, 32};
     check_export("export profile 5\n", 1U, out);
     CHECK_BYTES(out, short_steps, sizeof out);
+    check_export("export profile 7\n", 3U, out);
+    const uint16_t crowded_ends[] = {133, 141, 151, 161, 171, 181, 191, 222};
+    CHECK(out[39] < 133U);
+    CHECK_BYTES(&out[40], crowded_ends, sizeof crowded_ends);
     check_export("export profile 8\n", 4U, out);
     CHECK(out[0] == 25U && out[45] == 125U && out[46] == 130U && out[47] == 135U);
     check_export("export profile 0\n", 1U, out);
@@ -1093,8 +1099,8 @@ static void profile_exports(void)
     CHECK_BYTES(out, slots[4].values, sizeof out);
     check_export("export profile 12\n", 8U, out);
     CHECK_BYTES(out, slots[7].values, sizeof out);
-    send("export profile 6\nexport profile 7\n");
-    expect_reply("# error: longer than 470 s, use backup\n# error: longer than 470 s, use backup\n");
+    send("export profile 6\n");
+    expect_reply("# error: longer than 470 s, use backup\n");
     CHECK(profiles_get_profile()->values[0] == 2000U);
 }
 
@@ -1651,6 +1657,28 @@ static void write_rx_and_recheck(void)
     CHECK(!strcmp(profiles_get_by_id(6)->name, "intact"));
 }
 
+static void terminate_line_during_erase(void)
+{
+    ++host_tick; /* The UART has a clean LF pending before the tick is corrected. */
+    DWT->CYCCNT += 74U * (SystemCoreClock / 1000U);
+    USART1->DR = '\n';
+    USART1->SR = USART_SR_RXNE;
+    if (host_usart_irq_enabled)
+        USART1_IRQHandler();
+}
+
+static void flash_damages_open_line(void)
+{
+    ready();
+    host_flash_during_erase = terminate_line_during_erase;
+    send("import profile 1 25,100,130\nreflow");
+    expect_reply("# ok\n" DAMAGED);
+    CHECK(!profiles_get_status()->active);
+    send("reflow\n");
+    expect_reply(HEADER "\nStarting reflow with profile: SAC305\n# ok\n");
+    CHECK(profiles_get_status()->active);
+}
+
 static void write_editor_and_buttons(void)
 {
     ready();
@@ -2086,6 +2114,10 @@ static void serial_stop_integrity(void)
     send("sto");
     rx('p', USART_SR_RXNE | USART_SR_NE);
     command("\n", DAMAGED);
+    send("stop");
+    rx('\r', USART_SR_RXNE | USART_SR_ORE);
+    command("\n", DAMAGED DAMAGED);
+    command("sto\x01p\nstop\x02\n", DAMAGED DAMAGED);
     CHECK(output(HEAT_CTRL_Pin) && host_heat_on_writes > heat);
 
     /* Use all 508 ordinary slots before the final bytes of "stop". */
@@ -2093,10 +2125,10 @@ static void serial_stop_integrity(void)
         send("x");
     send("\nstop\n");
     CHECK(serial_rx_pending() == 512U);
-    expect_reply(LONG);
-    CHECK(output(HEAT_CTRL_Pin));
+    expect_reply(HEADER "\n" LONG);
+    CHECK(!output(HEAT_CTRL_Pin));
     command("\n", DAMAGED);
-    CHECK(output(HEAT_CTRL_Pin));
+    CHECK(!output(HEAT_CTRL_Pin));
     run_command("stop\n", "# ok\n");
     CHECK(!output(HEAT_CTRL_Pin));
 
@@ -2109,6 +2141,36 @@ static void serial_stop_integrity(void)
     host_usart_stall(false);
     passes(60);
     CHECK(control_get_status()->enabled && strstr(wire, "# ok\n# ok\n"));
+}
+
+static void serial_stop_full_ring(void)
+{
+    ready();
+    run_command("\nbake 150\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin));
+    clear_wire();
+    send("reflow\nbake 31\n");
+    for (unsigned i = sizeof "reflow\nbake 31\n" - 1U; i < 511U; ++i)
+        send("\n");
+    send("\nstop\n");
+    CHECK(serial_rx_pending() == 512U);
+    passes(1);
+    CHECK(!control_get_status()->enabled && !output(HEAT_CTRL_Pin));
+    expect_reply(HEADER "\n# error: stopped\n# error: stopped\n");
+    /* The new stop is retained even though the previous delimiter was lost. */
+    run_command("stop\n", "# ok\n");
+    run_command("bake 32\n", "# ok\n");
+    CHECK(control_get_status()->enabled);
+
+    /* A partially retained stop has no ordered reply even if its LF fits. */
+    for (unsigned i = 0; i < 510U; ++i)
+        send("\n");
+    send("stop");
+    expect_reply("");
+    send("\n");
+    expect_reply(HEADER "\n");
+    CHECK(!control_get_status()->enabled);
 }
 
 static void hold_service_chord(void)
@@ -2367,6 +2429,7 @@ int main(void)
     failed |= test_case("serial flash deadline, deferred lines and bounded passes", write_timing);
     failed |= test_case("serial flash refuses safely and rolls back both records", write_refusals);
     failed |= test_case("serial reception during flash and run recheck", write_rx_and_recheck);
+    failed |= test_case("flash damages a partial reflow before a clean LF arrives", flash_damages_open_line);
     failed |= test_case("serial redraw, held keys, and edits preserve the replacement", write_editor_and_buttons);
     failed |= test_case("serial replacement retires the completed run graph", write_post_graph);
     failed |= test_case("latched STOP takes precedence over a queued serial redraw", write_stop_precedence);
@@ -2376,6 +2439,7 @@ int main(void)
     failed |= test_case("serial bake cut, CAN, stale, error and unplug", serial_bake_damaged);
     failed |= test_case("serial stop bypasses backup and pending save; fences older starts", serial_stop_backpressure);
     failed |= test_case("serial stop grammar, damage, overflow and one execution", serial_stop_integrity);
+    failed |= test_case("a stop dropped by a full ring ends heat and fences older starts", serial_stop_full_ring);
     failed |= test_case("serial starts and refusals from every oven page with each key held", serial_start_pages);
     failed |= test_case("serial stop consumes existing STOP HOLD, ABORT and paused OK presses", serial_stop_buttons);
     failed |= test_case("serial release gate leaves fault screen and readiness live", serial_held_fault_screen);

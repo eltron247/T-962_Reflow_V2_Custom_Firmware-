@@ -37,7 +37,11 @@ static volatile unsigned head, tail;
 static uint8_t rx[RX_SIZE];
 static volatile unsigned rx_head, rx_tail;
 static uint32_t rx_last_tick;
-static bool rx_open;
+static bool rx_open, rx_damaged;
+static unsigned rx_stop_prefix;
+static bool rx_stop_buffered;
+static volatile bool rx_stop_pending, rx_stop_fence;
+static volatile unsigned rx_stop_end;
 static log_event_t events[EVENT_COUNT];
 static unsigned event_head, event_tail, event_used, boot_step;
 static bool event_overflow, dump_failed;
@@ -103,21 +107,96 @@ uint8_t serial_rx_read(void)
     return byte;
 }
 
-uint8_t serial_rx_peek(unsigned offset)
+bool serial_rx_take_stop(void)
 {
-    return rx[(rx_tail + offset) & RX_MASK];
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    bool pending = rx_stop_pending;
+    rx_stop_pending = false;
+    __set_PRIMASK(primask);
+    return pending;
 }
 
-static void receive(uint8_t byte)
+void serial_rx_retire_stop_fence(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    unsigned remaining = rx_stop_end - rx_tail;
+    if (!remaining || remaining > RX_SIZE)
+        rx_stop_fence = false;
+    __set_PRIMASK(primask);
+}
+
+bool serial_rx_start_blocked(void)
+{
+    /* The reader has consumed this command's delimiter. Equality matters
+     * if the stop arrived after it and every stop byte was dropped. */
+    return rx_stop_fence && rx_stop_end - rx_tail <= RX_SIZE;
+}
+
+static bool receive(uint8_t byte)
 {
     unsigned next = rx_head;
     unsigned free = RX_SIZE - (next - rx_tail);
     if (!free)
-        return;
+        return false;
     /* Reserve the final slot to mark the first byte lost to overflow. */
     rx[next & RX_MASK] = free == 1U ? 0U : byte;
     __DMB();
     rx_head = next + 1U;
+    return free > 1U;
+}
+
+static void damage_line(void)
+{
+    receive(0U);
+    rx_stop_prefix = sizeof "stop";
+    rx_damaged = true;
+}
+
+bool serial_rx_before_flash(void)
+{
+    /* Keep RX from opening a new line between this check and flash busy.
+     * SysTick remains enabled for the HAL. */
+    bool enabled = NVIC_GetEnableIRQ(USART1_IRQn);
+    NVIC_DisableIRQ(USART1_IRQn);
+    if (rx_open && !rx_damaged)
+        damage_line();
+    return enabled;
+}
+
+void serial_rx_after_flash(bool was_enabled)
+{
+    if (was_enabled)
+        NVIC_EnableIRQ(USART1_IRQn);
+}
+
+static void receive_byte(uint8_t byte)
+{
+    static const char stop[] = "stop";
+    if (byte == '\r' || byte == '\n') {
+        if (rx_stop_prefix == sizeof stop - 1U) {
+            /* Mark the ordered reply in the ring independently of the
+             * stop signal. A clean wire boundary can follow a lost one. */
+            receive(rx_stop_buffered ? SERIAL_RX_STOP_END : SERIAL_RX_CANCEL_END);
+            rx_stop_end = rx_head;
+            rx_stop_fence = rx_stop_pending = true;
+        } else {
+            receive(byte);
+        }
+        rx_stop_prefix = 0;
+        rx_stop_buffered = true;
+        rx_open = rx_damaged = false;
+    } else {
+        bool buffered = receive(byte >= 0x20U && byte <= 0x7EU ? byte : 0U);
+        if (rx_stop_prefix < sizeof stop - 1U && byte == stop[rx_stop_prefix]) {
+            ++rx_stop_prefix;
+            rx_stop_buffered = rx_stop_buffered && buffered;
+        } else {
+            rx_stop_prefix = sizeof stop;
+        }
+        rx_open = true;
+    }
 }
 
 void USART1_IRQHandler(void)
@@ -128,19 +207,18 @@ void USART1_IRQHandler(void)
         uint32_t now = HAL_GetTick();
         /* The 10 s gap is the requirement. Keep the line open but damage it. */
         if (rx_open && now - rx_last_tick >= 10000U)
-            receive(0U);
+            damage_line();
         rx_last_tick = now;
         if ((sr & USART_SR_RXNE) && !(sr & RX_BAD_BYTE)) {
             /* Reject a line ending on an interrupt that reported a loss.
              * The missing byte after DR can also damage the next line. */
             if ((sr & USART_SR_ORE) && (byte == '\r' || byte == '\n'))
-                receive(0U);
-            receive(byte);
-            rx_open = byte != '\r' && byte != '\n';
+                damage_line();
+            receive_byte(byte);
         }
         /* With ORE the byte in DR predates the loss, even if it ended a line. */
         if (sr & RX_ERRORS) {
-            receive(0U);
+            damage_line();
             rx_open = true;
         }
     }
@@ -164,7 +242,10 @@ void serial_log_init(uint32_t now)
 
     head = tail = 0;
     rx_head = rx_tail = 0;
-    rx_open = row_pending = quiet = false;
+    rx_stop_prefix = rx_stop_end = 0;
+    rx_stop_pending = rx_stop_fence = false;
+    rx_stop_buffered = true;
+    rx_open = rx_damaged = row_pending = quiet = false;
     event_head = event_tail = event_used = boot_step = 0;
     event_overflow = dump_failed = false;
     dump_offset = 0;

@@ -27,13 +27,21 @@ uint32_t host_usart_dr_cr1;
 static int usart_sr_read;
 
 void NVIC_DisableIRQ(int irq) { if (irq == USART1_IRQn) host_usart_irq_enabled = 0; }
+unsigned NVIC_GetEnableIRQ(int irq) { return irq == USART1_IRQn && host_usart_irq_enabled; }
 void NVIC_ClearPendingIRQ(int irq) {}
 void NVIC_SetPriority(int irq, unsigned priority)
 {
     if (irq == USART1_IRQn)
         host_usart_priority = priority;
 }
-void NVIC_EnableIRQ(int irq) { if (irq == USART1_IRQn) host_usart_irq_enabled = 1; }
+void NVIC_EnableIRQ(int irq)
+{
+    if (irq != USART1_IRQn)
+        return;
+    host_usart_irq_enabled = 1;
+    if ((USART1->CR1 & USART_CR1_RXNEIE) && (USART1->SR & USART_SR_RXNE))
+        USART1_IRQHandler();
+}
 
 void host_usart_stall(int stalled)
 {
