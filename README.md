@@ -60,8 +60,8 @@ firmware; see NOTICE and LICENSE.
   hour from START HOLD plus the set time. When the countdown finishes, the hold ends with three long beeps.
   Manual fan ON applies while idle and resumes when a hold or profile ends normally.
 - A serial log at 115200 baud, 8N1, with one row a second plus lines starting `#` for boot, reset reason,
-  stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
-  the fault. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
+  stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value.
+  Rows carry no fault flag. The log reports a latched fault on a `# stop` line. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
   also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
   that, and a read error ends it with one `#` line. Send `help` or `?` followed by CR or LF to see the
   command list. Replies end with `# ok` or `# error: <reason>`. Send CAN (0x18) then LF to flush a partial line.
@@ -103,6 +103,29 @@ firmware; see NOTICE and LICENSE.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 
+### PC serial tool
+
+`tools/t962.py` uses Python 3 and pyserial. Use `--port PORT` before the command, or omit it when
+exactly one serial port is found. The tool uses 115200 baud, 8N1, and no flow control, with DTR and RTS
+requested inactive when opening.
+
+    python3 tools/t962.py --port PORT cmd "list settings"
+    python3 tools/t962.py --port PORT log oven.csv [--plot]
+    python3 tools/t962.py --port PORT fetch 0 curve.txt
+    python3 tools/t962.py --port PORT send curve.txt 8
+    python3 tools/t962.py --port PORT backup profiles.txt
+    python3 tools/t962.py --port PORT restore profiles.txt
+
+`cmd` sends one line. Try `cmd help` for the command list and `cmd "list settings"` for the IDs used by
+`setting <id> <value>`. `fetch` saves a single exported curve, and `backup` saves all eight custom slots.
+`send` puts one import and its optional name into the requested slot. `restore` applies profile lines in order
+and reports the failing line and how many previous lines were accepted. Both check the full file before sending.
+`log` appends until Ctrl-C. `--plot` shows set and actual temperatures when matplotlib is available.
+
+Use one serial client at a time. The tool flushes a partial command with CAN and LF, then waits for each reply
+before continuing. The serial port has no checksum or reply IDs. Exit status is 0 for success, 1 for an oven
+refusal, missing reply or link failure, and 2 for usage, file, port selection or opening, or dependency errors.
+
 ### Serial run controls
 
 - `reflow` runs the selected profile and displays the live run page. `bake <C> [seconds]` displays
@@ -112,7 +135,7 @@ firmware; see NOTICE and LICENSE.
   that duration from the start. Omitting seconds leaves the timer off and limits the hold to
   one hour. The target and timer apply only to that run. START HOLD on the oven still uses the
   saved target and TIME.
-- A start requires a prior line ending since boot, idle heat, healthy sampled sensors and
+- A start requires a prior line ending since boot, idle heat, a valid cold junction reading, healthy probes and
   no active oven edit or latched stop. Commands are case-sensitive and require a complete
   CR- or LF-terminated line. A gap of 10 seconds in a partial line damages it. A UART
   overrun reported with a delimiter damages both adjacent lines. Serial starts and stops
@@ -143,6 +166,8 @@ firmware; see NOTICE and LICENSE.
 ## Build and test
 
 You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). The host tests also use Python 3.
+The serial end-to-end test connects the real host-compiled firmware to the PC tool through a pseudo-terminal
+and is skipped when pyserial is unavailable.
 Point CROSS at the toolchain's prefix:
 
     make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin

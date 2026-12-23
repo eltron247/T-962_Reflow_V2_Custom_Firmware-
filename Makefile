@@ -56,9 +56,13 @@ build/host/test_freeze_check: private HOST_TEST_FLAGS = -DFREEZE_CHECK
 build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall $(HOST_TEST_FLAGS) -Itests/host -IInc $< $(HOST_SOURCES) tests/host/hal_stub.c -lm -o $@
-test: $(TESTS)
+build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/host/*.h)
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Itests/host -IInc $(filter %.c,$^) -lm -o $@
+test: $(TESTS) build/host/oven
 	@status=0; for test in $(TESTS); do $$test || status=1; done; exit $$status
 	python3 tests/check_lcd_font.py $(HOSTCC)
+	python3 tests/test_t962.py build/host/oven
 clean:
 	$(RM) -r build build-freeze
 -include $(OBJECTS:.o=.d) $(FREEZE_OBJECTS:.o=.d)
