@@ -147,10 +147,11 @@ static void profile_buttons(void)
 
     tap(OK_START_Pin);
     CHECK(profiles_get_status()->paused && !heat());
+    cycles(2);
     tap(OK_START_Pin);
     cycles(3);
     CHECK(profiles_get_status()->paused && !heat());
-    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* Over a second after PAUSE, but not after the last press. */
     cycles(3);
     CHECK(profiles_get_status()->paused && !heat());
     cycles(2);
