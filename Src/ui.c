@@ -107,6 +107,7 @@ typedef enum
 typedef enum
 {
   UI_RUN_ITEM_TARGET = 0,
+  UI_RUN_ITEM_TIME,
   UI_RUN_ITEM_START,
   UI_RUN_ITEM_BACK,
   UI_RUN_ITEM_COUNT
@@ -183,6 +184,10 @@ typedef struct
 #define UI_SERVICE_HOLD_MS 1200U
 #define UI_REPEAT_START_MS 500U
 #define UI_REPEAT_RATE_MS  100U
+#define UI_BAKE_REPEAT_MINUTES 10
+#define BUZZER_SHORT_MS 70U
+#define BUZZER_FINISHED_MS 300U
+#define BUZZER_GAP_MS 90U
 
 #define UI_GRAPH_POST_TOP_Y      8U
 #define UI_GRAPH_PREVIEW_TOP_Y   8U
@@ -210,16 +215,24 @@ static bool ButtonRepeat(button_debounce_t *btn, uint32_t now_ms);
 static void SafeCopy3(char *dst, const char *src);
 
 static uint8_t buzzer_count;
+static uint16_t buzzer_on_ms;
 static uint32_t buzzer_start;
 static stop_cause_t displayed_stop;
 static bool stop_ok_armed, stop_ready;
 static uint32_t stop_beep_ms;
 
-static void Buzzer_BeepCount(uint8_t count)
+static void Buzzer_Play(uint8_t count, uint16_t on_ms)
 {
   buzzer_count = count;
+  buzzer_on_ms = on_ms;
   buzzer_start = HAL_GetTick();
   board_buzzer_set(count != 0U);
+}
+
+static void Buzzer_BeepCount(uint8_t count)
+{
+  if (buzzer_count == 0U || buzzer_on_ms == BUZZER_SHORT_MS)
+    Buzzer_Play(count, BUZZER_SHORT_MS);
 }
 
 static void UI_ReportSave(settings_save_result_t result)
@@ -229,11 +242,11 @@ static void UI_ReportSave(settings_save_result_t result)
     case SETTINGS_SAVE_UNCHANGED:
     case SETTINGS_SAVE_WRITTEN:
       g_ui.save_message = "SAV";
-      Buzzer_BeepCount(2U);
+      Buzzer_Play(2U, BUZZER_SHORT_MS);
       break;
     default:
       g_ui.save_message = "NOT SAVED";
-      Buzzer_BeepCount(3U);
+      Buzzer_Play(3U, BUZZER_SHORT_MS);
       break;
   }
 }
@@ -241,9 +254,10 @@ static void UI_ReportSave(settings_save_result_t result)
 static void Buzzer_Update(uint32_t now_ms)
 {
   uint32_t elapsed = now_ms - buzzer_start;
-  if (elapsed / 160U >= buzzer_count)
+  uint32_t period = buzzer_on_ms + BUZZER_GAP_MS;
+  if (elapsed / period >= buzzer_count)
     buzzer_count = 0U;
-  board_buzzer_set(buzzer_count != 0U && elapsed % 160U < 70U);
+  board_buzzer_set(buzzer_count != 0U && elapsed % period < buzzer_on_ms);
 }
 
 static void LCD_Init(void);
@@ -1169,6 +1183,7 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
   SafeCopy3(g_ui.last_button, "---");
   LCD_Init();
   board_buzzer_init();
+  buzzer_count = 0U;
   displayed_stop = STOP_NONE;
   if (factory_reset)
   {
@@ -1725,27 +1740,43 @@ static void UI_Render(void)
       FormatManualPvTargetLine(line, status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
 
-      if (g_ui.edit_mode != UI_EDIT_NONE)
-      {
-        LCD_BufferInvertPage(g_ui.lcd_back, 2U);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "UP/DN ADJUST");
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "OK SAVE");
-      }
-      else if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
+      if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
       {
         g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
         FormatActionLine(line, "STOP HOLD", 1U);
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
         LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "HOLD ACTIVE");
+        const char *timer = "HOLD ACTIVE";
+        if (status->bake_warming_up)
+          timer = "WARMING UP";
+        else if (status->bake_remaining_s != 0U)
+        {
+          uint16_t seconds = status->bake_remaining_s;
+          snprintf(line, sizeof line, "LEFT %02u:%02u:%02u",
+                   (unsigned)(seconds / 3600U), (unsigned)(seconds / 60U % 60U),
+                   (unsigned)(seconds % 60U));
+          timer = line;
+        }
+        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, timer);
       }
       else
       {
-        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET)
+        if (settings->bake_minutes == 0U)
+          LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, "TIME OFF");
+        else
         {
-          LCD_BufferInvertPage(g_ui.lcd_back, 2U);
+          snprintf(line, sizeof line, "TIME %u MIN", (unsigned)settings->bake_minutes);
+          LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, line);
         }
+        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET) LCD_BufferInvertPage(g_ui.lcd_back, 2U);
+        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TIME) LCD_BufferInvertPage(g_ui.lcd_back, 3U);
 
+        if (g_ui.edit_mode != UI_EDIT_NONE)
+        {
+          LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "UP/DN ADJUST");
+          LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "OK SAVE");
+          break;
+        }
         FormatActionLine(line, "START HOLD", (g_ui.run_item == (uint8_t)UI_RUN_ITEM_START) ? 1U : 0U);
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
         if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_START) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
@@ -2163,6 +2194,30 @@ static bool UI_IsGuardedOkAction(const app_status_t *status)
   }
 }
 
+void ui_run_finished(bool bake)
+{
+  Buzzer_Play(3U, BUZZER_FINISHED_MS);
+  if (bake)
+  {
+    g_ui.page = (uint8_t)UI_PAGE_RUN;
+    g_ui.run_item = (uint8_t)UI_RUN_ITEM_BACK;
+    g_ui.save_message = NULL;
+    g_ui.last_lcd_update_ms = HAL_GetTick();
+    UI_Render();
+  }
+}
+
+static void UI_AdjustManualHold(int direction, bool repeat)
+{
+  if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TIME)
+  {
+    int step = repeat ? UI_BAKE_REPEAT_MINUTES : 1;
+    settings_set_bake_minutes((int)settings_get()->bake_minutes + direction * step);
+  }
+  else
+    app_adjust_hold_target_c_x10(direction * 5);
+}
+
 void ui_task(uint32_t now_ms)
 {
   Buzzer_Update(now_ms);
@@ -2181,7 +2236,7 @@ void ui_task(uint32_t now_ms)
     if (changed || (stop->cause == STOP_STUCK && now_ms - stop_beep_ms >= 3000U))
     {
       stop_beep_ms = now_ms;
-      Buzzer_BeepCount(3U);
+      Buzzer_Play(3U, BUZZER_SHORT_MS);
     }
 
     bool pressed = UI_UpdateOkButton(ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms);
@@ -2282,7 +2337,8 @@ void ui_task(uint32_t now_ms)
     return;
   }
 
-  if (!combo_pressed && (ButtonUpdate(&g_ui.down, down_pressed, now_ms) || ButtonRepeat(&g_ui.down, now_ms)))
+  bool down_tap = !combo_pressed && ButtonUpdate(&g_ui.down, down_pressed, now_ms);
+  if (!combo_pressed && (down_tap || ButtonRepeat(&g_ui.down, now_ms)))
   {
     g_ui.save_message = NULL;
     if (g_ui.edit_mode != UI_EDIT_NONE)
@@ -2304,6 +2360,8 @@ void ui_task(uint32_t now_ms)
         break;
 
         case UI_PAGE_RUN:
+          UI_AdjustManualHold(-1, !down_tap);
+          break;
         case UI_PAGE_TARGET:
           app_adjust_hold_target_c_x10(-5);
           break;
@@ -2434,7 +2492,8 @@ void ui_task(uint32_t now_ms)
     }
   }
 
-  if (!combo_pressed && (ButtonUpdate(&g_ui.up, up_pressed, now_ms) || ButtonRepeat(&g_ui.up, now_ms)))
+  bool up_tap = !combo_pressed && ButtonUpdate(&g_ui.up, up_pressed, now_ms);
+  if (!combo_pressed && (up_tap || ButtonRepeat(&g_ui.up, now_ms)))
   {
     g_ui.save_message = NULL;
     if (g_ui.edit_mode != UI_EDIT_NONE)
@@ -2456,6 +2515,8 @@ void ui_task(uint32_t now_ms)
         break;
 
         case UI_PAGE_RUN:
+          UI_AdjustManualHold(1, !up_tap);
+          break;
         case UI_PAGE_TARGET:
           app_adjust_hold_target_c_x10(5);
           break;
@@ -2829,7 +2890,6 @@ void ui_task(uint32_t now_ms)
         if (g_ui.edit_mode != UI_EDIT_NONE)
         {
           g_ui.edit_mode = UI_EDIT_NONE;
-          g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
           UI_ReportSave(app_save_settings());
         }
         else if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
@@ -2839,10 +2899,11 @@ void ui_task(uint32_t now_ms)
           SafeCopy3(g_ui.last_button, "STP");
           Buzzer_BeepCount(2U);
         }
-        else if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET)
+        else if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET ||
+                 g_ui.run_item == (uint8_t)UI_RUN_ITEM_TIME)
         {
           UI_BeginSettingsEdit();
-          SafeCopy3(g_ui.last_button, "TGT");
+          SafeCopy3(g_ui.last_button, g_ui.run_item == (uint8_t)UI_RUN_ITEM_TIME ? "TIM" : "TGT");
           Buzzer_BeepCount(1U);
         }
         else if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_START)

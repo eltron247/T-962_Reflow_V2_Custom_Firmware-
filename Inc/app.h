@@ -62,6 +62,8 @@ typedef struct
     uint8_t control_enabled;
     uint8_t control_heat_request;
     uint8_t control_fan_request;
+    uint8_t bake_warming_up;
+    uint16_t bake_remaining_s;
     int16_t control_target_display_x10;
     int16_t control_temp_display_x10;
     int16_t control_deadband_display_x10;

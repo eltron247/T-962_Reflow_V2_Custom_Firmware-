@@ -191,9 +191,9 @@ static void newest_and_no_wear(void)
     CHECK(host_eeprom_reads == 0 && host_eeprom_writes == 0);
 }
 
-static void head_settings_record(void)
+static void previous_settings_record(void)
 {
-    /* HEAD v9 record, including the original CRC, independent of the live layout. */
+    /* Version 9 record, including the original CRC and non-default settings. */
     static const uint8_t fixture[] = {
         0x09,0x00,0x00,0x00, 0x07,0x00,0x00,0x00,
         0xe5,0x03,0x00,0x00, 0xeb,0xff,0x00,0x00,
@@ -202,13 +202,14 @@ static void head_settings_record(void)
         0x12,0x00,0xa4,0x01, 0xfe,0xff,0x03,0x00,
         0xdd,0xce,0x22,0x78, 0x5a,0xa5
     };
+    settings_set_defaults();
+    settings_data_t defaults = *settings_get();
     memcpy(page_at(SETTINGS_SLOT_A_ADDR), fixture, sizeof fixture);
     idle();
     settings_init();
-    CHECK(settings_get()->hold_target_c_x10 == 1234);
-    CHECK(settings_get()->left_offset_c_x10 == -21);
-    CHECK_BYTES(settings_get(), fixture + 8, 32);
-    CHECK(settings_save() == SETTINGS_SAVE_UNCHANGED && host_flash_erases == 0);
+    CHECK(defaults.bake_minutes == 0);
+    CHECK_BYTES(settings_get(), &defaults, sizeof defaults);
+    CHECK(host_flash_erases == 0);
 }
 
 static void check_refusal(uint32_t address)
@@ -313,7 +314,7 @@ static void range_checks(void)
             .left_gain_x1000 = 800, .right_gain_x1000 = 1200,
             .left_offset_c_x10 = -200, .right_offset_c_x10 = 200,
             .calib_left_offset_c_x10 = 200, .calib_right_offset_c_x10 = -200,
-            .hold_target_c_x10 = 2600, .control_deadband_c_x10 = 300,
+            .hold_target_c_x10 = 2600, .bake_minutes = 720, .control_deadband_c_x10 = 300,
             .control_cool_margin_c_x10 = 10, .display_units_f = 1,
             .profile_fan_duty_percent = 100, .case_fan_cj_setpoint_c_x10 = 200,
             .graph_temp_scale_extra_percent = 0, .graph_time_scale_extra_percent = 100,
@@ -340,6 +341,7 @@ static void range_checks(void)
     BAD_FIELD(calib_left_offset_c_x10, -201); BAD_FIELD(calib_left_offset_c_x10, 201);
     BAD_FIELD(calib_right_offset_c_x10, -201); BAD_FIELD(calib_right_offset_c_x10, 201);
     BAD_FIELD(hold_target_c_x10, 299);       BAD_FIELD(hold_target_c_x10, 2601);
+    BAD_FIELD(bake_minutes, 721);            BAD_FIELD(bake_minutes, UINT16_MAX);
     BAD_FIELD(control_deadband_c_x10, 4);    BAD_FIELD(control_deadband_c_x10, 301);
     BAD_FIELD(control_cool_margin_c_x10, 9); BAD_FIELD(control_cool_margin_c_x10, 501);
     BAD_FIELD(display_units_f, 2);
@@ -1006,6 +1008,7 @@ static void manual_target(void)
     CHECK(settings_get()->hold_target_c_x10 == initial_target + 5);
     tap(UP_Pin);
     tap(OK_START_Pin); /* Manual hold menu. */
+    tap(DOWN_Pin); /* TIME */
     tap(DOWN_Pin); /* Select START HOLD. */
     for (unsigned i = 0; i < 50; ++i)
         step();
@@ -1014,6 +1017,162 @@ static void manual_target(void)
         step();
     CHECK(control_get_status()->enabled);
     CHECK(control_get_status()->target_c_x10 == initial_target + 5);
+}
+
+static void manual_open(void)
+{
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+}
+
+static void check_manual_selection(unsigned item)
+{
+    static const unsigned rows[] = {2, 3, 4, 6};
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(host_lcd[rows[i]][127] == (i == item ? 0xff : 0));
+}
+
+static void manual_buttons(void)
+{
+    static const uint16_t keys[] = {UP_Pin, DOWN_Pin, OK_START_Pin};
+    for (unsigned item = 0; item < 4; ++item) {
+        for (unsigned key = 0; key < 3; ++key) {
+            boot_app();
+            manual_open();
+            for (unsigned i = 0; i < item; ++i)
+                tap(DOWN_Pin);
+            check_manual_selection(item);
+            for (unsigned i = 0; i < 50; ++i)
+                step();
+            tap(keys[key]);
+            unsigned action = item;
+            if (key != 2) {
+                action = (item + (key == 0 ? 3 : 1)) % 4;
+                check_manual_selection(action);
+                idle_heat();
+                tap(OK_START_Pin);
+            }
+            if (action == 2) {
+                CHECK(control_get_status()->enabled);
+                tap(OK_START_Pin);
+                check_manual_selection(3);
+            } else if (action == 3) {
+                CHECK(host_lcd[3][0] == 0);
+                tap(OK_START_Pin);
+                check_manual_selection(0);
+            } else {
+                check_manual_selection(action);
+                CHECK(host_lcd[6][0] == 0x3e); /* OK SAVE */
+                tap(OK_START_Pin);
+                CHECK_BYTES(host_lcd[7], saved, sizeof saved);
+                check_manual_selection(action);
+            }
+            idle_heat();
+        }
+    }
+}
+
+static void bake_edit(void)
+{
+    static const uint8_t off[] = {
+        0x3e, 0x41, 0x41, 0x41, 0x3e, 0,
+        0x7f, 0x09, 0x09, 0x09, 0x01, 0,
+        0x7f, 0x09, 0x09, 0x09, 0x01
+    };
+    static const uint8_t minutes_719[] = {
+        0x01, 0x71, 0x09, 0x05, 0x03, 0,
+        0x00, 0x42, 0x7f, 0x40, 0x00, 0,
+        0x06, 0x49, 0x49, 0x29, 0x1e
+    };
+    boot_app();
+    manual_open();
+    CHECK_BYTES(&host_lcd[3][5 * 6], off, sizeof off); /* TIME OFF */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    CHECK(settings_get()->bake_minutes == 0);
+    tap(DOWN_Pin);
+    CHECK(settings_get()->bake_minutes == 0);
+    tap(UP_Pin);
+    CHECK(settings_get()->bake_minutes == 1);
+    tap(DOWN_Pin);
+    CHECK(settings_get()->bake_minutes == 0);
+
+    button(UP_Pin, true);
+    for (unsigned i = 0; i < 100 && settings_get()->bake_minutes == 1; ++i)
+        step();
+    CHECK(settings_get()->bake_minutes == 11);
+    for (unsigned i = 0; i < 800 && settings_get()->bake_minutes < 720; ++i)
+        step();
+    button(UP_Pin, false);
+    CHECK(settings_get()->bake_minutes == 720);
+    tap(UP_Pin);
+    CHECK(settings_get()->bake_minutes == 720);
+    tap(DOWN_Pin);
+    CHECK(settings_get()->bake_minutes == 719);
+    CHECK(host_flash_erases == 0);
+    idle_heat();
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    CHECK(host_flash_erases == 1);
+    boot_app();
+    CHECK(settings_get()->bake_minutes == 719);
+    manual_open();
+    CHECK_BYTES(&host_lcd[3][5 * 6], minutes_719, sizeof minutes_719); /* TIME 719 MIN */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    button(DOWN_Pin, true);
+    for (unsigned i = 0; i < 800 && settings_get()->bake_minutes != 0; ++i)
+        step();
+    button(DOWN_Pin, false);
+    CHECK(settings_get()->bake_minutes == 0);
+    host_flash_fail_erase = 1;
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_FAILED);
+    CHECK(settings_get()->bake_minutes == 0);
+    tap(OK_START_Pin);
+    idle_heat();
+    CHECK(host_lcd[6][0] == 0x3e);
+    boot_app();
+    CHECK(settings_get()->bake_minutes == 719);
+}
+
+static void bake_edit_cancel(void)
+{
+    boot_app();
+    manual_open();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(settings_get()->bake_minutes == 1);
+    service_menu();
+    CHECK(settings_get()->bake_minutes == 0);
+
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Service manual. */
+    for (unsigned i = 0; i < 50; ++i)
+        step();
+    tap(OK_START_Pin);
+    CHECK(control_get_status()->enabled);
+    tap(OK_START_Pin); /* Stop and select BACK on MAN HOLD. */
+    tap(UP_Pin);
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(settings_get()->bake_minutes == 1);
+    service_menu();
+    CHECK(settings_get()->bake_minutes == 0);
+
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(settings_get()->bake_minutes == 1);
+    host_adc_fail[6] = 1;
+    for (unsigned i = 0; i < 100 && supervisor_stop()->cause == STOP_NONE; ++i)
+        step();
+    CHECK(supervisor_stop()->cause == STOP_CJ);
+    CHECK(settings_get()->bake_minutes == 0);
+    CHECK(host_flash_erases == 0);
+    idle_heat();
 }
 
 static void save_feedback_cleared_by(uint16_t pin)
@@ -1279,7 +1438,7 @@ int main(void)
 {
     int failed = test_case("power cut at every save operation across both pages", power_loss);
     failed |= test_case("flash selects newest, validates metadata, handles wrap and avoids wear", newest_and_no_wear);
-    failed |= test_case("HEAD settings record loads byte-for-byte and needs no rewrite", head_settings_record);
+    failed |= test_case("old settings version loads defaults without migration", previous_settings_record);
     failed |= test_case("direct flash safety and page guards", storage_guards);
     failed |= test_case("flash error and read-back paths relock and preserve the old record", failed_writes);
     failed |= test_case("each invalid loaded field falls back independently", range_checks);
@@ -1299,6 +1458,9 @@ int main(void)
     failed |= test_case("profile save buttons report outcomes, discard abandoned edit and persist defaults", profile_save_buttons);
     failed |= test_case("manual save feedback and safe next OK", manual_feedback);
     failed |= test_case("manual target moves both ways, persists and is used by START HOLD", manual_target);
+    failed |= test_case("MAN HOLD idle buttons and the next OK in every selection", manual_buttons);
+    failed |= test_case("bake editor steps, repeats, clamps, saves on OK and reports failure", bake_edit);
+    failed |= test_case("bake edit reverts on service entry, service exit and latched stop", bake_edit_cancel);
     failed |= test_case("UP clears SAV and NOT SAVED", up_clears_feedback);
     failed |= test_case("DOWN clears SAV and NOT SAVED", down_clears_feedback);
     failed |= test_case("failed save guards START and stop screen clears feedback", stop_clears_save_feedback);

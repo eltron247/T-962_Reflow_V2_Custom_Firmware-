@@ -29,7 +29,7 @@ typedef struct {
 bool supervisor_init(uint32_t now);
 uint32_t supervisor_reset_flags(void);
 void safety_factory_reset(void);
-void supervisor_begin_run(uint32_t now, int16_t target);
+void supervisor_begin_run(uint32_t now, int16_t target, uint32_t bake_ms);
 void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms,
                               int16_t peak_target);
 void supervisor_set_profile_paused(uint32_t now, bool paused);

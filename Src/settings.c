@@ -55,6 +55,7 @@ static void settings_load_checked(const settings_data_t *data)
     LOAD_FIELD(calib_left_offset_c_x10, -200, 200);
     LOAD_FIELD(calib_right_offset_c_x10, -200, 200);
     LOAD_FIELD(hold_target_c_x10, 300, 2600);
+    LOAD_FIELD(bake_minutes, 0, SETTINGS_BAKE_MAX_MINUTES);
     LOAD_FIELD(control_deadband_c_x10, 5, 300);
     LOAD_FIELD(control_cool_margin_c_x10, 10, 500);
     LOAD_FIELD(display_units_f, 0, 1);
@@ -96,6 +97,15 @@ void settings_set_right_calibration(int32_t gain_x1000, int16_t offset_c_x10)
 void settings_set_hold_target_c_x10(int16_t target_c_x10)
 {
     g_settings.hold_target_c_x10 = target_c_x10;
+}
+
+void settings_set_bake_minutes(int16_t minutes)
+{
+    if (minutes < 0)
+        minutes = 0;
+    if (minutes > SETTINGS_BAKE_MAX_MINUTES)
+        minutes = SETTINGS_BAKE_MAX_MINUTES;
+    g_settings.bake_minutes = (uint16_t)minutes;
 }
 
 void settings_set_control_deadband_c_x10(int16_t deadband_c_x10)

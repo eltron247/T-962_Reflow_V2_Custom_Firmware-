@@ -13,6 +13,7 @@
 #include <string.h>
 
 #define APP_TEMP_UPDATE_MS 250U
+#define APP_BAKE_BAND_C_X10 20
 #define APP_HEAT_PWM_WINDOW_MS 2000U
 #define APP_PROFILE_FAN_PULSE_PERIOD_MS 3000U
 #define APP_TARGET_MIN_C_X10      300
@@ -43,7 +44,42 @@ static uint32_t g_run_trace_sample_interval_ms;
 static uint8_t g_run_trace_cross_valid;
 static uint32_t g_run_trace_cross_last_ms;
 static int16_t g_run_trace_cross_last_temp_c_x10;
+static uint32_t g_bake_duration_ms;
+static uint32_t g_bake_start_ms;
 
+static void app_clear_bake(void)
+{
+    g_bake_duration_ms = 0U;
+    g_app.bake_warming_up = 0U;
+    g_app.bake_remaining_s = 0U;
+}
+
+static bool app_update_bake(uint32_t now_ms)
+{
+    if (g_bake_duration_ms == 0U)
+        return false;
+    if (g_app.bake_warming_up)
+    {
+        int error = g_app.temps.oven_avg_c_x10 - settings_get()->hold_target_c_x10;
+        if (!g_app.temps.oven_avg_valid || error < -APP_BAKE_BAND_C_X10 ||
+            error > APP_BAKE_BAND_C_X10)
+            return false;
+        g_bake_start_ms = now_ms;
+        g_app.bake_warming_up = 0U;
+    }
+
+    uint32_t elapsed_ms = now_ms - g_bake_start_ms;
+    if (elapsed_ms >= g_bake_duration_ms)
+    {
+        /* End before supervisor_step, as for a profile completing at its limit. */
+        control_set_enabled(0U);
+        supervisor_end_run();
+        app_clear_bake();
+        return true;
+    }
+    g_app.bake_remaining_s = (g_bake_duration_ms - elapsed_ms + 999U) / 1000U;
+    return false;
+}
 
 static void app_run_trace_clear(void)
 {
@@ -290,6 +326,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         profiles_abort();
         supervisor_end_run();
         control_set_enabled(0U);
+        app_clear_bake();
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
         g_app.fan_forced_on = 0U;
         g_app.control_enabled = 0U;
@@ -441,6 +478,7 @@ static void app_update_temperature_snapshot(void)
         supervisor_end_run();
     }
 
+    bool bake_finished = app_update_bake(now_ms);
     control_update(g_app.temps.left_c_x10,
                    g_app.temps.right_c_x10,
                    g_app.fault_bits,
@@ -494,7 +532,13 @@ static void app_update_temperature_snapshot(void)
     app_apply_outputs(now_ms, &cycle);
     serial_log_mode_update(now_ms);
     if (was_active && !g_app.profile_active && !g_app.fault_critical)
+    {
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, g_app.profile_completed);
+        if (g_app.profile_completed)
+            ui_run_finished(false);
+    }
+    if (bake_finished && !g_app.fault_critical)
+        ui_run_finished(true);
 }
 
 void app_init(void)
@@ -502,6 +546,7 @@ void app_init(void)
     const settings_data_t *settings;
 
     memset(&g_app, 0, sizeof(g_app));
+    app_clear_bake();
     app_run_trace_clear();
     board_all_outputs_off();
     settings_init();
@@ -568,11 +613,17 @@ void app_toggle_heat_force(uint32_t now_ms)
         control_toggle_enabled();
         g_app.control_enabled = control_get_status()->enabled;
         if (g_app.control_enabled)
-            supervisor_begin_run(now_ms, settings_get()->hold_target_c_x10);
+        {
+            const settings_data_t *settings = settings_get();
+            g_bake_duration_ms = settings->bake_minutes * 60000U;
+            g_app.bake_warming_up = g_bake_duration_ms != 0U;
+            supervisor_begin_run(now_ms, settings->hold_target_c_x10, g_bake_duration_ms);
+        }
         else
         {
             app_heat_off();
             supervisor_end_run();
+            app_clear_bake();
         }
         serial_log_mode_update(now_ms);
     }
@@ -686,6 +737,7 @@ void app_toggle_profile(uint32_t now_ms)
     app_heat_off();
     control_set_enabled(0U);
     supervisor_end_run();
+    app_clear_bake();
     const profile_t *profile = profiles_get_profile();
     int16_t peak_target = profiles_get_highest_target_c_x10(profile);
     profiles_start(now_ms, start_c_x10);
@@ -749,6 +801,7 @@ settings_save_result_t app_factory_reset(void)
     profiles_abort();
     supervisor_end_run();
     control_set_enabled(0U);
+    app_clear_bake();
     g_app.fan_forced_on = 0U;
 
     settings_set_defaults();

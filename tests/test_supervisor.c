@@ -1,6 +1,7 @@
 #include "app.h"
 #include "main.h"
 #include "profiles.h"
+#include "sensors.h"
 #include "settings.h"
 #include "storage.h"
 #include "supervisor.h"
@@ -155,6 +156,7 @@ static void hold_start_guard(void)
     app_init();
     tap(UP_Pin);
     tap(OK_START_Pin); /* Open Manual. */
+    tap(DOWN_Pin); /* TIME */
     tap(DOWN_Pin); /* Highlight START HOLD. */
     tap(OK_START_Pin);
     cycles(1);
@@ -365,7 +367,7 @@ static void heat_requires_timed_run(void)
     supervisor_init(0);
     CHECK(!supervisor_step(250, &c) && !heat());
 
-    supervisor_begin_run(250, c.target);
+    supervisor_begin_run(250, c.target, 0);
     CHECK(supervisor_step(500, &c) && heat());
 
     supervisor_end_run();
@@ -377,7 +379,7 @@ static void rise_after_dip(void)
     supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
         .heat_request = true, .control_complete = true, .target = 1500};
     supervisor_init(0);
-    supervisor_begin_run(0, c.target);
+    supervisor_begin_run(0, c.target, 0);
     for (uint32_t seconds = 1; seconds <= 65; ++seconds) {
         int temperature = seconds <= 20 ? 1000 - 5 * (int)seconds :
                           900 + 3 * ((int)seconds - 20);
@@ -392,7 +394,7 @@ static void cooling_with_dead_heater(void)
     supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
         .heat_request = true, .control_complete = true, .target = 1500};
     supervisor_init(0);
-    supervisor_begin_run(0, c.target);
+    supervisor_begin_run(0, c.target, 0);
     for (uint32_t seconds = 1; seconds <= 61; ++seconds) {
         c.calibrated[0] = c.calibrated[1] = 1000 - seconds;
         CHECK(supervisor_step(seconds * 1000, &c) == (seconds < 61));
@@ -487,6 +489,256 @@ static void normal_hold(void)
     CHECK(app_get_status()->control_enabled);
 }
 
+static bool buzzer_on(void) { return TIM4->CCR4 != 0U; }
+
+static void check_sound(unsigned count, unsigned on_ms, unsigned elapsed_ms)
+{
+    for (unsigned ms = elapsed_ms; ms < count * (on_ms + 90U); ms += 10U) {
+        CHECK(buzzer_on() == (ms % (on_ms + 90U) < on_ms));
+        step(10);
+    }
+    CHECK(!buzzer_on());
+}
+
+static void bake_warmup_timeout(void)
+{
+    readings(790, 790); /* Out of band, with no continuous heat to trip STOP_NO_RISE. */
+    app_init();
+    const app_status_t *status = app_get_status();
+    settings_set_bake_minutes(2);
+    app_toggle_heat_force(host_tick);
+    const uint32_t limit = host_tick + 62U * 60000U;
+    settings_set_bake_minutes(720);
+    while (host_tick + 250U < limit && supervisor_stop()->cause == STOP_NONE)
+        cycles(1);
+    CHECK(host_tick == limit - 250U && supervisor_stop()->cause == STOP_NONE);
+    CHECK(status->control_enabled && status->bake_warming_up && !status->bake_remaining_s);
+    cycles(1);
+    CHECK(host_tick == limit && supervisor_stop()->cause == STOP_TIME);
+    CHECK(!heat() && !status->control_enabled);
+    check_sound(3, 70, 0);
+}
+
+static void bake_exact_end(void)
+{
+    static const uint8_t digit_one[] = {0x00, 0x42, 0x7f, 0x40, 0x00};
+    readings(790, 790);
+    app_init();
+    const app_status_t *status = app_get_status();
+    settings_set_bake_minutes(1);
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* MAN HOLD */
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
+    step(400);
+    tap(OK_START_Pin);
+    CHECK(status->control_enabled && status->bake_warming_up);
+    CHECK(host_lcd[6][0] == 0x3f); /* WARMING UP */
+    cycles(8);
+    CHECK(status->bake_warming_up && !status->bake_remaining_s && !heat());
+
+    readings(737, 737);
+    sensors_filter_reset();
+    cycles(1);
+    uint32_t start = host_tick;
+    CHECK(!status->bake_warming_up && status->bake_remaining_s == 60 && heat());
+    CHECK(host_lcd[6][0] == 0x7f && host_lcd[6][6] == 0x7f); /* LEFT */
+    CHECK_BYTES(&host_lcd[6][9 * 6], digit_one, sizeof digit_one); /* 00:01:00 */
+
+    settings_set_bake_minutes(720);
+    readings(785, 785);
+    cycles(12);
+    CHECK(status->temps.oven_avg_c_x10 > 770 && !heat());
+    CHECK(!status->bake_warming_up && status->bake_remaining_s == 57);
+    readings(736, 736);
+    cycles(4);
+    uint32_t before_buttons = host_tick;
+    tap(UP_Pin);
+    tap(DOWN_Pin);
+    CHECK(host_lcd[4][127] == 0xff && status->control_enabled); /* STOP HOLD */
+    step(before_buttons + 250U - host_tick);
+    while (host_tick + 250U < start + 60000U && status->control_enabled)
+        cycles(1);
+    CHECK(host_tick == start + 59750U && status->bake_remaining_s == 1 && heat());
+    CHECK_BYTES(&host_lcd[6][12 * 6], digit_one, sizeof digit_one); /* 00:00:01 */
+    cycles(1);
+    CHECK(host_tick == start + 60000U && !status->control_enabled && !heat());
+    CHECK(supervisor_stop()->cause == STOP_NONE && status->bake_remaining_s == 0);
+    CHECK(host_lcd[6][127] == 0xff); /* BACK, on idle MAN HOLD. */
+    tap(OK_START_Pin);
+    CHECK(host_lcd[3][0] == 0); /* Home. */
+    CHECK(!status->control_enabled && !heat());
+    check_sound(3, 300, host_tick - (start + 60000U));
+}
+
+static void active_hold_buttons(void)
+{
+    static const uint16_t keys[] = {UP_Pin, DOWN_Pin, OK_START_Pin};
+    for (unsigned state = 0; state < 3; ++state) {
+        for (unsigned key = 0; key < 3; ++key) {
+            int temp = state == 2 ? 735 : 250;
+            readings(temp, temp);
+            app_init();
+            settings_set_bake_minutes(state == 0 ? 0 : 1);
+            app_toggle_heat_force(host_tick);
+            cycles(1);
+            const app_status_t *status = app_get_status();
+            CHECK(heat() && host_lcd[4][127] == 0xff);
+            CHECK(status->bake_warming_up == (state == 1));
+            CHECK((status->bake_remaining_s != 0U) == (state == 2));
+            tap(keys[key]);
+            if (keys[key] != OK_START_Pin) {
+                CHECK(heat() && status->control_enabled && host_lcd[4][127] == 0xff);
+                tap(OK_START_Pin);
+            }
+            CHECK(!heat() && !status->control_enabled && host_lcd[6][127] == 0xff);
+            tap(OK_START_Pin); /* BACK after STOP HOLD. */
+            CHECK(!heat() && !status->control_enabled && host_lcd[3][0] == 0);
+        }
+    }
+}
+
+static void bake_band_edges(void)
+{
+    static const int errors[] = {-21, -20, 20, 21};
+    for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; ++i) {
+        int error = errors[i];
+        readings(750, 750);
+        app_init();
+        const app_status_t *status = app_get_status();
+        settings_set_hold_target_c_x10(status->temps.oven_avg_c_x10 - error);
+        settings_set_bake_minutes(1);
+        app_toggle_heat_force(host_tick);
+        cycles(1);
+        CHECK(status->bake_warming_up == (error == -21 || error == 21));
+    }
+
+    app_init();
+    settings_set_hold_target_c_x10(0); /* Exercise the validity guard in isolation. */
+    settings_set_bake_minutes(1);
+    host_adc_fail[0] = host_adc_fail[2] = 1;
+    app_toggle_heat_force(host_tick);
+    cycles(1);
+    CHECK(!app_get_status()->temps.oven_avg_valid && app_get_status()->bake_warming_up);
+}
+
+static void bake_twelve_hours(void)
+{
+    readings(790, 790);
+    app_init();
+    const app_status_t *status = app_get_status();
+    settings_set_bake_minutes(720);
+    app_toggle_heat_force(host_tick);
+    uint32_t band = host_tick + 3600000U;
+    uint32_t end = band + 43200000U;
+    while (host_tick + 250U < band && status->control_enabled)
+        cycles(1);
+    CHECK(host_tick == band - 250U && status->control_enabled && status->bake_warming_up);
+    readings(755, 755);
+    sensors_filter_reset();
+    cycles(1);
+    CHECK(host_tick == band && status->bake_remaining_s == 43200U);
+    while (host_tick + 250U < end && status->control_enabled)
+        cycles(1);
+    CHECK(host_tick == end - 250U && status->control_enabled && status->bake_remaining_s == 1);
+    cycles(1);
+    CHECK(host_tick == end && !heat() && !status->control_enabled);
+    CHECK(supervisor_stop()->cause == STOP_NONE && buzzer_on());
+}
+
+static void supervisor_bake_limit(void)
+{
+    static const uint32_t durations[] = {0, 43200000U, UINT32_MAX};
+    const supervisor_cycle_t c = {
+        .valid = {true, true}, .cj_valid = true, .heating = true,
+        .target = 750, .control_complete = true,
+    };
+    for (unsigned i = 0; i < sizeof durations / sizeof durations[0]; ++i) {
+        uint32_t start = UINT32_MAX - 2500U; /* Also cross tick wrap. */
+        const uint32_t limit = durations[i] == 0 ? 3600000U : 46800000U;
+        supervisor_init(start);
+        supervisor_begin_run(start, c.target, durations[i]);
+        for (uint32_t elapsed = 1000U; elapsed < limit; elapsed += 1000U) {
+            supervisor_step(start + elapsed, &c);
+            CHECK(supervisor_stop()->cause == STOP_NONE);
+            if (elapsed == 2000U)
+                supervisor_begin_run(start + elapsed, c.target, UINT32_MAX);
+        }
+        supervisor_cycle_t last_cycle = c;
+        last_cycle.heat_request = true;
+        CHECK(supervisor_step(start + limit - 1U, &last_cycle) && heat());
+        CHECK(!supervisor_step(start + limit, &last_cycle) && !heat());
+        CHECK(supervisor_stop()->cause == STOP_TIME);
+    }
+}
+
+static void service_bake(void)
+{
+    readings(755, 755);
+    app_init();
+    const app_status_t *status = app_get_status();
+    settings_set_bake_minutes(1);
+    button(UP_Pin | DOWN_Pin, true);
+    step(1200);
+    button(UP_Pin | DOWN_Pin, false);
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Service MANUAL. */
+    step(400);
+    tap(OK_START_Pin);
+    for (unsigned i = 0; i < 240 && status->control_enabled; ++i)
+        cycles(1);
+    CHECK(status->control_enabled && status->bake_remaining_s == 1);
+    cycles(1);
+    CHECK(!status->control_enabled && !heat() && supervisor_stop()->cause == STOP_NONE);
+    CHECK(buzzer_on() && host_lcd[6][127] == 0xff);
+}
+
+static void profile_finish_sound(void)
+{
+    readings(1000, 1000);
+    app_init();
+    profiles_select_slot(0);
+    profiles_adjust_step_count(1 - profiles_segment_count(profiles_get_profile()));
+    CHECK(profiles_set_step(0, 1000, 5));
+    app_toggle_profile(host_tick);
+    for (unsigned i = 0; i < 24 && profiles_get_status()->active; ++i)
+        cycles(1);
+    CHECK(profiles_get_status()->completed && !heat());
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    check_sound(3, 300, 0);
+}
+
+static void interrupted_runs_sound(void)
+{
+    readings(250, 250);
+    app_init();
+    app_toggle_profile(host_tick);
+    cycles(4);
+    CHECK(profiles_get_status()->active && !buzzer_on());
+    app_abort_profile();
+    for (unsigned i = 0; i < 130; ++i) {
+        CHECK(!buzzer_on());
+        step(10);
+    }
+    CHECK(!heat() && !profiles_get_status()->active);
+
+    readings(735, 735);
+    sensors_filter_reset();
+    settings_set_bake_minutes(1);
+    app_toggle_heat_force(host_tick);
+    cycles(1);
+    CHECK(heat() && app_get_status()->bake_remaining_s == 60);
+    ok(true);
+    CHECK(!heat() && !app_get_status()->control_enabled);
+    check_sound(2, 70, 0);
+    ok(false);
+    for (unsigned i = 0; i < 240; ++i) {
+        cycles(1);
+        CHECK(!buzzer_on() && !heat());
+    }
+}
+
 static void cooldown(void)
 {
     readings(900, 900);
@@ -524,7 +776,7 @@ static void watchdog(void)
     CHECK(IWDG->KR == 0);
     supervisor_cycle_t incomplete = {.valid = {true, true}, .cj_valid = true,
         .heating = true, .heat_request = true};
-    supervisor_begin_run(host_tick, 1500);
+    supervisor_begin_run(host_tick, 1500, 0);
     CHECK(!supervisor_step(host_tick + 250, &incomplete));
     CHECK(IWDG->KR == 0 && !heat());
 }
@@ -607,6 +859,15 @@ int main(void)
     failed |= test_case("dead heater in cooling oven", cooling_with_dead_heater);
     failed |= test_case("fresh OK, clear cause, and deliberate restart", acknowledge);
     failed |= test_case("normal hold", normal_hold);
+    failed |= test_case("bake warmup times out at duration plus 60 minutes", bake_warmup_timeout);
+    failed |= test_case("bake keeps its first in-band time and shuts off on the exact cycle", bake_exact_end);
+    failed |= test_case("active MAN HOLD buttons and next OK for OFF, warming and counting", active_hold_buttons);
+    failed |= test_case("bake starts on either 2 C boundary with a valid average", bake_band_edges);
+    failed |= test_case("12-hour bake completes on the supervisor deadline without a stop", bake_twelve_hours);
+    failed |= test_case("supervisor alone enforces OFF and capped bake deadlines through tick wrap", supervisor_bake_limit);
+    failed |= test_case("service manual uses the same bake timer and idle page", service_bake);
+    failed |= test_case("normal profile completion plays three long beeps", profile_finish_sound);
+    failed |= test_case("profile abort and manual stop skip the finished sound", interrupted_runs_sound);
     failed |= test_case("warm boot, drawer rebound, fan to 50 C", cooldown);
     failed |= test_case("watchdog feed gating", watchdog);
     failed |= test_case("crash and watchdog reset reporting", reset_reporting);

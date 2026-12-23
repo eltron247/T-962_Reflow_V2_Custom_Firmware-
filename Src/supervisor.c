@@ -14,7 +14,8 @@
 #define MAX_PROFILE_MS 4800000U
 #define MAX_TARGET_C_X10 2600
 #define MAX_PROFILE_PAUSE_MS 600000U
-#define MAX_HOLD_MS 3600000U
+#define HOLD_WARMUP_MS 3600000U
+#define MAX_BAKE_MS 43200000U
 
 _Static_assert(MAX_PROFILE_MS >= PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U,
                "supervisor duration must cover all steps");
@@ -126,9 +127,11 @@ static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit
         ceiling[i] = last.calibrated[i] > target ? last.calibrated[i] : target;
 }
 
-void supervisor_begin_run(uint32_t now, int16_t target)
+void supervisor_begin_run(uint32_t now, int16_t target, uint32_t bake_ms)
 {
-    begin_run(now, target, false, MAX_HOLD_MS, target);
+    if (bake_ms > MAX_BAKE_MS)
+        bake_ms = MAX_BAKE_MS;
+    begin_run(now, target, false, bake_ms + HOLD_WARMUP_MS, target);
 }
 
 void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms,

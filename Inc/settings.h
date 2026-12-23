@@ -4,13 +4,14 @@
 #include <stdint.h>
 #include "storage.h"
 
-#define SETTINGS_VERSION 0x0009U
+#define SETTINGS_VERSION 0x000AU
+#define SETTINGS_BAKE_MAX_MINUTES 720
 
 typedef struct
 {
   int32_t left_gain_x1000;
   int16_t left_offset_c_x10;
-  uint16_t reserved_alignment;
+  uint16_t bake_minutes;
   int32_t right_gain_x1000;
   int16_t right_offset_c_x10;
   int16_t hold_target_c_x10;
@@ -36,6 +37,7 @@ void settings_set_display_units_f(uint8_t display_units_f);
 void settings_set_left_calibration(int32_t gain_x1000, int16_t offset_c_x10);
 void settings_set_right_calibration(int32_t gain_x1000, int16_t offset_c_x10);
 void settings_set_hold_target_c_x10(int16_t target_c_x10);
+void settings_set_bake_minutes(int16_t minutes);
 void settings_set_control_deadband_c_x10(int16_t deadband_c_x10);
 void settings_set_control_cool_margin_c_x10(int16_t cool_margin_c_x10);
 void settings_set_profile_fan_duty_percent(uint8_t duty_percent);

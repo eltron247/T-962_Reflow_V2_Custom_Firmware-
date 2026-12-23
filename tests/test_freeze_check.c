@@ -91,6 +91,7 @@ static void manual_hold(void)
     step(500U);
     tap(UP_Pin);       /* MANUAL TARGET */
     tap(OK_START_Pin);
+    tap(DOWN_Pin); /* TIME */
     tap(DOWN_Pin);     /* START HOLD */
     check_banner();
     static const uint8_t selected_start[] = {0xb9, 0xb6, 0xb6, 0xb6, 0xce};
@@ -114,7 +115,7 @@ static void exact_boundary_across_wrap(void)
         .heating = true, .heat_request = true, .control_complete = true};
     host_tick = UINT32_MAX - 1000U;
     supervisor_init(host_tick);
-    supervisor_begin_run(host_tick, 0);
+    supervisor_begin_run(host_tick, 0, 0);
     CHECK(supervisor_step(host_tick, &cycle));
     for (unsigned i = 0; i < 19U; ++i) {
         host_tick += 250U;

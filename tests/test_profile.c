@@ -645,7 +645,7 @@ static void independent_deadline(void)
     supervisor_set_profile_paused(1033, false);
     /* Repeated starts and an engine claiming heat is disabled cannot extend the bound. */
     supervisor_begin_profile(5000, 1100, 3000000, 1100);
-    supervisor_begin_run(7000, 1100);
+    supervisor_begin_run(7000, 1100, 0);
     CHECK(!supervisor_step(151022, &cycle) && supervisor_stop()->cause == STOP_NONE);
     CHECK(!supervisor_step(151023, &cycle) && supervisor_stop()->cause == STOP_TIME);
 
@@ -887,7 +887,7 @@ static void supervisor_target_clamp(void)
             if (profile)
                 supervisor_begin_profile(0, initial, 30000U, 3100);
             else
-                supervisor_begin_run(0, initial);
+                supervisor_begin_run(0, initial, 0);
             supervisor_step(250, &cycle);
             CHECK(supervisor_stop()->cause == STOP_NONE);
             cycle.calibrated[0] = cycle.calibrated[1] = 2901;
