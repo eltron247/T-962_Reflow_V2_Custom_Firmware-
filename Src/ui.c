@@ -167,6 +167,8 @@ typedef struct
   uint8_t combo_armed;
   uint32_t combo_start_ms;
   uint32_t ok_press_ms;
+  bool ok_navigation_overlap;
+  bool ok_heat_blocked;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -332,10 +334,13 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
   return false;
 }
 
-static bool UI_UpdateOkButton(bool sample_pressed, uint32_t now_ms)
+static bool UI_UpdateOkButton(bool sample_pressed, uint32_t now_ms, bool block_heat)
 {
   bool pressed = ButtonUpdate(&g_ui.ok, sample_pressed, now_ms);
-  if (g_ui.ok.stable_pressed != 0U)
+  if (pressed)
+    g_ui.ok_heat_blocked = block_heat;
+  /* A rejected chord must not restart the guard for a clean retry. */
+  if (g_ui.ok.stable_pressed != 0U && !g_ui.ok_heat_blocked)
   {
     g_ui.ok_press_ms = now_ms; /* The guard starts when OK is let go. */
   }
@@ -2414,7 +2419,7 @@ void ui_task(uint32_t now_ms)
       Buzzer_Play(3U, BUZZER_SHORT_MS);
     }
 
-    bool pressed = UI_UpdateOkButton(ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms);
+    bool pressed = UI_UpdateOkButton(ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms, false);
     if (!g_ui.ok.stable_pressed)
       stop_ok_armed = true;
     if (pressed && stop_ok_armed && supervisor_acknowledge())
@@ -2440,6 +2445,11 @@ void ui_task(uint32_t now_ms)
   bool down_pressed = ButtonPressed(DOWN_GPIO_Port, DOWN_Pin);
   bool up_pressed = ButtonPressed(UP_GPIO_Port, UP_Pin);
   bool ok_pressed = ButtonPressed(OK_START_GPIO_Port, OK_START_Pin);
+  /* Remember overlap from the first raw sample of OK through its debounce. */
+  if (!g_ui.ok.stable_pressed && !g_ui.ok.last_sample_pressed)
+    g_ui.ok_navigation_overlap = false;
+  if (ok_pressed && (up_pressed || down_pressed))
+    g_ui.ok_navigation_overlap = true;
   bool combo_pressed = (down_pressed && up_pressed);
   bool nav_locked = UI_IsNavigationLocked(status);
   uint8_t locked_page = UI_GetLockedPage(status);
@@ -2449,7 +2459,7 @@ void ui_task(uint32_t now_ms)
   {
     UI_AbandonProfileEdit();
     g_ui.page = locked_page;
-    UI_UpdateOkButton(ok_pressed, now_ms);
+    UI_UpdateOkButton(ok_pressed, now_ms, false);
     UI_Render();
     return;
   }
@@ -2505,7 +2515,7 @@ void ui_task(uint32_t now_ms)
 
   if (g_ui.page == UI_PAGE_EDITOR)
   {
-    bool ok = UI_UpdateOkButton(ok_pressed, now_ms);
+    bool ok = UI_UpdateOkButton(ok_pressed, now_ms, false);
     if (combo_pressed)
       return;
     bool down = ButtonUpdate(&g_ui.down, down_pressed, now_ms) || ButtonRepeat(&g_ui.down, now_ms);
@@ -2539,7 +2549,7 @@ void ui_task(uint32_t now_ms)
       UI_Render();
     }
 
-    if (UI_UpdateOkButton(ok_pressed, now_ms))
+    if (UI_UpdateOkButton(ok_pressed, now_ms, false))
     {
       g_ui.page = (uint8_t)UI_PAGE_HOME;
       g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
@@ -2558,7 +2568,8 @@ void ui_task(uint32_t now_ms)
   }
 
   bool down_tap = !combo_pressed && ButtonUpdate(&g_ui.down, down_pressed, now_ms);
-  if (!combo_pressed && (down_tap || ButtonRepeat(&g_ui.down, now_ms)))
+  bool down_action = !combo_pressed && (down_tap || ButtonRepeat(&g_ui.down, now_ms));
+  if (down_action)
   {
     g_ui.save_message = NULL;
     if (g_ui.edit_mode != UI_EDIT_NONE)
@@ -2701,7 +2712,8 @@ void ui_task(uint32_t now_ms)
   }
 
   bool up_tap = !combo_pressed && ButtonUpdate(&g_ui.up, up_pressed, now_ms);
-  if (!combo_pressed && (up_tap || ButtonRepeat(&g_ui.up, now_ms)))
+  bool up_action = !combo_pressed && (up_tap || ButtonRepeat(&g_ui.up, now_ms));
+  if (up_action)
   {
     g_ui.save_message = NULL;
     if (g_ui.edit_mode != UI_EDIT_NONE)
@@ -2866,7 +2878,10 @@ void ui_task(uint32_t now_ms)
 
   bool ok_guard_active = (now_ms - g_ui.ok_press_ms) <
       (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS ? UI_RESUME_GUARD_MS : UI_START_GUARD_MS);
-  if (UI_UpdateOkButton(ok_pressed, now_ms) && (!ok_guard_active || !UI_IsGuardedOkAction(status)))
+  bool guarded_action = UI_IsGuardedOkAction(status);
+  bool block_heat = guarded_action && (g_ui.ok_navigation_overlap || down_action || up_action);
+  if (UI_UpdateOkButton(ok_pressed, now_ms, block_heat) &&
+      !block_heat && (!ok_guard_active || !guarded_action))
   {
     g_ui.save_message = NULL;
     switch ((ui_page_t)g_ui.page)

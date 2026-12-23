@@ -56,14 +56,14 @@ static void app_clear_bake(void)
     g_app.bake_remaining_s = 0U;
 }
 
-static bool app_update_bake(uint32_t now_ms)
+static bool app_update_bake(uint32_t now_ms, bool cj_ok)
 {
     if (g_bake_duration_ms == 0U)
         return false;
     if (g_app.bake_warming_up)
     {
         int error = g_app.temps.oven_avg_c_x10 - settings_get()->hold_target_c_x10;
-        if (!g_app.temps.oven_avg_valid || error < -APP_BAKE_BAND_C_X10 ||
+        if (!cj_ok || !g_app.temps.oven_avg_valid || error < -APP_BAKE_BAND_C_X10 ||
             error > APP_BAKE_BAND_C_X10)
             return false;
         g_bake_start_ms = now_ms;
@@ -516,7 +516,7 @@ static void app_update_temperature_snapshot(void)
     {
         bool average_valid = g_app.temps.oven_avg_valid && cycle.cj_valid;
         app_live_sample(now_ms, profile, average_valid);
-        app_run_summary_sample(now_ms, average_valid);
+        app_run_summary_sample(now_ms, average_valid && !cycle.cj_hot);
     }
     if (was_active && g_app.temps.oven_avg_valid)
     {
@@ -531,7 +531,7 @@ static void app_update_temperature_snapshot(void)
         supervisor_end_run();
     }
 
-    bool bake_finished = app_update_bake(now_ms);
+    bool bake_finished = app_update_bake(now_ms, cycle.cj_valid && !cycle.cj_hot);
     control_update(g_app.temps.left_c_x10,
                    g_app.temps.right_c_x10,
                    g_app.fault_bits,

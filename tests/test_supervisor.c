@@ -622,6 +622,40 @@ static void bake_band_edges(void)
     CHECK(!app_get_status()->temps.oven_avg_valid && app_get_status()->bake_warming_up);
 }
 
+static void bake_cold_junction(void)
+{
+    for (unsigned hot = 0; hot <= 1; ++hot) {
+        readings(750, 750);
+        if (hot)
+            host_adc[6] = 600; /* Warm enough that a hot raw sample stays in band. */
+        app_init();
+        const app_status_t *status = app_get_status();
+        int16_t target = status->temps.oven_avg_c_x10;
+        uint16_t cj_before = status->temps.cj_filtered_raw;
+        settings_set_hold_target_c_x10(target);
+        settings_set_bake_minutes(1);
+        app_toggle_heat_force(host_tick);
+
+        if (hot)
+            host_adc[6] = 450;
+        else
+            host_adc_fail[6] = 1;
+        cycles(1);
+        CHECK(status->temps.left_raw <= 4094U && status->temps.right_raw <= 4094U);
+        CHECK(status->temps.oven_avg_valid);
+        CHECK(abs(status->temps.oven_avg_c_x10 - target) <= 20);
+        if (!hot)
+            CHECK(status->temps.cj_filtered_raw == cj_before && status->temps.oven_avg_c_x10 == target);
+        CHECK(supervisor_stop()->cause == STOP_NONE && !heat());
+        CHECK(status->bake_warming_up && !status->bake_remaining_s);
+
+        host_adc[6] = hot ? 600 : 1992;
+        host_adc_fail[6] = 0;
+        cycles(1);
+        CHECK(!status->bake_warming_up && status->bake_remaining_s == 60);
+    }
+}
+
 static void bake_twelve_hours(void)
 {
     readings(790, 790);
@@ -865,6 +899,7 @@ int main(void)
     failed |= test_case("bake keeps its first in-band time and shuts off on the exact cycle", bake_exact_end);
     failed |= test_case("active MAN HOLD buttons and next OK for OFF, warming and counting", active_hold_buttons);
     failed |= test_case("bake starts on either 2 C boundary with a valid average", bake_band_edges);
+    failed |= test_case("bake waits for a valid and cool CJ with the probes in band", bake_cold_junction);
     failed |= test_case("12-hour bake completes on the supervisor deadline without a stop", bake_twelve_hours);
     failed |= test_case("supervisor alone enforces OFF and capped bake deadlines through tick wrap", supervisor_bake_limit);
     failed |= test_case("service manual uses the same bake timer and idle page", service_bake);

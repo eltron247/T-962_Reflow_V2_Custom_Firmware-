@@ -361,6 +361,114 @@ static void run_action_matrix(void)
     }
 }
 
+typedef enum { CHORD_PREVIEW, CHORD_HOLD, CHORD_RESUME, CHORD_SERVICE } chord_screen_t;
+typedef enum { NAV_FIRST, SAME_POLL, OK_FIRST, NAV_RELEASED } chord_order_t;
+
+static void prepare_heat_chord(chord_screen_t screen, bool heat_selected)
+{
+    static const profile_step_t step = {2150, 30000U};
+    readings(1450);
+    app_init();
+    switch (screen) {
+    case CHORD_PREVIEW:
+        tap(OK_START_Pin);
+        tap(OK_START_Pin);
+        if (!heat_selected)
+            tap(DOWN_Pin); /* BACK */
+        break;
+    case CHORD_HOLD:
+        tap(UP_Pin);
+        tap(OK_START_Pin);
+        tap(DOWN_Pin); /* TIME */
+        if (heat_selected)
+            tap(DOWN_Pin);
+        break;
+    case CHORD_RESUME:
+        select_steps(&step, 1);
+        app_toggle_profile(host_tick);
+        cycles(1);
+        tap(OK_START_Pin);
+        CHECK(profiles_get_status()->paused);
+        if (!heat_selected)
+            tap(DOWN_Pin); /* ABORT */
+        break;
+    case CHORD_SERVICE:
+        GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
+        advance(10);
+        advance(1200);
+        GPIOB->IDR |= UP_Pin | DOWN_Pin;
+        advance(10);
+        tap(DOWN_Pin);
+        tap(DOWN_Pin); /* MANUAL OUT */
+        tap(OK_START_Pin); /* CONTROL */
+        if (!heat_selected)
+            tap(DOWN_Pin); /* FAN */
+        break;
+    }
+    cycles(5); /* Clear the existing OK guard. */
+}
+
+static void check_heat_chord_blocked(chord_screen_t screen)
+{
+    const app_status_t *status = app_get_status();
+    CHECK(!heat() && supervisor_stop()->cause == STOP_NONE);
+    if (screen == CHORD_RESUME)
+        CHECK(status->profile_active && status->profile_paused);
+    else
+        CHECK(!status->profile_active && !status->control_enabled);
+}
+
+static void heat_start_chords(void)
+{
+    for (chord_screen_t screen = CHORD_PREVIEW; screen <= CHORD_SERVICE; ++screen) {
+        for (chord_order_t order = NAV_FIRST; order <= NAV_RELEASED; ++order) {
+            prepare_heat_chord(screen, order >= OK_FIRST);
+            uint16_t nav = (order == NAV_RELEASED || (screen == CHORD_SERVICE && order < OK_FIRST))
+                         ? UP_Pin : DOWN_Pin;
+            if (order == NAV_FIRST) {
+                GPIOB->IDR &= ~nav;
+                advance(10);
+            }
+            GPIOB->IDR &= ~OK_START_Pin;
+            if (order == SAME_POLL)
+                GPIOB->IDR &= ~nav;
+            advance(10);
+            if (order == OK_FIRST || order == NAV_RELEASED) {
+                GPIOB->IDR &= ~nav;
+                advance(10);
+                if (order == NAV_RELEASED)
+                    GPIOB->IDR |= nav; /* An overlap that ends before OK debounces. */
+            }
+            advance(10);
+            check_heat_chord_blocked(screen);
+            advance(10);
+            check_heat_chord_blocked(screen);
+            GPIOB->IDR |= OK_START_Pin | nav;
+            advance(10);
+            advance(20);
+            if (order == OK_FIRST)
+                tap(UP_Pin); /* Restore the heat action that DOWN moved away from. */
+            tap(OK_START_Pin);
+            const app_status_t *status = app_get_status();
+            if (screen == CHORD_PREVIEW || screen == CHORD_RESUME)
+                CHECK(status->profile_active && !status->profile_paused);
+            else
+                CHECK(status->control_enabled);
+
+            if (screen == CHORD_HOLD || screen == CHORD_SERVICE) {
+                /* STOP HOLD still acts on the first OK even with DOWN held. */
+                tap(DOWN_Pin | OK_START_Pin);
+                CHECK(!status->control_enabled && !heat());
+            } else if (screen == CHORD_RESUME) {
+                tap(OK_START_Pin); /* Pause again. */
+                CHECK(status->profile_paused);
+                tap(DOWN_Pin | OK_START_Pin);
+                CHECK(!status->profile_active && !heat());
+            }
+        }
+    }
+}
+
 static void profile_hysteresis(void)
 {
     profile_status_t profile = {.active = 1, .rising = 1, .heat_allowed = 1, .aim_c_x10 = 1000};
@@ -1077,6 +1185,29 @@ static void jittered_run_summary(void)
     CHECK(trace->above_melt_ms == 535);
 }
 
+static void hot_cj_run_summary(void)
+{
+    readings(1450);
+    app_init();
+    profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    cycles(1);
+    int16_t peak = trace->peak_c_x10;
+    CHECK(peak >= trace->melting_c_x10 && trace->above_melt_ms == 250U);
+
+    host_adc[6] = 450; /* The raw CJ alone is hot. */
+    cycles(1);
+    const app_temps_t *temps = &app_get_status()->temps;
+    CHECK(temps->cj_c_x10 < 700 && temps->oven_avg_valid && temps->oven_avg_c_x10 > peak);
+    CHECK(supervisor_stop()->cause == STOP_NONE && !heat());
+    CHECK(trace->peak_c_x10 == peak && trace->above_melt_ms == 250U);
+
+    host_adc[6] = 1992;
+    cycles(1);
+    CHECK(trace->above_melt_ms == 500U);
+}
+
 static void custom_run_summary(void)
 {
     static const struct {
@@ -1176,6 +1307,36 @@ static void long_summary(void)
     CHECK(supervisor_stop()->cause == STOP_NONE && trace->above_melt_ms == 4800000U);
     cycles(1);
     check_lcd_line(0, "PK 356F >280F 4800S");
+}
+
+static void evenly_sampled_live_history(void)
+{
+    static const profile_step_t step = {1800, 600000U};
+    readings(1800);
+    app_init();
+    select_steps(&step, 1);
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    unsigned overflows = 0;
+    while (profiles_get_status()->active) {
+        unsigned previous_count = trace->live_count;
+        cycles(1);
+        CHECK(trace->live_latest.elapsed_ds <= 6000U);
+        if (trace->live_count < previous_count)
+            ++overflows;
+    }
+    CHECK(trace->completed && overflows >= 3U);
+    CHECK(trace->live[0].elapsed_ds == 0U);
+    /* The minimum interval doubles on each overflow. The maximum comes
+     * from doubling the initial 250 ms cadence, with decisecond timestamps. */
+    unsigned shortest = 2U << overflows;
+    unsigned longest = 5U << (overflows - 1U);
+    for (unsigned i = 1; i < trace->live_count; ++i) {
+        unsigned gap = trace->live[i].elapsed_ds - trace->live[i - 1U].elapsed_ds;
+        CHECK(gap >= shortest && gap <= longest);
+    }
+    CHECK(trace->live_latest.elapsed_ds == 6000U);
+    CHECK(trace->live_latest.elapsed_ds < trace->live[trace->live_count - 1U].elapsed_ds + shortest);
 }
 
 static void supervisor_target_clamp(void)
@@ -1432,11 +1593,14 @@ int main(void)
     failed |= test_case("a 177 C oven completes with no 215 C marker", missed_single_step_marker);
     failed |= test_case("cool-down markers reflect hits and keep earlier labels above", cooldown_markers);
     failed |= test_case("all run buttons, selections and next OK", run_action_matrix);
+    failed |= test_case("navigation chords block heat starts and preserve stops", heat_start_chords);
     failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
     failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
     failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
     failed |= test_case("run summary credits full late control intervals", jittered_run_summary);
+    failed |= test_case("hot CJ contributes neither peak nor time to run summary", hot_cj_run_summary);
     failed |= test_case("custom threshold boundaries and C/F run summaries", custom_run_summary);
     failed |= test_case("long run keeps its first point and fits the Fahrenheit header", long_summary);
+    failed |= test_case("live history stays even across repeated overflows", evenly_sampled_live_history);
     return failed;
 }
