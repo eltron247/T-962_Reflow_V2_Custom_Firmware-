@@ -27,6 +27,10 @@ typedef enum
     STORAGE_SAVE_UNCHANGED
 } storage_save_result_t;
 
+/* Scope a serial save to a control-cycle deadline. End reports lateness only. */
+bool storage_serial_save_begin(uint32_t deadline, bool profile_record);
+bool storage_serial_save_end(void);
+
 typedef bool (*storage_record_check_t)(const void *data);
 
 typedef struct

@@ -66,7 +66,7 @@ firmware; see NOTICE and LICENSE.
   that, and a read error ends it with one `#` line. Send `help` or `?` followed by CR or LF to see the
   command list. Replies end with `# ok` or `# error: <reason>`. Send CAN (0x18) then LF to flush a partial line.
 
-### Serial diagnostics and profile backup
+### Serial diagnostics, settings, and profiles
 
 - `about` reports the firmware version and build commit. Local changes add `-dirty`. Builds without Git
   metadata and host tests report `unknown`.
@@ -80,7 +80,26 @@ firmware; see NOTICE and LICENSE.
   seconds produces an error.
 - `backup` emits an import line and a name line for each of the eight custom slots. It preserves
   steps to one decimal place and keeps the exact times, curve points, and names. It reads the slot
-  table, including edits already applied to a slot. The serial import and naming commands are pending.
+  table, including edits already applied to a slot. Replay the lines in order and wait for each
+  `# ok` before sending the next.
+- `select profile <id>` saves the selection and updates the oven's menus. `setting <id> <value>`
+  takes the decimal precision and range shown by `list settings`. Use a leading digit before a
+  decimal point and write temperatures in Celsius even with a Fahrenheit display.
+- `import profile <slot> t,t,...` accepts 2–48 whole-C curve points from 1 to 260 and drops
+  trailing zero padding. `import steps <slot> t/s,t/s,...` accepts 1–8 targets from 30 to
+  260 °C with up to one decimal digit and whole durations from 5 to 600 seconds. Imports keep
+  the slot's name. `name profile <slot> <text>` preserves 1–18 printable ASCII bytes,
+  including spaces after the slot separator and at the end.
+- Serial writes require idle heat and no active oven edit. A time-gated save may wait up to
+  32 main-loop attempts. A failed write leaves the previous committed record in use, even if the
+  inactive page was partly written. A successful
+  profile change refreshes the relevant screen on the next pass and requires a fresh button press
+  when the highlighted action changes.
+- The serial writer checks the first 80 ms of each 250 ms temperature interval after UI work
+  and again after record preparation. The 74 ms maximum flash-busy allowance leaves 96 ms for
+  the writer's CPU work, polling, and the deferred LCD update. A diff redraw uses at most
+  1,056 LCD transfers across the 16 half-pages. The cycle counter accounts for SysTick
+  interrupts coalesced during flash busy. These timings still need board measurement.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 
@@ -94,7 +113,7 @@ firmware; see NOTICE and LICENSE.
   connector's voltage and isolation before connecting anything to it.
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
   timing, the serial port, the sensors and calibration.
-- Serial commands other than `help` and `?` are pending, including profile import and export.
+- Serial run controls (`reflow`, `bake`, and `stop`) are pending.
 - The files under docs/ describe the original firmware and have not been updated. Where they differ, this file and the
   code are right.
 

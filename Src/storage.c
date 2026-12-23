@@ -181,8 +181,11 @@ _Static_assert(PROFILE_FLASH_BODY_SIZE % 2U == 0U, "unaligned profile record");
 _Static_assert(PROFILE_FLASH_BODY_SIZE + sizeof(uint16_t) <= SETTINGS_PAGE_SIZE, "profile record too large");
 _Static_assert(SETTINGS_FLASH_BODY_SIZE <= MAX_FLASH_BODY_SIZE, "settings record too large");
 _Static_assert(FLASH_CHARGE_MS(SETTINGS_FLASH_BODY_SIZE) == 42U, "settings charge changed");
+_Static_assert(FLASH_CHARGE_MS(PROFILE_FLASH_BODY_SIZE) == 74U, "profile charge changed");
 
 static uint8_t g_record_body[MAX_FLASH_BODY_SIZE];
+static bool serial_save, serial_save_late;
+static uint32_t serial_save_deadline;
 
 static uint32_t flash_body_size(uint32_t address)
 {
@@ -199,18 +202,45 @@ static uint32_t flash_body_size(uint32_t address)
     }
 }
 
+static bool flash_allowed(void)
+{
+    const profile_status_t *profile = profiles_get_status();
+    return !(HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) &&
+           !profile->active && !profile->paused && !control_get_status()->enabled &&
+           supervisor_stop()->cause == STOP_NONE &&
+           (RCC->CR & (RCC_CR_HSION | RCC_CR_HSIRDY)) == (RCC_CR_HSION | RCC_CR_HSIRDY);
+}
+
+static bool serial_flash_ready(uint32_t now, uint32_t charge)
+{
+    flash_reservation_t status = supervisor_flash_status(now, charge);
+    if (status == FLASH_REFUSED)
+        return false;
+    serial_save_late = status == FLASH_LATE || (int32_t)(now - serial_save_deadline) >= 0;
+    return !serial_save_late;
+}
+
+bool storage_serial_save_begin(uint32_t deadline, bool profile_record)
+{
+    serial_save_deadline = deadline;
+    serial_save_late = false;
+    serial_save = true;
+    uint32_t charge = FLASH_CHARGE_MS(profile_record ? PROFILE_FLASH_BODY_SIZE : SETTINGS_FLASH_BODY_SIZE);
+    return flash_allowed() && serial_flash_ready(HAL_GetTick(), charge);
+}
+
+bool storage_serial_save_end(void)
+{
+    serial_save = false;
+    return serial_save_late;
+}
+
 int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
                              uint16_t valid_mark)
 {
     int result = -1;
-    const profile_status_t *profile = profiles_get_status();
-
     if (len == 0U || len != flash_body_size(address) ||
-        body == NULL || valid_mark == UINT16_MAX ||
-        (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) != 0U ||
-        profile->active || profile->paused || control_get_status()->enabled ||
-        supervisor_stop()->cause != STOP_NONE ||
-        (RCC->CR & (RCC_CR_HSION | RCC_CR_HSIRDY)) != (RCC_CR_HSION | RCC_CR_HSIRDY))
+        body == NULL || valid_mark == UINT16_MAX || !flash_allowed())
         goto lock;
 
     /* DS5319 (STM32F103x8/xB): 40 ms max erase plus 70 us per halfword,
@@ -222,9 +252,21 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
      * with SysTick running, so their CPU time is included in elapsed time.
      * The writer never feeds the IWDG.
      */
-    if (!supervisor_reserve_flash_time(HAL_GetTick(), FLASH_CHARGE_MS(len)) ||
-        HAL_FLASH_Unlock() != HAL_OK)
+    uint32_t now = HAL_GetTick();
+    uint32_t charge = FLASH_CHARGE_MS(len);
+    if ((serial_save && !serial_flash_ready(now, charge)) ||
+        !supervisor_reserve_flash_time(now, charge))
         goto lock;
+    if (HAL_FLASH_Unlock() != HAL_OK)
+        goto lock;
+
+    /* SysTick interrupts coalesce while code fetches from busy flash.
+     * CYCCNT continues counting while the core is stalled.
+     */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    uint32_t flash_ticks = HAL_GetTick();
+    uint32_t flash_cycles = DWT->CYCCNT;
 
     FLASH_EraseInitTypeDef erase = {
         .TypeErase = FLASH_TYPEERASE_PAGES,
@@ -235,27 +277,38 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
     uint32_t page_error;
     board_heat_off();
     if (HAL_FLASHEx_Erase(&erase, &page_error) != HAL_OK || page_error != UINT32_MAX)
-        goto lock;
+        goto finished;
 
     const uint8_t *bytes = body;
     for (uint32_t i = 0; i < len; i += 2U)
     {
         uint16_t halfword = (uint16_t)bytes[i] | ((uint16_t)bytes[i + 1U] << 8);
         if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + i, halfword) != HAL_OK)
-            goto lock;
+            goto finished;
     }
 
     const uint8_t *flash = STORAGE_FLASH_ADDRESS(address);
     if (memcmp(flash, body, len) != 0 || flash[len] != 0xFFU || flash[len + 1U] != 0xFFU)
-        goto lock;
+        goto finished;
 
-    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + len, valid_mark) != HAL_OK)
-        goto lock;
+    /* The verified commit mark decides which record the loader will use. */
+    (void)HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + len, valid_mark);
 
     flash = STORAGE_FLASH_ADDRESS(address);
     if (flash[len] == (uint8_t)valid_mark && flash[len + 1U] == (uint8_t)(valid_mark >> 8) &&
         memcmp(flash, body, len) == 0)
         result = 0;
+
+finished:
+    {
+        uint32_t elapsed = (DWT->CYCCNT - flash_cycles) / (SystemCoreClock / 1000U);
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        uint32_t observed = HAL_GetTick() - flash_ticks;
+        if (elapsed > observed)
+            uwTick += elapsed - observed;
+        __set_PRIMASK(primask);
+    }
 
 lock:
     if (HAL_FLASH_Lock() != HAL_OK)

@@ -591,6 +591,42 @@ void profiles_select_slot(uint8_t slot)
     profiles_set_edit_step(g_edit_step);
 }
 
+bool profiles_select_id(uint8_t id)
+{
+    if (id < PROFILE_BUILTIN_COUNT)
+    {
+        profiles_select_builtin((profile_builtin_id_t)id);
+        return false;
+    }
+    profiles_select_slot(id - PROFILE_BUILTIN_COUNT);
+    return true;
+}
+
+storage_save_result_t profiles_replace_slot(uint8_t slot, const profile_t *replacement)
+{
+    static profile_t previous;
+    if (g_status.active || slot >= PROFILE_CUSTOM_SLOTS)
+        return STORAGE_SAVE_FAILED;
+
+    previous = g_slots[slot];
+    g_slots[slot] = *replacement;
+    storage_save_result_t result =
+        storage_save_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, g_slots, profile_table_valid);
+    if (result == STORAGE_SAVE_FAILED)
+        g_slots[slot] = previous;
+    else
+    {
+        g_save_pending = false;
+        if (g_selected == &g_profile && g_slot == slot)
+        {
+            g_profile = g_slots[slot];
+            select_profile(&g_profile);
+            profiles_set_edit_step(g_edit_step);
+        }
+    }
+    return result;
+}
+
 const char *profiles_get_slot_name(uint8_t slot)
 {
     return slot < PROFILE_CUSTOM_SLOTS ? g_slots[slot].name : NULL;

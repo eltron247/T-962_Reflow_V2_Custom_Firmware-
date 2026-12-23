@@ -3,6 +3,7 @@
 #include "control.h"
 #include "faults.h"
 #include "serial_log.h"
+#include "ui.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -81,6 +82,13 @@ static union {
 } snapshot;
 static enum { NO_DATA, ONE_LINE, PROFILES, SETTINGS, DUMP, EXPORT, BACKUP, EEPROM } reply;
 static unsigned next_line, export_slot;
+typedef enum { WRITE_NONE, WRITE_SELECT, WRITE_SETTING, WRITE_SLOT } write_kind_t;
+static write_kind_t write_kind;
+static bool write_name;
+static unsigned write_id, write_attempts;
+static int16_t write_value;
+
+#define WRITE_ATTEMPTS 32U
 static bool prepared;
 static unsigned length;
 static enum { LINE_OK, LINE_LONG, LINE_DAMAGED } line_state;
@@ -90,6 +98,7 @@ static const char *reply_end;
 
 void commands_init(void)
 {
+    write_kind = WRITE_NONE;
     length = 0;
     line_state = LINE_OK;
     seen_end = prior_end = false;
@@ -314,6 +323,187 @@ static void profile_command(const char *id_text, bool exporting)
     reply_end = "# error: invalid profile id\n";
 }
 
+/* Parse in the row's integer units. Leave delimiters to the caller. */
+static bool parse_number(const char **cursor, unsigned decimals, int min, int max, int16_t *out)
+{
+    const char *p = *cursor;
+    bool negative = min < 0 && *p == '-';
+    p += negative;
+    if (*p < '0' || *p > '9')
+        return false;
+
+    int value = 0;
+    do {
+        value = value * 10 + (*p++ - '0');
+        if (value > INT16_MAX)
+            return false;
+    } while (*p >= '0' && *p <= '9');
+
+    if (decimals && *p == '.') {
+        ++p;
+        if (*p < '0' || *p > '9')
+            return false;
+        do {
+            value = value * 10 + (*p++ - '0');
+            --decimals;
+            if (value > INT16_MAX)
+                return false;
+        } while (decimals && *p >= '0' && *p <= '9');
+    }
+    while (decimals--) {
+        value *= 10;
+        if (value > INT16_MAX)
+            return false;
+    }
+
+    if (negative)
+        value = -value;
+    if (value < min || value > max)
+        return false;
+    *out = value;
+    *cursor = p;
+    return true;
+}
+
+static bool parse_profile_data(const char *p, profile_t *profile, bool steps)
+{
+    unsigned count = 0, used = 0;
+    memset(profile->values, 0, sizeof profile->values);
+    do {
+        int16_t temp, seconds;
+        if (count == (steps ? PROFILE_MAX_STEPS : PROFILE_MAX_VALUES) ||
+            !parse_number(&p, steps, steps ? 300 : 0, steps ? 2600 : 260, &temp))
+            return false;
+        if (steps) {
+            if (*p++ != '/' || !parse_number(&p, 0, 5, PROFILE_MAX_STEP_SECONDS, &seconds))
+                return false;
+            profile->values[count * 2U] = temp;
+            profile->values[count * 2U + 1U] = seconds;
+            ++used;
+        } else if (temp) {
+            if (count != used)
+                return false;
+            profile->values[used++] = temp;
+        }
+        ++count;
+        if (*p != ',')
+            break;
+        ++p;
+    } while (true);
+
+    if (*p || used < (steps ? 1U : 2U))
+        return false;
+    profile->kind = steps ? PROFILE_STEPS : PROFILE_CURVE;
+    profile->count = used;
+    return true;
+}
+
+static void prepare_write(write_kind_t kind, unsigned id)
+{
+    write_kind = kind;
+    write_id = id;
+    write_attempts = 0;
+}
+
+static bool slot_command(const char *p, bool steps, bool name)
+{
+    int16_t slot;
+    if (!parse_number(&p, 0, 1, PROFILE_CUSTOM_SLOTS, &slot) || *p++ != ' ')
+        return false;
+    unsigned id = PROFILE_BUILTIN_COUNT + slot - 1U;
+    profile_t *profile = &snapshot.slots[0];
+    if (name) {
+        size_t bytes = strlen(p);
+        if (!bytes || bytes > PROFILE_NAME_LENGTH)
+            return false;
+        memset(profile->name, 0, sizeof profile->name);
+        memcpy(profile->name, p, bytes);
+    } else if (!parse_profile_data(p, profile, steps)) {
+        return false;
+    }
+    prepare_write(WRITE_SLOT, id);
+    /* Copy the untouched fields at each attempt, after any oven interaction. */
+    write_name = name;
+    return true;
+}
+
+static const char *write_refusal(void)
+{
+    if (running() || profiles_get_status()->paused || (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin))
+        return "# error: running\n";
+    if (ui_editing())
+        return "# error: editing\n";
+    if (supervisor_stop()->cause != STOP_NONE)
+        return "# error: not saved\n";
+    return NULL;
+}
+
+static storage_save_result_t save_change(void)
+{
+    unsigned selected = settings_get_last_profile_id();
+    if (write_kind == WRITE_SLOT) {
+        profile_t *profile = &snapshot.slots[0];
+        const profile_t *old = profiles_get_by_id(write_id);
+        if (write_name) {
+            profile->kind = old->kind;
+            profile->count = old->count;
+            memcpy(profile->values, old->values, sizeof profile->values);
+        } else {
+            memcpy(profile->name, old->name, sizeof profile->name);
+        }
+        bool changed = memcmp(old, profile, sizeof *profile) != 0;
+        storage_save_result_t result = profiles_replace_slot(write_id - PROFILE_BUILTIN_COUNT, profile);
+        if (result != STORAGE_SAVE_FAILED && changed) {
+            if (write_id == selected)
+                app_refresh_settings_display();
+            ui_serial_profile_changed(write_id, false, write_id == selected);
+        }
+        return result;
+    }
+
+    settings_data_t old = *settings_get();
+    if (write_kind == WRITE_SELECT)
+        settings_set_last_profile_id(write_id);
+    else
+        serial_settings[write_id].set(write_value);
+    storage_save_result_t result = settings_save();
+    if (result == STORAGE_SAVE_FAILED) {
+        settings_restore(&old);
+    } else if (write_kind == WRITE_SELECT) {
+        if (write_id != selected) {
+            profiles_select_id(write_id);
+            app_refresh_settings_display();
+        }
+        ui_serial_profile_changed(write_id, true, write_id != selected);
+        snprintf(line, sizeof line, "Selected profile %u: %s\n",
+                 write_id, profiles_get_profile()->name);
+        reply = ONE_LINE;
+        prepared = true;
+    } else if (memcmp(settings_get(), &old, sizeof old) != 0) {
+        app_refresh_settings_display();
+        ui_serial_settings_changed();
+    }
+    return result;
+}
+
+static void attempt_write(uint32_t flash_deadline)
+{
+    const char *refusal = write_refusal();
+    if (refusal) {
+        reply_end = refusal;
+    } else {
+        bool ready = storage_serial_save_begin(flash_deadline, write_kind == WRITE_SLOT);
+        bool saved = ready && save_change() != STORAGE_SAVE_FAILED;
+        bool late = storage_serial_save_end();
+        if (!saved) {
+            if (late && ++write_attempts < WRITE_ATTEMPTS)
+                return;
+            reply_end = "# error: not saved\n";
+        }
+    }
+    write_kind = WRITE_NONE;
+}
+
 static void dispatch(void)
 {
     next_line = 0;
@@ -332,7 +522,7 @@ static void dispatch(void)
     if (!strcmp(line, "help") || !strcmp(line, "?")) {
         reply_data = help;
     } else if (!strcmp(line, "about")) {
-        strcpy(line, "# T-962 V2 firmware 0.4 commit " FW_COMMIT "\n");
+        strcpy(line, "# T-962 V2 firmware v1.0 RC commit " FW_COMMIT "\n");
         reply = ONE_LINE;
         prepared = true;
     } else if (!strcmp(line, "values")) {
@@ -352,6 +542,29 @@ static void dispatch(void)
         profile_command(line + sizeof "dump profile " - 1U, false);
     } else if (!strncmp(line, "export profile ", sizeof "export profile " - 1U)) {
         profile_command(line + sizeof "export profile " - 1U, true);
+    } else if (!strncmp(line, "select profile ", 15U)) {
+        const char *p = line + 15U;
+        int16_t id;
+        if (parse_number(&p, 0, 0, PROFILE_ID_COUNT - 1U, &id) && !*p)
+            prepare_write(WRITE_SELECT, id);
+        else
+            reply_end = "# error: invalid profile id\n";
+    } else if (!strncmp(line, "setting ", 8U)) {
+        const char *p = line + 8U;
+        int16_t id;
+        if (parse_number(&p, 0, 0, sizeof serial_settings / sizeof serial_settings[0] - 1U, &id) &&
+            *p++ == ' ' && parse_number(&p, serial_settings[id].decimals,
+                                        serial_settings[id].min, serial_settings[id].max, &write_value) && !*p)
+            prepare_write(WRITE_SETTING, id);
+        else
+            reply_end = "# error: invalid setting\n";
+    } else if (!strncmp(line, "import profile ", 15U) ||
+               !strncmp(line, "import steps ", 13U) ||
+               !strncmp(line, "name profile ", 13U)) {
+        bool steps = line[7] == 's';
+        bool name = line[0] == 'n';
+        if (!slot_command(line + (steps || name ? 13U : 15U), steps, name))
+            reply_end = "# error: invalid slot data\n";
     } else if (!strcmp(line, "backup")) {
         for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
             snapshot.slots[i] = *profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
@@ -371,8 +584,12 @@ bool commands_eeprom_active(void)
     return reply == EEPROM;
 }
 
-void commands_task(bool eeprom_time)
+void commands_task(bool eeprom_time, uint32_t flash_deadline)
 {
+    if (write_kind != WRITE_NONE) {
+        attempt_write(flash_deadline);
+        return;
+    }
     if (reply_end) {
         if (reply == EEPROM && next_line < STORAGE_EEPROM_TOTAL_SIZE_BYTES) {
             if (running()) {
@@ -417,6 +634,13 @@ void commands_task(bool eeprom_time)
             if (!length && line_state == LINE_OK)
                 continue;
             dispatch();
+            if (write_kind != WRITE_NONE) {
+                const char *refusal = write_refusal();
+                if (refusal) {
+                    reply_end = refusal;
+                    write_kind = WRITE_NONE;
+                }
+            }
             length = 0;
             line_state = LINE_OK;
             return;

@@ -35,6 +35,8 @@ void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms,
 void supervisor_set_profile_paused(uint32_t now, bool paused);
 void supervisor_end_run(void);
 bool supervisor_step(uint32_t now, const supervisor_cycle_t *cycle);
+typedef enum { FLASH_RESERVED, FLASH_LATE, FLASH_REFUSED } flash_reservation_t;
+flash_reservation_t supervisor_flash_status(uint32_t now, uint32_t worst_case_ms);
 bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms);
 const supervisor_stop_t *supervisor_stop(void);
 bool supervisor_acknowledge(void);

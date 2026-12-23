@@ -12,6 +12,8 @@ DBGMCU_TypeDef host_dbgmcu;
 TIM_TypeDef host_tim4;
 USART_TypeDef host_usart1;
 uint32_t host_tick;
+host_core_debug_t host_core_debug;
+host_dwt_t host_dwt;
 uint16_t host_adc[16];
 uint8_t host_adc_fail[16], host_eeprom[256];
 unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
@@ -111,10 +113,13 @@ int host_flash_locked = 1, host_flash_fail_unlock, host_flash_fail_erase;
 int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
 unsigned host_heat_on_writes, host_heat_off_writes, host_flash_heat_off_writes_at_erase;
 void (*host_flash_power_cut)(void);
+void (*host_flash_during_erase)(void);
+void (*host_flash_on_read)(void);
 
 void host_flash_reset_controller(void)
 {
     host_flash_locked = 1;
+    host_flash_during_erase = host_flash_on_read = NULL;
     host_flash_cut_at = 0;
     host_flash_ops = 0;
     host_flash_erases = 0;
@@ -136,6 +141,8 @@ const uint8_t *host_flash_address(uint32_t address)
 {
     if (flash_cut_here())
         host_flash_power_cut();
+    if (host_flash_on_read)
+        host_flash_on_read();
     return host_flash + (address - HOST_FLASH_BASE);
 }
 
@@ -167,6 +174,8 @@ HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *erase, uint32_t *pag
         return HAL_ERROR;
 
     ++host_flash_erases;
+    if (host_flash_during_erase)
+        host_flash_during_erase();
     host_lcd_writes_at_erase = host_lcd_writes;
     host_flash_last_erase = address;
     host_flash_heat_low_at_erase = (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) == 0U;

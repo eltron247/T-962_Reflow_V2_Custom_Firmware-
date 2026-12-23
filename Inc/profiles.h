@@ -78,6 +78,8 @@ const profile_status_t *profiles_get_status(void);
 const profile_t *profiles_get_profile(void);
 /* Built-ins and the slot table, independent of selection and unsaved edits. */
 const profile_t *profiles_get_by_id(unsigned id);
+bool profiles_select_id(uint8_t id); /* Returns true for a custom slot. */
+storage_save_result_t profiles_replace_slot(uint8_t slot, const profile_t *replacement);
 int16_t profiles_get_melting_c_x10(int16_t peak_target_c_x10);
 uint8_t profiles_segment_count(const profile_t *profile);
 profile_step_t profiles_segment(const profile_t *profile, uint8_t index);

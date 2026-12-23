@@ -14,6 +14,7 @@
 #include <string.h>
 
 #define APP_TEMP_UPDATE_MS 250U
+#define APP_SERIAL_FLASH_START_MS 80U
 #define APP_BAKE_BAND_C_X10 20
 #define APP_SUMMARY_PEAK_BAND_C_X10 20
 #define APP_HEAT_PWM_WINDOW_MS 2000U
@@ -376,6 +377,35 @@ static void app_update_profile_display(void)
     }
 }
 
+static int16_t display_temp(int16_t value)
+{
+    return g_app.display_units_f ? temps_c_to_f_x10(value) : value;
+}
+
+static void refresh_display_values(void)
+{
+    const settings_data_t *settings = settings_get();
+    const control_status_t *control = control_get_status();
+    g_app.control_target_display_x10 = display_temp(control->enabled ?
+                                                    control->target_c_x10 : settings->hold_target_c_x10);
+    g_app.control_temp_display_x10 = display_temp(control->control_temp_c_x10);
+    g_app.control_deadband_display_x10 = display_temp(settings->control_deadband_c_x10) - display_temp(0);
+    g_app.control_cool_margin_display_x10 = display_temp(settings->control_cool_margin_c_x10) - display_temp(0);
+    g_app.profile_fan_duty_percent = settings->profile_fan_duty_percent;
+    g_app.case_fan_cj_setpoint_display_x10 = display_temp(settings->case_fan_cj_setpoint_c_x10);
+    app_update_profile_display();
+    g_app.temps.left_display_x10 = display_temp(g_app.temps.left_c_x10);
+    g_app.temps.right_display_x10 = display_temp(g_app.temps.right_c_x10);
+    g_app.temps.cj_display_x10 = display_temp(g_app.temps.cj_c_x10);
+    g_app.temps.oven_avg_display_x10 = display_temp(g_app.temps.oven_avg_c_x10);
+}
+
+void app_refresh_settings_display(void)
+{
+    g_app.display_units_f = settings_get()->display_units_f;
+    refresh_display_values();
+}
+
 static void app_update_temperature_snapshot(void)
 {
     sensor_adc_sample_t left_sample;
@@ -486,42 +516,8 @@ static void app_update_temperature_snapshot(void)
         g_app.control_enabled = control->enabled;
         g_app.control_heat_request = control->heat_request;
         g_app.control_fan_request = control->fan_request;
-        if (g_app.display_units_f != 0U)
-        {
-            g_app.control_target_display_x10 = temps_c_to_f_x10(control->target_c_x10);
-            g_app.control_temp_display_x10 = temps_c_to_f_x10(control->control_temp_c_x10);
-            g_app.control_deadband_display_x10 = temps_c_to_f_x10(control->deadband_c_x10) - temps_c_to_f_x10(0);
-            g_app.control_cool_margin_display_x10 = temps_c_to_f_x10(control->cool_margin_c_x10) - temps_c_to_f_x10(0);
-            g_app.profile_fan_duty_percent = settings_get()->profile_fan_duty_percent;
-            g_app.case_fan_cj_setpoint_display_x10 = temps_c_to_f_x10(settings_get()->case_fan_cj_setpoint_c_x10);
-        }
-        else
-        {
-            g_app.control_target_display_x10 = control->target_c_x10;
-            g_app.control_temp_display_x10 = control->control_temp_c_x10;
-            g_app.control_deadband_display_x10 = control->deadband_c_x10;
-            g_app.control_cool_margin_display_x10 = control->cool_margin_c_x10;
-            g_app.profile_fan_duty_percent = settings_get()->profile_fan_duty_percent;
-            g_app.case_fan_cj_setpoint_display_x10 = settings_get()->case_fan_cj_setpoint_c_x10;
-        }
     }
-
-    app_update_profile_display();
-
-    if (g_app.display_units_f != 0U)
-    {
-        g_app.temps.left_display_x10 = temps_c_to_f_x10(g_app.temps.left_c_x10);
-        g_app.temps.right_display_x10 = temps_c_to_f_x10(g_app.temps.right_c_x10);
-        g_app.temps.cj_display_x10 = temps_c_to_f_x10(g_app.temps.cj_c_x10);
-        g_app.temps.oven_avg_display_x10 = temps_c_to_f_x10(g_app.temps.oven_avg_c_x10);
-    }
-    else
-    {
-        g_app.temps.left_display_x10 = g_app.temps.left_c_x10;
-        g_app.temps.right_display_x10 = g_app.temps.right_c_x10;
-        g_app.temps.cj_display_x10 = g_app.temps.cj_c_x10;
-        g_app.temps.oven_avg_display_x10 = g_app.temps.oven_avg_c_x10;
-    }
+    refresh_display_values();
 
     app_apply_outputs(now_ms, &cycle);
     if (g_run_summary_cooling)
@@ -575,7 +571,11 @@ void app_task(uint32_t now_ms)
     /* Leave time for the EEPROM read and main's next 10 ms poll. */
     bool eeprom_time = now - g_last_temp_update_ms < APP_TEMP_UPDATE_MS - STORAGE_DUMP_BUDGET_MS - 10U;
     serial_log_task(now, eeprom_time && !commands_eeprom_active());
-    commands_task(eeprom_time);
+    /* Check again at the writer, after record validation/CRC. Start in the
+     * first 80 ms: 74 ms of flash leaves at least 96 ms for software and
+     * polling, including the next pass's deferred LCD update.
+     */
+    commands_task(eeprom_time, g_last_temp_update_ms + APP_SERIAL_FLASH_START_MS);
 }
 
 const app_status_t *app_get_status(void)

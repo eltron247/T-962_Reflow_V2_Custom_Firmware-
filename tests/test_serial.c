@@ -1,5 +1,7 @@
 #include "app.h"
 #include "commands.h"
+#include "control.h"
+#include "ui.h"
 #include "serial_log.h"
 #include "settings.h"
 #include "storage.h"
@@ -853,7 +855,7 @@ static void diagnostics(void)
     send("about\nvalues\nlist profiles\nlist settings\n");
     passes(50);
     CHECK(!strcmp(wire,
-        "# T-962 V2 firmware 0.4 commit unknown\n# ok\n"
+        "# T-962 V2 firmware v1.0 RC commit unknown\n# ok\n"
         "# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 0.0 heat 0 fan 0 mode STANDBY stop none\n# ok\n"
         "# 0 SN63PB37\n# 1 SN60PB40\n# 2 SAC305\n# 3 LOWTEMP\n# 4 NC191AX50\n"
         "# 5 CUSTOM 1\n# 6 CUSTOM 2\n# 7 CUSTOM 3\n# 8 CUSTOM 4\n"
@@ -1025,7 +1027,7 @@ static void export_pressure(void)
     CHECK(serial_rx_pending() == sizeof "about\n" - 1U);
     clear_wire();
     passes(4);
-    CHECK(!strcmp(wire, "# ok\n# T-962 V2 firmware 0.4 commit unknown\n# ok\n"));
+    CHECK(!strcmp(wire, "# ok\n# T-962 V2 firmware v1.0 RC commit unknown\n# ok\n"));
 }
 
 static void profile_exports(void)
@@ -1304,6 +1306,445 @@ static void quiet_pressure(void)
     expect_reply("# quiet on\n# ok\n");
 }
 
+#define NOT_SAVED "# error: not saved\n"
+
+static void command(const char *input, const char *reply)
+{
+    send(input);
+    expect_reply(reply);
+}
+
+static void serial_button(uint16_t pin, bool pressed)
+{
+    if (pressed)
+        GPIOB->IDR &= ~pin;
+    else
+        GPIOB->IDR |= pin;
+    for (unsigned i = 0; i < 4; ++i) {
+        task_at(host_tick + 10U);
+        drain();
+    }
+}
+
+static void serial_tap(uint16_t pin)
+{
+    serial_button(pin, true);
+    serial_button(pin, false);
+}
+
+/* Advance through real app passes until the terminator arrives. */
+static void timed_write(const char *input, const char *reply)
+{
+    send(input);
+    for (unsigned i = 0; !strstr(wire, reply) && i < 32U; ++i) {
+        task_at(host_tick + 10U);
+        drain();
+    }
+    CHECK(strstr(wire, reply) && !serial_rx_pending());
+    clear_wire();
+}
+
+static void write_grammar(void)
+{
+    ready();
+    static const char *const bad[] = {
+        "setting 0 75.\n", "setting 0 .5\n", "setting 0 +75\n", "setting 1 1.0\n",
+        "setting 4 -0\n", "setting 9 -20.1\n", "setting 10 1.0000\n",
+        "setting 0 4294967371\n", "setting 6 70.1\n", "setting 13 1\n",
+        "select profile 13\n", "select profile +1\n", "select profile 1 \n",
+        "import profile 1 1,0,2\n", "import profile 1 1,261\n", "import profile 1 1,\n",
+        "import profile 1 1,,2\n", "import profile 1 1, 2\n", "import profile 1 1,0\n",
+        "import profile 0 1,2\n", "import steps 1 29.9/5\n", "import steps 1 260.1/5\n",
+        "import steps 1 30.00/5\n", "import steps 1 30/4\n", "import steps 1 30/601\n",
+        "import steps 1 30/5,30/5,30/5,30/5,30/5,30/5,30/5,30/5,30/5\n",
+        "import profile 1 1,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+        "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n",
+        "name profile 1 \n", "name profile 1 1234567890123456789\n",
+    };
+    unsigned erases = host_flash_erases, heat = host_heat_on_writes;
+    settings_data_t settings = *settings_get();
+    profile_t slot = *profiles_get_by_id(5);
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        send(bad[i]);
+        passes(5);
+        CHECK(!strncmp(wire, "# error: ", 9) && strchr(wire, '\n') == wire + wire_len - 1U);
+        clear_wire();
+    }
+    command("setting 4 1", "");
+    command("\x18\n", DAMAGED);
+    CHECK(host_flash_erases == erases && host_heat_on_writes == heat);
+    CHECK_BYTES(settings_get(), &settings, sizeof settings);
+    CHECK_BYTES(profiles_get_by_id(5), &slot, sizeof slot);
+    command("setting 0 75\nsetting 9 -2.1\nsetting 10 1.025\nsetting 4 1\n",
+            "# ok\n# ok\n# ok\n# ok\n");
+    CHECK(settings_get()->hold_target_c_x10 == 750 && settings_get()->left_offset_c_x10 == -21);
+    CHECK(settings_get()->left_gain_x1000 == 1025 && app_get_status()->display_units_f);
+    CHECK(app_get_status()->control_target_display_x10 == 1670);
+    command("select profile 5\n", "Selected profile 5: CUSTOM 1\n# ok\n");
+    CHECK(settings_get_last_profile_id() == 5 && !strcmp(profiles_get_profile()->name, "CUSTOM 1"));
+    CHECK(host_heat_on_writes == heat && !output(HEAT_CTRL_Pin));
+    CHECK(!profiles_get_status()->active && !control_get_status()->enabled);
+    ready();
+    CHECK(settings_get_last_profile_id() == 5 && settings_get()->left_gain_x1000 == 1025);
+}
+
+static void serial_replay(void)
+{
+    ready();
+    static profile_t slots[PROFILE_CUSTOM_SLOTS];
+    static char backup[sizeof wire];
+    for (unsigned seed = 0; seed < 4U; ++seed) {
+        memset(slots, 0, sizeof slots);
+        for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
+            profile_t *profile = &slots[i];
+            unsigned name_len = i == 7U ? 18U : 1U + random_word() % 18U;
+            memset(profile->name, ' ', name_len);
+            for (unsigned j = 1; j + 1U < name_len; ++j)
+                profile->name[j] = ' ' + random_word() % 95U;
+            profile->kind = i % 2U ? PROFILE_CURVE : PROFILE_STEPS;
+            if (profile->kind == PROFILE_CURVE) {
+                profile->count = i == 7U ? 48U : 2U + random_word() % 47U;
+                for (unsigned j = 0; j < profile->count; ++j)
+                    profile->values[j] = 1U + random_word() % 260U;
+            } else {
+                profile->count = 1U + random_word() % 8U;
+                for (unsigned j = 0; j < profile->count; ++j) {
+                    profile->values[2U * j] = 300U + random_word() % 2301U;
+                    profile->values[2U * j + 1U] = 5U + random_word() % 596U;
+                }
+            }
+        }
+        CHECK(storage_save_record(PROFILE_SLOT_A_ADDR, 2U, slots, NULL) == STORAGE_SAVE_WRITTEN);
+        profiles_init();
+        send("backup\n");
+        passes(25);
+        strcpy(backup, wire);
+        clear_wire();
+        CHECK(app_factory_reset() == SETTINGS_SAVE_WRITTEN);
+        CHECK(memcmp(profiles_get_by_id(5), &slots[0], sizeof slots[0]));
+        char *p = backup;
+        for (unsigned i = 0; i < 16U; ++i) {
+            char *end = strchr(p, '\n');
+            CHECK(end && end > p && p[0] != '#');
+            char next = end[1];
+            end[1] = '\0';
+            timed_write(p, "# ok\n");
+            end[1] = next;
+            if (i == 14U) {
+                send("export profile 12\n");
+                passes(4);
+                CHECK(!strncmp(wire, p, end - p + 1) && !strcmp(wire + (end - p + 1), "# ok\n"));
+                clear_wire();
+            }
+            p = end + 1;
+        }
+        CHECK(!strcmp(p, "# ok\n"));
+        profiles_init();
+        for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
+            CHECK_BYTES(profiles_get_by_id(i + 5U), &slots[i], sizeof slots[i]);
+        task_at(host_tick + 250U);
+        drain();
+        clear_wire();
+    }
+}
+
+static void cross_deadline(void)
+{
+    host_tick = 80U;
+    host_flash_on_read = NULL;
+}
+
+static void write_timing(void)
+{
+    ready();
+    send("import profile 1 100,120\nabout\n");
+    passes(1);
+    host_flash_on_read = cross_deadline;
+    task_at(79U); /* Preflight early, final writer check late. */
+    drain();
+    CHECK(host_tick == 80U && !wire_len && serial_rx_pending() == 6U && !host_flash_erases);
+    CHECK(profiles_get_by_id(5)->kind == PROFILE_STEPS);
+    passes(2);
+    CHECK(!wire_len && !host_flash_erases);
+    unsigned polls = host_adc_polls;
+    task_at(249U);
+    CHECK(host_adc_polls == polls && !host_flash_erases);
+    task_at(250U);
+    CHECK(host_adc_polls == polls + 3U && host_flash_erases == 1U && !wire_len);
+    expect_reply("# ok\n# T-962 V2 firmware v1.0 RC commit unknown\n# ok\n");
+    CHECK(profiles_get_by_id(5)->values[0] == 100U);
+
+    task_at(350U);
+    send("import profile 1 130,140\n");
+    passes(32);
+    CHECK(!wire_len && host_flash_erases == 1U);
+    passes(3);
+    CHECK(!strcmp(wire, NOT_SAVED) && host_flash_erases == 1U);
+    CHECK(profiles_get_by_id(5)->values[0] == 100U);
+
+    task_at(500U);
+    CHECK(supervisor_reserve_flash_time(500U, 400U));
+    task_at(530U); /* Early in the pass, late only for the watchdog reservation. */
+    drain();
+    clear_wire();
+    send("import profile 1 130,140\n");
+    passes(3);
+    CHECK(!wire_len && host_flash_erases == 1U);
+    task_at(750U);
+    expect_reply("# ok\n");
+    CHECK(profiles_get_by_id(5)->values[0] == 130U);
+}
+
+static void write_refusals(void)
+{
+    ready();
+    command("select profile 5\n", "Selected profile 5: CUSTOM 1\n# ok\n");
+    command("import profile 1 25,100,130\n", "# ok\n");
+    profile_t old = *profiles_get_profile();
+    settings_data_t settings = *settings_get();
+    static uint8_t flash[sizeof host_flash];
+
+    for (unsigned refusal = 0; refusal < 9U; ++refusal) {
+        task_at(host_tick + 250U);
+        drain();
+        clear_wire();
+        memcpy(flash, host_flash, sizeof flash);
+        const char *expected = NOT_SAVED;
+        switch (refusal) {
+        case 0:
+            profiles_start(host_tick, 250);
+            expected = "# error: running\n";
+            break;
+        case 1:
+            profiles_start(host_tick, 250);
+            profiles_toggle_pause(host_tick);
+            CHECK(profiles_get_status()->paused);
+            expected = "# error: running\n";
+            break;
+        case 2:
+            control_set_enabled(1U);
+            expected = "# error: running\n";
+            break;
+        case 3:
+            HEAT_CTRL_GPIO_Port->ODR |= HEAT_CTRL_Pin;
+            expected = "# error: running\n";
+            break;
+        case 4: RCC->CR &= ~RCC_CR_HSIRDY; break;
+        case 5: CHECK(supervisor_reserve_flash_time(host_tick, 500U)); break;
+        case 6: host_flash_fail_unlock = 1; break;
+        case 7: host_flash_fail_erase = 1; break;
+        case 8: host_flash_fail_program = host_flash_programs + 2U; break;
+        }
+        send("name profile 1 rejected\n");
+        passes(3);
+        CHECK(!strcmp(wire, expected));
+        CHECK_BYTES(profiles_get_profile(), &old, sizeof old);
+        CHECK_BYTES(profiles_get_by_id(5), &old, sizeof old);
+        CHECK_BYTES(settings_get(), &settings, sizeof settings);
+        if (refusal != 8U)
+            CHECK_BYTES(host_flash, flash, sizeof flash);
+        profiles_init();
+        profiles_select_id(5);
+        CHECK_BYTES(profiles_get_profile(), &old, sizeof old);
+        profiles_abort();
+        control_set_enabled(0U);
+        HEAT_CTRL_GPIO_Port->ODR &= ~HEAT_CTRL_Pin;
+        RCC->CR |= RCC_CR_HSIRDY;
+        host_flash_fail_unlock = host_flash_fail_erase = 0;
+        host_flash_fail_program = 0;
+        clear_wire();
+    }
+
+    task_at(host_tick + 250U);
+    drain();
+    clear_wire();
+    host_flash_fail_erase = 1;
+    command("setting 4 1\nselect profile 2\n", NOT_SAVED NOT_SAVED);
+    CHECK_BYTES(settings_get(), &settings, sizeof settings);
+    CHECK_BYTES(profiles_get_profile(), &old, sizeof old);
+    CHECK(!app_get_status()->display_units_f);
+    settings_init();
+    CHECK_BYTES(settings_get(), &settings, sizeof settings);
+
+    boot(RCC_CSR_IWDGRSTF, false);
+    passes(5);
+    clear_wire();
+    memcpy(flash, host_flash, sizeof flash);
+    unsigned lcd = host_lcd_writes;
+    command("setting 4 1\nname profile 1 ignored\n", NOT_SAVED NOT_SAVED);
+    CHECK(host_lcd_writes == lcd);
+    CHECK_BYTES(host_flash, flash, sizeof flash);
+    CHECK_BYTES(settings_get(), &settings, sizeof settings);
+}
+
+static void write_rx_during_erase(void)
+{
+    host_tick += 1U; /* Multiple missed SysTicks collapse into one pending interrupt. */
+    DWT->CYCCNT += 74U * (SystemCoreClock / 1000U);
+    rx('s', USART_SR_RXNE | USART_SR_ORE); /* A byte in DR and one lost during the stall. */
+    send("etting 4 1\nname profile 2 intact\n");
+}
+
+static void write_rx_and_recheck(void)
+{
+    ready();
+    host_flash_during_erase = write_rx_during_erase;
+    send("import profile 1 25,100,130\n");
+    uint32_t before = host_tick;
+    passes(2);
+    CHECK(host_tick == before + 74U);
+    host_flash_during_erase = NULL;
+    passes(6);
+    CHECK(!strcmp(wire, "# ok\n" DAMAGED) && !settings_get()->display_units_f);
+    CHECK(!strcmp(profiles_get_by_id(6)->name, "CUSTOM 2"));
+    task_at(250U);
+    drain();
+    expect_reply("# ok\n" DAMAGED "# ok\n");
+    CHECK(!strcmp(profiles_get_by_id(6)->name, "intact"));
+
+    task_at(350U);
+    send("name profile 2 blocked\n");
+    passes(2);
+    CHECK(!wire_len);
+    app_toggle_heat_force(host_tick);
+    passes(4);
+    CHECK(strstr(wire, "# error: running\n"));
+    CHECK(!strcmp(profiles_get_by_id(6)->name, "intact"));
+}
+
+static void write_editor_and_buttons(void)
+{
+    ready();
+    command("select profile 5\n", "Selected profile 5: CUSTOM 1\n# ok\n");
+    task_at(110U);
+    drain();
+    serial_tap(OK_START_Pin); /* Custom list. */
+    serial_tap(OK_START_Pin); /* RUN/EDIT/BACK. */
+    serial_tap(DOWN_Pin);
+    serial_tap(OK_START_Pin); /* Open editor at POINT. */
+    CHECK(!ui_editing());
+    serial_tap(DOWN_Pin); /* TEMP */
+    serial_tap(DOWN_Pin); /* TIME */
+    profiles_set_edit_step(3U);
+    task_at(host_tick + 250U);
+    drain();
+    clear_wire();
+    unsigned lcd = host_lcd_writes;
+    send("import profile 1 55,65,0\n");
+    passes(2);
+    CHECK(host_lcd_writes == lcd && profiles_get_edit_step() == 1U);
+    passes(1);
+    CHECK(host_lcd_writes > lcd && !strcmp(wire, "# ok\n"));
+    CHECK(profiles_get_status()->step_count == 1U && app_get_status()->profile_step_count == 1U);
+    clear_wire();
+
+    /* TIME became BACK on a curve. Return to the menu and open the editor. */
+    task_at(host_tick + 30U);
+    serial_tap(OK_START_Pin);
+    CHECK(!ui_editing());
+    serial_tap(OK_START_Pin);
+    serial_tap(DOWN_Pin); /* TEMP */
+    serial_tap(OK_START_Pin);
+    CHECK(ui_editing());
+    clear_wire();
+    command("name profile 1 blocked\n", "# error: editing\n");
+    serial_tap(UP_Pin);
+    serial_tap(OK_START_Pin);
+    CHECK(!ui_editing());
+    CHECK(profiles_get_by_id(5)->kind == PROFILE_CURVE && profiles_get_by_id(5)->count == 2);
+    CHECK(profiles_get_by_id(5)->values[0] == 56 && profiles_get_by_id(5)->values[1] == 65);
+
+    uint32_t cycle = host_tick + 250U;
+    task_at(cycle);
+    task_at(cycle + 90U);
+    drain();
+    clear_wire();
+    send("name profile 1 still blocked\n");
+    passes(2);
+    CHECK(!wire_len);
+    serial_tap(OK_START_Pin); /* Enter TEMP edit while the save is waiting. */
+    CHECK(ui_editing() && !strcmp(wire, "# error: editing\n"));
+    CHECK(!strcmp(profiles_get_by_id(5)->name, "CUSTOM 1"));
+    serial_tap(OK_START_Pin);
+
+    /* A pending OK must not act on a new custom menu. */
+    task_at(host_tick + 250U);
+    drain();
+    clear_wire();
+    send("select profile 6\n");
+    passes(1);
+    GPIOB->IDR &= ~OK_START_Pin;
+    passes(2);
+    uint8_t menu[sizeof host_lcd];
+    memcpy(menu, host_lcd, sizeof menu);
+    for (unsigned i = 0; i < 10; ++i)
+        task_at(host_tick + 10U);
+    CHECK_BYTES(host_lcd, menu, sizeof menu);
+    serial_button(OK_START_Pin, false);
+
+    /* Selecting a built-in from this menu uses the normal start guard. */
+    task_at(host_tick + 250U);
+    drain();
+    clear_wire();
+    send("select profile 2\n");
+    passes(1);
+    passes(3);
+    CHECK(profiles_get_profile() == profiles_get_by_id(2));
+    unsigned heat = host_heat_on_writes;
+    serial_tap(OK_START_Pin);
+    CHECK(!profiles_get_status()->active && host_heat_on_writes == heat);
+    for (unsigned i = 0; i < 42; ++i)
+        task_at(host_tick + 10U);
+    serial_tap(OK_START_Pin);
+    CHECK(profiles_get_status()->active);
+}
+
+static void write_post_graph(void)
+{
+    ready();
+    command("quiet\nselect profile 5\nimport profile 1 1,1\n",
+            "# quiet on\n# ok\nSelected profile 5: CUSTOM 1\n# ok\n# ok\n");
+    app_toggle_profile(host_tick);
+    CHECK(profiles_get_status()->active);
+    for (unsigned i = 0; i < 42U; ++i) {
+        task_at(host_tick + 250U);
+        drain();
+    }
+    CHECK(profiles_get_status()->completed && !profiles_get_status()->active);
+    clear_wire();
+    uint8_t graph[sizeof host_lcd];
+    memcpy(graph, host_lcd, sizeof graph);
+    send("name profile 1 renamed\n");
+    passes(2);
+    CHECK_BYTES(host_lcd, graph, sizeof graph);
+    passes(1);
+    CHECK(memcmp(host_lcd, graph, sizeof graph));
+    CHECK(!strcmp(wire, "# ok\n"));
+    task_at(host_tick + 30U);
+    serial_tap(DOWN_Pin);
+    serial_tap(OK_START_Pin);
+    serial_tap(OK_START_Pin);
+    CHECK(ui_editing());
+}
+
+static void write_stop_precedence(void)
+{
+    ready();
+    send("setting 4 1\n");
+    passes(2);
+    CHECK(app_get_status()->display_units_f && !wire_len);
+    supervisor_cycle_t hot = {
+        .valid = {true, true}, .cj_valid = true,
+        .peak = {3000, 3000}, .control_complete = true,
+    };
+    supervisor_step(host_tick, &hot);
+    CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
+    passes(1);
+    unsigned lcd = host_lcd_writes;
+    passes(2);
+    CHECK(host_lcd_writes == lcd && !strcmp(wire, "# stop OVERTEMP LEFT\n# ok\n"));
+}
+
 int main(void)
 {
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
@@ -1331,5 +1772,13 @@ int main(void)
     failed |= test_case("command EEPROM refuses active runs and reports failures", command_eeprom_errors);
     failed |= test_case("quiet suppresses standby rows and preserves runs, events and reset behavior", quiet_logging);
     failed |= test_case("quiet drops a pending standby row under TX pressure", quiet_pressure);
+    failed |= test_case("serial write grammar and settings persistence", write_grammar);
+    failed |= test_case("seeded serial backup factory reset replay and full-curve export", serial_replay);
+    failed |= test_case("serial flash deadline, deferred lines and bounded passes", write_timing);
+    failed |= test_case("serial flash refuses safely and rolls back both records", write_refusals);
+    failed |= test_case("serial reception during flash and run recheck", write_rx_and_recheck);
+    failed |= test_case("serial redraw, held keys, and edits preserve the replacement", write_editor_and_buttons);
+    failed |= test_case("serial replacement retires the completed run graph", write_post_graph);
+    failed |= test_case("latched STOP takes precedence over a queued serial redraw", write_stop_precedence);
     return failed;
 }

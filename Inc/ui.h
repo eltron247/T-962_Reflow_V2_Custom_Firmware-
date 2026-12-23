@@ -8,5 +8,8 @@
 void ui_init(bool factory_reset, settings_save_result_t reset_result);
 void ui_task(uint32_t now_ms);
 void ui_run_finished(bool bake);
+bool ui_editing(void);
+void ui_serial_profile_changed(uint8_t id, bool selection, bool selected_changed);
+void ui_serial_settings_changed(void);
 
 #endif /* UI_H */

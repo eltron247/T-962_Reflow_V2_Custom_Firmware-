@@ -41,6 +41,19 @@ typedef struct { uint32_t Channel, Rank, SamplingTime; } ADC_ChannelConfTypeDef;
 #ifdef FREEZE_CHECK
 void __WFI(void);
 #endif
+typedef struct { uint32_t DEMCR; } host_core_debug_t;
+typedef struct { uint32_t CTRL, CYCCNT; } host_dwt_t;
+extern host_core_debug_t host_core_debug;
+extern host_dwt_t host_dwt;
+#define CoreDebug (&host_core_debug)
+#define DWT (&host_dwt)
+#define CoreDebug_DEMCR_TRCENA_Msk (1U << 24)
+#define DWT_CTRL_CYCCNTENA_Msk 1U
+#define SystemCoreClock 8000000U
+#define uwTick host_tick
+#define __get_PRIMASK() 0U
+#define __disable_irq() ((void)0)
+#define __set_PRIMASK(value) ((void)(value))
 #define __DMB() __asm__ volatile ("" ::: "memory")
 typedef struct { uint32_t APB1ENR, APB2ENR, CSR, CR; } RCC_TypeDef;
 typedef struct { uint32_t KR, PR, RLR, SR; } IWDG_TypeDef;
@@ -127,6 +140,8 @@ extern int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
 extern unsigned host_heat_on_writes, host_heat_off_writes, host_flash_heat_off_writes_at_erase;
 extern void (*host_flash_power_cut)(void);
 void host_flash_reset_controller(void);
+extern void (*host_flash_during_erase)(void);
+extern void (*host_flash_on_read)(void);
 const uint8_t *host_flash_address(uint32_t address);
 #define STORAGE_FLASH_ADDRESS(address) host_flash_address(address)
 HAL_StatusTypeDef HAL_FLASH_Unlock(void);

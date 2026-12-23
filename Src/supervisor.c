@@ -311,13 +311,21 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
     return enable;
 }
 
-bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms)
+flash_reservation_t supervisor_flash_status(uint32_t now, uint32_t worst_case_ms)
 {
     const uint32_t flash_deadline_ms = 500U;
-    if (!watchdog_started || worst_case_ms > flash_deadline_ms - flash_budget_used ||
-        now - last_feed > flash_deadline_ms - flash_budget_used - worst_case_ms)
-        return false;
+    if (!watchdog_started || worst_case_ms > flash_deadline_ms - flash_budget_used)
+        return FLASH_REFUSED;
+    if (now - last_feed > flash_deadline_ms - flash_budget_used - worst_case_ms)
+        return FLASH_LATE;
 
+    return FLASH_RESERVED;
+}
+
+bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms)
+{
+    if (supervisor_flash_status(now, worst_case_ms) != FLASH_RESERVED)
+        return false;
     flash_budget_used += worst_case_ms;
     return true;
 }

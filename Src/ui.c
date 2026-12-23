@@ -167,6 +167,8 @@ typedef struct
   uint32_t ok_press_ms;
   bool ok_navigation_overlap;
   bool ok_heat_blocked;
+  bool serial_redraw;
+  bool serial_release;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -1297,17 +1299,6 @@ static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000)
   }
 }
 
-static bool UI_SelectProfile(uint8_t id)
-{
-  if (id < PROFILE_BUILTIN_COUNT)
-  {
-    profiles_select_builtin((profile_builtin_id_t)id);
-    return false;
-  }
-  profiles_select_slot(id - PROFILE_BUILTIN_COUNT);
-  return true;
-}
-
 static void UI_RememberProfile(uint8_t id)
 {
   settings_set_last_profile_id(id);
@@ -1327,7 +1318,7 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
   }
   g_ui.page = (uint8_t)UI_PAGE_HOME;
   uint8_t id = settings_get_last_profile_id();
-  if (UI_SelectProfile(id))
+  if (profiles_select_id(id))
   {
     g_ui.home_item = UI_HOME_CUSTOM;
     g_ui.custom_slot = id - PROFILE_BUILTIN_COUNT;
@@ -2341,7 +2332,7 @@ static void UI_SetServiceMode(bool enabled)
     {
       g_ui.page = (uint8_t)UI_PAGE_HOME;
     }
-    UI_SelectProfile(settings_get_last_profile_id());
+    profiles_select_id(settings_get_last_profile_id());
     SafeCopy3(g_ui.last_button, "RUN");
   }
 }
@@ -2388,6 +2379,75 @@ static void UI_AdjustManualHold(int direction, bool repeat)
     app_adjust_hold_target_c_x10(direction * 5);
 }
 
+bool ui_editing(void)
+{
+  return g_ui.edit_mode != UI_EDIT_NONE;
+}
+
+static void UI_SerialRedraw(bool changed_action)
+{
+  g_ui.serial_redraw = true;
+  if (changed_action)
+  {
+    g_ui.save_message = NULL;
+    g_ui.serial_release = true;
+    g_ui.combo_armed = 0U;
+    g_ui.combo_start_ms = 0U;
+    g_ui.ok_press_ms = HAL_GetTick();
+  }
+}
+
+void ui_serial_settings_changed(void)
+{
+  UI_SerialRedraw(true);
+}
+
+void ui_serial_profile_changed(uint8_t id, bool selection, bool selected_changed)
+{
+  bool custom = id >= PROFILE_BUILTIN_COUNT;
+  bool profile_page = g_ui.page == UI_PAGE_PROFILE || g_ui.page == UI_PAGE_CUSTOM_MENU ||
+                      g_ui.page == UI_PAGE_EDITOR || g_ui.page == UI_PAGE_RUN_GRAPH ||
+                      g_ui.page == UI_PAGE_PROFILE_STATUS;
+  bool changed_action = false;
+  bool redraw = false;
+  if (selection)
+  {
+    uint8_t home = custom ? UI_HOME_CUSTOM : UI_HOME_BUILTIN;
+    uint8_t builtin = custom ? PROFILE_BUILTIN_SAC305 : id;
+    uint8_t slot = custom ? id - PROFILE_BUILTIN_COUNT : 0U;
+    changed_action = (g_ui.page == UI_PAGE_HOME && home != g_ui.home_item) ||
+                     (g_ui.page == UI_PAGE_BUILTIN_MENU && builtin != g_ui.builtin_item) ||
+                     (g_ui.page == UI_PAGE_CUSTOM_LIST && slot != g_ui.custom_slot);
+    redraw = changed_action;
+    g_ui.home_item = home;
+    g_ui.builtin_item = builtin;
+    g_ui.custom_slot = slot;
+  }
+  else if (g_ui.page == UI_PAGE_CUSTOM_LIST)
+  {
+    redraw = true;
+    changed_action = g_ui.custom_slot == id - PROFILE_BUILTIN_COUNT;
+  }
+
+  if (selected_changed && profile_page)
+  {
+    if (selection || g_ui.page == UI_PAGE_RUN_GRAPH || g_ui.page == UI_PAGE_PROFILE_STATUS)
+    {
+      g_ui.page = custom ? UI_PAGE_CUSTOM_MENU : UI_PAGE_PROFILE;
+      g_ui.custom_item = UI_CUSTOM_RUN;
+      g_ui.profile_item = UI_PROFILE_ITEM_START;
+    }
+    else if (g_ui.page == UI_PAGE_EDITOR && profiles_get_profile()->kind == PROFILE_CURVE &&
+             g_ui.editor_field > UI_EDITOR_TEMP && g_ui.editor_field < UI_EDITOR_BACK)
+    {
+      g_ui.editor_field = UI_EDITOR_BACK;
+    }
+    changed_action = redraw = true;
+  }
+  if (redraw)
+    UI_SerialRedraw(changed_action);
+}
+
 void ui_task(uint32_t now_ms)
 {
   Buzzer_Update(now_ms);
@@ -2418,6 +2478,7 @@ void ui_task(uint32_t now_ms)
       displayed_stop = STOP_NONE;
       g_ui.page = (uint8_t)UI_PAGE_HOME;
       g_ui.edit_mode = UI_EDIT_NONE;
+      g_ui.serial_release = g_ui.serial_redraw = false;
       g_ui.combo_armed = 0U;
       g_ui.combo_start_ms = 0U;
       memset(&g_ui.down, 0, sizeof g_ui.down);
@@ -2436,6 +2497,29 @@ void ui_task(uint32_t now_ms)
   bool down_pressed = ButtonPressed(DOWN_GPIO_Port, DOWN_Pin);
   bool up_pressed = ButtonPressed(UP_GPIO_Port, UP_Pin);
   bool ok_pressed = ButtonPressed(OK_START_GPIO_Port, OK_START_Pin);
+  if (g_ui.serial_redraw || g_ui.serial_release)
+  {
+    if (g_ui.serial_release)
+    {
+      ButtonUpdate(&g_ui.down, down_pressed, now_ms);
+      ButtonUpdate(&g_ui.up, up_pressed, now_ms);
+      UI_UpdateOkButton(ok_pressed, now_ms, false);
+      g_ui.serial_release = down_pressed || up_pressed || ok_pressed ||
+                            g_ui.down.stable_pressed || g_ui.up.stable_pressed || g_ui.ok.stable_pressed ||
+                            now_ms - g_ui.down.last_change_ms < UI_DEBOUNCE_MS ||
+                            now_ms - g_ui.up.last_change_ms < UI_DEBOUNCE_MS ||
+                            now_ms - g_ui.ok.last_change_ms < UI_DEBOUNCE_MS;
+    }
+    if (g_ui.serial_redraw)
+    {
+      g_ui.serial_redraw = false;
+      g_ui.last_lcd_update_ms = now_ms;
+      UI_Render();
+      return;
+    }
+    if (g_ui.serial_release)
+      return;
+  }
   /* Remember overlap from the first raw sample of OK through its debounce. */
   if (!g_ui.ok.stable_pressed && !g_ui.ok.last_sample_pressed)
     g_ui.ok_navigation_overlap = false;
@@ -2917,7 +3001,7 @@ void ui_task(uint32_t now_ms)
         }
         else
         {
-          UI_SelectProfile(g_ui.builtin_item);
+          profiles_select_id(g_ui.builtin_item);
           UI_RememberProfile(g_ui.builtin_item);
           g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
           g_ui.page = (uint8_t)UI_PAGE_PROFILE;
@@ -2937,7 +3021,7 @@ void ui_task(uint32_t now_ms)
         else
         {
           uint8_t id = PROFILE_BUILTIN_COUNT + g_ui.custom_slot;
-          UI_SelectProfile(id);
+          profiles_select_id(id);
           UI_RememberProfile(id);
           g_ui.custom_item = UI_CUSTOM_RUN;
           g_ui.page = UI_PAGE_CUSTOM_MENU;
