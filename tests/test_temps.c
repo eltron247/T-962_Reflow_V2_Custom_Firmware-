@@ -10,6 +10,7 @@ static void table_values(void)
         {1605, 250}, {199, 1000}, {461, 700}, {94 * 3300 / (5100 + 94), 1500}
     };
     settings_init();
+    CHECK(temps_c_to_f_x10(0) == 320 && temps_c_to_f_x10(300) == 860 && temps_c_to_f_x10(2600) == 5000);
     for (unsigned i = 0; i < sizeof ntc / sizeof *ntc; ++i)
         CHECK(abs(temps_cold_junction_mv_to_temp_c_x10(ntc[i].mv) - ntc[i].temp) <= 20);
     for (unsigned i = 0; i < sizeof probes / sizeof *probes; ++i) {

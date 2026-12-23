@@ -445,7 +445,7 @@ static void app_update_temperature_snapshot(void)
     int16_t raw_cj = temps_cold_junction_mv_to_temp_c_x10(cj_sample.raw_mv);
     supervisor_cycle_t cycle = {
         .valid = {left_sample.valid, right_sample.valid},
-        .cj_valid = cj_sample.valid && cj_sample.raw_mv >= 100U && cj_sample.raw_mv <= 3200U,
+        .cj_valid = cj_sample.valid,
         .cj_hot = raw_cj > 700 || g_app.temps.cj_c_x10 > 700,
         .calibrated = {g_app.temps.left_c_x10, g_app.temps.right_c_x10},
     };

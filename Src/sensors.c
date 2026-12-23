@@ -102,7 +102,9 @@ void sensors_adc_sample_channel(uint32_t channel, sensor_adc_sample_t *sample)
   raw = sensors_adc_read_channel_raw(channel);
   state = sensors_get_filter_state(channel);
 
-  sample->valid = raw <= 4094U;
+  uint32_t raw_mv = sensors_adc_raw_to_millivolts(raw == UINT16_MAX ? 0U : raw);
+  /* A cold junction outside 100-3200 mV is open or shorted, so it must not reach the filter. */
+  sample->valid = raw <= 4094U && (channel != ADC_CHANNEL_6 || (raw_mv >= 100U && raw_mv <= 3200U));
   if (!sample->valid)
   {
     filtered_raw = (state && state->initialized)
@@ -128,7 +130,7 @@ void sensors_adc_sample_channel(uint32_t channel, sensor_adc_sample_t *sample)
 
   sample->raw = raw;
   sample->filtered_raw = filtered_raw;
-  sample->raw_mv = sensors_adc_raw_to_millivolts(raw == UINT16_MAX ? 0U : raw);
+  sample->raw_mv = raw_mv;
   sample->filtered_mv = sensors_adc_raw_to_millivolts(filtered_raw);
 }
 

@@ -163,10 +163,12 @@ typedef struct
   uint8_t force_full_redraw;
   uint8_t combo_armed;
   uint32_t combo_start_ms;
+  uint32_t pause_press_ms;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
 #define UI_DEBOUNCE_MS   20U
+#define UI_RESUME_GUARD_MS 1000U
 #define UI_SERVICE_HOLD_MS 1200U
 #define UI_REPEAT_START_MS 500U
 #define UI_REPEAT_RATE_MS  100U
@@ -2747,8 +2749,15 @@ void ui_task(uint32_t now_ms)
       {
         if (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS)
         {
-          if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START)
+          if ((g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START) && (status->profile_paused != 0U) &&
+              ((now_ms - g_ui.pause_press_ms) < UI_RESUME_GUARD_MS))
           {
+            /* A repeated press on PAUSE must not bring the heat back. */
+            g_ui.pause_press_ms = now_ms;
+          }
+          else if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START)
+          {
+            g_ui.pause_press_ms = now_ms;
             app_toggle_profile_pause(now_ms);
             SafeCopy3(g_ui.last_button, status->profile_paused ? "RES" : "PAU");
             Buzzer_BeepCount(2U);

@@ -1,6 +1,7 @@
 #include "app.h"
 #include "main.h"
 #include "profiles.h"
+#include "settings.h"
 #include "storage.h"
 #include "supervisor.h"
 #include "test.h"
@@ -146,8 +147,11 @@ static void profile_buttons(void)
 
     tap(OK_START_Pin);
     CHECK(profiles_get_status()->paused && !heat());
+    tap(OK_START_Pin);
+    tap(OK_START_Pin);
     cycles(3);
     CHECK(profiles_get_status()->paused && !heat());
+    cycles(2);
     tap(OK_START_Pin);
     cycles(1);
     CHECK(profiles_get_status()->active && !profiles_get_status()->paused && heat());
@@ -213,6 +217,56 @@ static void stuck_after_hot_cj(void)
     c.uncalibrated[0] = 200;
     CHECK(!supervisor_step(45250, &c));
     CHECK(supervisor_stop()->cause == STOP_STUCK);
+}
+
+static void hot_cj_through_sensing(void)
+{
+    readings(250, 250);
+    host_adc[6] = 450;
+    app_init();
+    cycles(181);
+    CHECK(supervisor_stop()->cause == STOP_CJ && !heat() && fan());
+    host_adc[0] = probe(600);
+    cycles(40);
+    CHECK(supervisor_stop()->cause == STOP_STUCK && supervisor_stop()->side == SIDE_LEFT);
+}
+
+static void cj_outlier(void)
+{
+    readings(1000, 1000);
+    app_init();
+    cycles(8);
+    int before = app_get_status()->temps.left_c_x10;
+    static const uint16_t bad[] = {40, 4090};
+    for (unsigned i = 0; i < 2; ++i) {
+        host_adc[6] = bad[i];
+        cycles(1);
+        CHECK(app_get_status()->temps.left_c_x10 == before);
+        host_adc[6] = 1992;
+        cycles(1);
+        CHECK(app_get_status()->temps.left_c_x10 == before);
+    }
+}
+
+static void stop_keeps_stuck_reference(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .cj_hot = true};
+    supervisor_init(0);
+    for (uint32_t now = 1000; now <= 1500000; now += 1000) {
+        c.uncalibrated[0] = c.uncalibrated[1] = 250 + 10 * (now / 60000);
+        CHECK(!supervisor_step(now, &c));
+    }
+    CHECK(supervisor_stop()->cause == STOP_STUCK);
+}
+
+static void hold_limits(void)
+{
+    readings(250, 250);
+    app_init();
+    app_adjust_hold_target_c_x10(5000);
+    CHECK(settings_get()->hold_target_c_x10 == 2600);
+    app_adjust_hold_target_c_x10(-5000);
+    CHECK(settings_get()->hold_target_c_x10 == 300);
 }
 
 static void idle_warming(void)
@@ -482,6 +536,10 @@ int main(void)
     failed |= test_case("double tap on stop hold", hold_double_stop);
     failed |= test_case("isolated cold junction failure", cj_noise);
     failed |= test_case("stuck heater overrides hot cold junction", stuck_after_hot_cj);
+    failed |= test_case("stuck heater with a hot cold junction, through sensing", hot_cj_through_sensing);
+    failed |= test_case("cold junction outlier stays out of the filter", cj_outlier);
+    failed |= test_case("a latched stop keeps the stuck reference", stop_keeps_stuck_reference);
+    failed |= test_case("hold target limits", hold_limits);
     failed |= test_case("slow idle warming", idle_warming);
     failed |= test_case("stuck heater warming from idle", idle_stuck);
     failed |= test_case("heater recovery after a dip", rise_after_dip);
