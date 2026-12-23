@@ -819,17 +819,6 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
 
   {
     uint8_t step;
-    uint8_t last_valid_step = 0U;
-    uint8_t have_valid_step = 0U;
-
-    for (step = 0U; step < PROFILE_MAX_STEPS; step++)
-    {
-      if (trace->target_hit_valid[step] != 0U)
-      {
-        last_valid_step = step;
-        have_valid_step = 1U;
-      }
-    }
 
     /* Mark each target-crossing on the ACTUAL graph with a short horizontal
      * tick that extends 15 pixels left from the exact hit point. The tick's
@@ -850,7 +839,7 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
 
         (void)snprintf(label, sizeof(label), "%d", (int)(trace->target_hit_c_x10[step] / 10));
 
-        if ((have_valid_step != 0U) && (step == last_valid_step))
+        if (step == profile->step_count - 1U)
         {
           marker_y = (y <= (uint8_t)(y_bottom - 2U)) ? (uint8_t)(y + 2U) : y;
           page = (uint8_t)((marker_y >> 3U) + 1U);

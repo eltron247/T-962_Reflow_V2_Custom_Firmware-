@@ -176,28 +176,6 @@ static void app_run_trace_finish(uint32_t now_ms, int16_t temp_c_x10, uint8_t co
         app_run_trace_add_sample(now_ms, temp_c_x10);
         g_run_trace.total_elapsed_ms = now_ms - g_run_trace_start_ms;
         g_run_trace.completed = completed;
-
-        /* If the profile completed by time rather than by the oven crossing the
-         * final cooldown target, still record the final profile setpoint so the
-         * post-run graph annotates all configured profile steps. This prevents
-         * the previous step from being treated as the final marker.
-         */
-        if (completed != 0U)
-        {
-            const profile_t *profile = profiles_get_profile();
-            if ((profile != 0) &&
-                (profile->step_count >= 1U) &&
-                (profile->step_count <= PROFILE_MAX_STEPS))
-            {
-                uint8_t final_step = (uint8_t)(profile->step_count - 1U);
-                if (g_run_trace.target_hit_valid[final_step] == 0U)
-                {
-                    g_run_trace.target_hit_valid[final_step] = 1U;
-                    g_run_trace.target_hit_elapsed_ms[final_step] = g_run_trace.total_elapsed_ms;
-                    g_run_trace.target_hit_c_x10[final_step] = profile->steps[final_step].target_c_x10;
-                }
-            }
-        }
     }
 
     g_run_trace_active = 0U;
@@ -227,7 +205,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         heat_on = 0U;
         fan_on = 1U;
     }
-    else if (g_app.fan_forced_on != 0U && !g_app.profile_active)
+    else if (g_app.fan_forced_on != 0U && !g_app.profile_active && !g_app.control_enabled)
     {
         heat_on = 0U;
         fan_on = 1U;

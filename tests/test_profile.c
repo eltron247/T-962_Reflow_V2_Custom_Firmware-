@@ -110,6 +110,43 @@ static void check_slow_peak(int initial, bool cannot_follow)
 static void slow_peak(void) { check_slow_peak(1850, false); }
 static void missed_peak(void) { check_slow_peak(1600, true); }
 
+static void check_missing_peak_sample(int temp, bool recover, stop_cause_t expected_stop)
+{
+    static const profile_step_t steps[] = {{2150, 5000}};
+    readings(temp);
+    app_init();
+    select_curve(steps, 1);
+    app_toggle_profile(host_tick);
+    const profile_status_t *profile = profiles_get_status();
+    while (profile->step_remaining_ms > 250 && profile->active)
+        cycles(1);
+    CHECK(profile->active && heat());
+
+    host_adc_fail[0] = host_adc_fail[2] = 1;
+    cycles(1);
+    CHECK(!app_get_status()->temps.oven_avg_valid);
+    CHECK(profile->active && !profile->completed && !profile->cannot_follow);
+    CHECK(!profile->heat_allowed && !heat() && supervisor_stop()->cause == STOP_NONE);
+
+    if (recover) {
+        host_adc_fail[0] = host_adc_fail[2] = 0;
+        while (!app_get_status()->temps.oven_avg_valid)
+            cycles(1);
+    } else {
+        while (supervisor_stop()->cause == STOP_NONE) {
+            CHECK(profile->active && !heat());
+            cycles(1);
+        }
+    }
+    CHECK(!heat() && !profile->active);
+    CHECK(supervisor_stop()->cause == expected_stop);
+    CHECK(profile->completed == (expected_stop == STOP_NONE));
+}
+
+static void peak_recovery_completes(void) { check_missing_peak_sample(1770, true, STOP_NONE); }
+static void peak_recovery_stops(void) { check_missing_peak_sample(1700, true, STOP_CANNOT_FOLLOW); }
+static void peak_probes_stay_bad(void) { check_missing_peak_sample(1770, false, STOP_PROBE); }
+
 static void curve_arithmetic(void)
 {
     static const profile_step_t steps[] = {{1200, 20000}, {1800, 15000}, {1800, 5000}, {1300, 10000}};
@@ -375,6 +412,135 @@ static void forced_fan_before_profile(void)
     cycles(1);
     CHECK(profiles_get_status()->active && app_get_status()->fan_forced_on);
     CHECK(heat() && !fan() && supervisor_stop()->cause == STOP_NONE);
+}
+
+static void forced_fan_during_hold(void)
+{
+    readings(250);
+    app_init();
+    app_toggle_fan_force();
+    cycles(1);
+    CHECK(fan() && !heat());
+    app_toggle_heat_force(host_tick);
+    cycles(1);
+    CHECK(app_get_status()->control_enabled && app_get_status()->fan_forced_on);
+    CHECK(heat() && !fan() && supervisor_stop()->cause == STOP_NONE);
+
+    app_toggle_heat_force(host_tick);
+    cycles(1);
+    CHECK(!app_get_status()->control_enabled && app_get_status()->fan_forced_on);
+    CHECK(fan() && !heat());
+}
+
+static void acknowledge_stop(void)
+{
+    CHECK(supervisor_stop()->ready);
+    advance(10);
+    advance(20);
+    tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE && !heat());
+}
+
+typedef enum { HOLD_STOP, FAULT_STOP, PROFILE_ABORT } run_end_t;
+
+static void end_run(run_end_t end)
+{
+    static const profile_step_t steps[] = {{2150, 5000}};
+    if (end == HOLD_STOP) {
+        app_adjust_hold_target_c_x10(750);
+        app_toggle_heat_force(host_tick);
+    } else {
+        select_curve(steps, 1);
+        app_toggle_profile(host_tick);
+    }
+    cycles(1);
+    CHECK(heat());
+    if (end == HOLD_STOP) {
+        app_toggle_heat_force(host_tick);
+        app_adjust_hold_target_c_x10(-750);
+    } else if (end == PROFILE_ABORT) {
+        app_abort_profile();
+    } else {
+        host_adc_fail[0] = 1;
+        while (supervisor_stop()->cause == STOP_NONE)
+            cycles(1);
+        CHECK(supervisor_stop()->cause == STOP_PROBE);
+        host_adc_fail[0] = 0;
+        while (!supervisor_stop()->ready)
+            cycles(1);
+        acknowledge_stop();
+    }
+    CHECK(!heat() && !app_get_status()->control_enabled && !profiles_get_status()->active);
+}
+
+static uint32_t start_hold_after(run_end_t end)
+{
+    readings(650);
+    app_init();
+    end_run(end);
+    cycles(8);
+    uint32_t start = host_tick;
+    app_toggle_heat_force(start);
+    while (!heat()) {
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+        cycles(1);
+    }
+    return start;
+}
+
+static void check_hold_after(run_end_t end)
+{
+    const uint32_t hour_ms = 60U * 60U * 1000U;
+    uint32_t start = start_hold_after(end);
+    readings(760);
+    while (supervisor_stop()->cause == STOP_NONE) {
+        CHECK(app_get_status()->control_enabled && host_tick - start < hour_ms);
+        cycles(1);
+    }
+    CHECK(host_tick - start >= hour_ms && supervisor_stop()->cause == STOP_TIME && !heat());
+
+    start_hold_after(end);
+    int ceiling = settings_get()->hold_target_c_x10 + 300;
+    readings(ceiling + 50);
+    while (app_get_status()->temps.oven_avg_c_x10 <= ceiling) {
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+        cycles(1);
+    }
+    CHECK(supervisor_stop()->cause == STOP_ABOVE_TARGET && !heat() && fan());
+}
+
+static void hold_after_hold_stop(void) { check_hold_after(HOLD_STOP); }
+static void hold_after_fault(void) { check_hold_after(FAULT_STOP); }
+static void hold_after_abort(void) { check_hold_after(PROFILE_ABORT); }
+
+static void stop_ack_clears_profile_edit(void)
+{
+    readings(250);
+    app_init();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Custom menu. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Edit custom. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Target page. */
+    tap(OK_START_Pin);
+    int target = profiles_get_profile()->steps[0].target_c_x10;
+    tap(UP_Pin);
+    CHECK(profiles_get_profile()->steps[0].target_c_x10 == target + 5);
+
+    host_adc_fail[0] = 1;
+    while (supervisor_stop()->cause == STOP_NONE)
+        cycles(1);
+    CHECK(supervisor_stop()->cause == STOP_PROBE);
+    host_adc_fail[0] = 0;
+    while (!supervisor_stop()->ready)
+        cycles(1);
+    acknowledge_stop();
+
+    uint8_t home_item[sizeof host_lcd[4]];
+    memcpy(home_item, host_lcd[4], sizeof home_item);
+    tap(DOWN_Pin); /* Home selection moves from CUSTOM PROFILE to MANUAL TARGET. */
+    CHECK(memcmp(home_item, host_lcd[4], sizeof home_item) != 0);
 }
 
 static void manual_hold(void)
@@ -687,6 +853,78 @@ static void late_graph_marker(void)
     CHECK(trace->target_hit_c_x10[0] == 2000);
 }
 
+static void missed_single_step_marker(void)
+{
+    static const profile_step_t steps[] = {{2150, 10000}};
+    readings(1660);
+    app_init();
+    select_curve(steps, 1);
+    app_toggle_profile(host_tick);
+    int temp = 166000;
+    while (profiles_get_status()->active) {
+        oven_step(&temp, 250, temp < 177000 ? 2000 : 0, 0);
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+    }
+    const app_run_trace_t *trace = app_get_run_trace();
+    int average = app_get_status()->temps.oven_avg_c_x10;
+    CHECK(average >= 1750 && average <= 1780);
+    CHECK(trace->completed && !trace->target_hit_valid[0]);
+}
+
+static void check_cooldown_marker(bool reached)
+{
+    static const profile_step_t steps[] = {{1900, 10000}, {1600, 10000}};
+    readings(1850);
+    app_init();
+    select_curve(steps, 2);
+    settings_set_graph_temp_scale_extra_percent(20);
+    settings_set_graph_time_scale_extra_percent(0);
+    app_toggle_profile(host_tick);
+    const profile_status_t *profile = profiles_get_status();
+    const app_run_trace_t *trace = app_get_run_trace();
+    readings(1950);
+    while (profile->active && profile->current_step == 0)
+        cycles(1);
+    CHECK(profile->active && trace->target_hit_valid[0] && trace->target_hit_c_x10[0] == 1900);
+    if (reached)
+        readings(1500);
+    while (profile->active) {
+        cycles(1);
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+    }
+    CHECK(trace->completed && trace->target_hit_valid[1] == reached);
+
+    static const uint8_t glyph_one[] = {0x00, 0x42, 0x7f, 0x40, 0x00};
+    unsigned x = trace->target_hit_elapsed_ms[0] * 127U / 60000U;
+    unsigned tick_start = x > 15U ? x - 15U : 0U;
+    unsigned y = 63U - 1900U * 55U / 2280U;
+    CHECK(graph_pixel(tick_start, y - 2U));
+    CHECK(!graph_pixel(tick_start, y + 2U));
+    CHECK_BYTES(&host_lcd[1][tick_start], glyph_one, sizeof glyph_one);
+
+    if (reached) {
+        static const uint8_t label_160[] = {
+            0x00, 0x42, 0x7f, 0x40, 0x00, 0x00,
+            0x3c, 0x4a, 0x49, 0x49, 0x30, 0x00,
+            0x3e, 0x51, 0x49, 0x45, 0x3e, 0x00
+        };
+        CHECK(trace->target_hit_c_x10[1] == 1600);
+        unsigned final_x = trace->target_hit_elapsed_ms[1] * 127U / 60000U;
+        unsigned final_tick_start = final_x > 15U ? final_x - 15U : 0U;
+        unsigned final_y = 63U - 1600U * 55U / 2280U;
+        for (unsigned col = final_tick_start; col <= final_x; ++col)
+            CHECK(graph_pixel(col, final_y + 2U));
+        CHECK(!graph_pixel(final_tick_start, final_y - 2U));
+        CHECK_BYTES(&host_lcd[4][final_tick_start], label_160, sizeof label_160);
+    }
+}
+
+static void cooldown_markers(void)
+{
+    check_cooldown_marker(true);
+    check_cooldown_marker(false);
+}
+
 int main(void)
 {
     int failed = test_case("P-1 slow oven stays on schedule and cuts heat at the peak", slow_peak);
@@ -713,5 +951,15 @@ int main(void)
     failed |= test_case("OK on completion preserves the graph until the next press", ok_on_completion);
     failed |= test_case("25 C is used at start when neither probe is valid", invalid_start);
     failed |= test_case("post-run trace marks a target reached after its segment", late_graph_marker);
+    failed |= test_case("missing final peak sample can recover and complete", peak_recovery_completes);
+    failed |= test_case("missing final peak sample can recover and stop for lag", peak_recovery_stops);
+    failed |= test_case("persistent probe loss at the final peak stops for probes", peak_probes_stay_bad);
+    failed |= test_case("manual fan resumes after a hold without blocking heat", forced_fan_during_hold);
+    failed |= test_case("hold after hold stop has fresh heat, deadline and ceiling", hold_after_hold_stop);
+    failed |= test_case("hold after fault has fresh heat, deadline and ceiling", hold_after_fault);
+    failed |= test_case("hold after profile abort has fresh heat, deadline and ceiling", hold_after_abort);
+    failed |= test_case("stop acknowledgement clears custom profile edit mode", stop_ack_clears_profile_edit);
+    failed |= test_case("a 177 C oven completes with no 215 C marker", missed_single_step_marker);
+    failed |= test_case("cool-down markers reflect hits and keep earlier labels above", cooldown_markers);
     return failed;
 }

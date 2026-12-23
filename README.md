@@ -16,8 +16,9 @@ firmware; see NOTICE and LICENSE.
   fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
   sides disagree; a sensor or the cold junction fails; the oven cannot follow the profile; or a run lasts too long.
-  A profile stops with CANNOT FOLLOW if the oven average is more than 40 C below the peak as the curve passes its
-  last highest point, or completes at that point.
+  At the last highest point, a profile stops with CANNOT FOLLOW if the oven average is more than 40 C below the
+  peak. If both probes are unavailable at that point, heat stays off and the profile waits for a valid reading
+  before it can complete. Persistent probe failure displays SENSOR FAULT and logs `# stop PROBE`.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
   oven starts idle and shows why.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
@@ -30,14 +31,17 @@ firmware; see NOTICE and LICENSE.
   Set column show the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the
   last highest point. Heat cuts off there and stays off through the end. The fan uses the profile duty setting on
   flat or falling segments when more than 3 C above the curve, and runs until the average returns to the curve.
+  The post-run ACTUAL graph marks targets the measured oven temperature reached.
 - Below the lower of 150 C and the peak minus 60 C, the curve can wait up to 120 seconds total if the oven is
   more than 15 C behind and the curve is still before its last highest point. PAUSE is available below that same
   temperature limit. Pause turns heat off and freezes the curve. Resume requires a fresh OK after one second.
   When PAUSE disappears, ABORT is highlighted and the next OK stops the run. A double tap on OK cannot start heating.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
-  more than 10 minutes total triggers TIME LIMIT. Manual hold retains its one-hour limit.
+  more than 10 minutes total triggers TIME LIMIT. Each manual hold gets its own one-hour limit and temperature ceiling.
+  Manual fan ON applies while idle and resumes when a hold or profile ends normally.
 - A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
-  stops and acknowledgements. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
+  stops and acknowledgements. Profile starts log CUSTOM for the custom profile and SAC305 for the built-in
+  SAC305 profile. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
   the fault. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
   also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
   that, and a read error ends it with one `#` line. Nothing sent to the oven is read.

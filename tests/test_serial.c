@@ -304,7 +304,7 @@ static void run_working(void)
     static const row_t rows[] = {
         {10, 0, 0, 0, 1, "STANDBY"},
         {8, 255, 0, 75, 2, "BAKE"},
-        {18, 0, 255, 75, 2, "BAKE"},
+        {18, 255, 0, 75, 2, "BAKE"},
         {28, 255, 0, 75, 2, "BAKE"},
         {8, 255, 0, 1, 4, "REFLOW"},
         {18, 0, 0, 1, 4, "REFLOW"},
@@ -435,6 +435,46 @@ static void dump_failure(bool hang)
 static void dump_nack(void) { dump_failure(false); }
 static void dump_timeout(void) { dump_failure(true); }
 
+static void check_profile_start_name(const char *line)
+{
+    unsigned from = wire_len;
+    app_toggle_profile(host_tick);
+    CHECK(profiles_get_status()->active);
+    task_at(host_tick);
+    drain();
+    CHECK(strstr(wire + from, line));
+    app_abort_profile();
+}
+
+static void custom_profile_start_names(void)
+{
+    boot(RCC_CSR_PORRSTF, false);
+    check_profile_start_name(START "CUSTOM\n");
+
+    profiles_adjust_edit_target_c_x10(5);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    boot(RCC_CSR_PORRSTF, false);
+    CHECK(profiles_get_profile()->steps[0].target_c_x10 == 1205);
+    check_profile_start_name(START "CUSTOM\n");
+
+    CHECK(profiles_restore_defaults() == STORAGE_SAVE_WRITTEN);
+    CHECK(profiles_get_profile()->steps[0].target_c_x10 == 1200);
+    check_profile_start_name(START "CUSTOM\n");
+
+    /* Inject an invalid working count into RAM. The failed save keeps it
+     * in the session copy, so selecting that copy exercises the fallback.
+     */
+    profile_t *working = (profile_t *)profiles_get_profile();
+    working->step_count = 0;
+    CHECK(profiles_save() == STORAGE_SAVE_FAILED);
+    profiles_select_saved();
+    CHECK(profiles_get_profile()->step_count == 4);
+    check_profile_start_name(START "CUSTOM\n");
+
+    profiles_select_builtin(PROFILE_BUILTIN_SAC305);
+    check_profile_start_name(START "SAC305\n");
+}
+
 int main(void)
 {
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
@@ -444,5 +484,6 @@ int main(void)
     failed |= test_case("reset reasons and stops latched at boot", boot_stops);
     failed |= test_case("EEPROM read error is reported once", dump_nack);
     failed |= test_case("EEPROM timeout is bounded and reported once", dump_timeout);
+    failed |= test_case("serial names custom profiles CUSTOM and built-in SAC305", custom_profile_start_names);
     return failed;
 }

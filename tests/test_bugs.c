@@ -152,7 +152,7 @@ static void custom_profile_boot_defaults(void)
     profiles_select_saved();
 
     const profile_t *profile = profiles_get_profile();
-    CHECK(!strcmp(profile->name, "SAC305"));
+    CHECK(!strcmp(profile->name, "CUSTOM"));
     CHECK(profile->step_count == sizeof default_steps / sizeof default_steps[0]);
     for (unsigned i = 0; i < profile->step_count; ++i) {
         CHECK(profile->steps[i].target_c_x10 == default_steps[i].target_c_x10);

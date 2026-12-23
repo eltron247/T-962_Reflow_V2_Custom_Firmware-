@@ -158,6 +158,7 @@ static void profiles_select_working_profile(const profile_t *src)
     {
         profiles_copy_defaults(&g_profile);
     }
+    strcpy(g_profile.name, "CUSTOM");
 
     if (g_edit_step >= g_profile.step_count)
     {
@@ -365,7 +366,7 @@ void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_tem
         g_peak_checked = 1U;
         g_status.cannot_follow = g_peak_c_x10 - current_temp_c_x10 > PROFILE_STOP_LAG_C_X10;
     }
-    if (elapsed_ms >= g_total_ms && !g_status.cannot_follow)
+    if (elapsed_ms >= g_total_ms && g_peak_checked && !g_status.cannot_follow)
     {
         g_status.active = 0U;
         g_status.completed = 1U;
