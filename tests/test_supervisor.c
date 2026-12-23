@@ -154,7 +154,13 @@ static void profile_buttons(void)
     tap(OK_START_Pin); /* Over a second after PAUSE, but not after the last press. */
     cycles(3);
     CHECK(profiles_get_status()->paused && !heat());
-    cycles(2);
+    button(OK_START_Pin, true); /* The wait counts from letting go, however long OK is held. */
+    cycles(6);
+    button(OK_START_Pin, false);
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(profiles_get_status()->paused && !heat());
+    cycles(5);
     tap(OK_START_Pin);
     cycles(1);
     CHECK(profiles_get_status()->active && !profiles_get_status()->paused && heat());

@@ -2827,6 +2827,11 @@ void ui_task(uint32_t now_ms)
     }
   }
 
+  if (g_ui.ok.stable_pressed != 0U)
+  {
+    g_ui.pause_press_ms = now_ms; /* the guard starts when OK is let go */
+  }
+
   if ((g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS) && (status->profile_active == 0U) && (nav_locked == 0U))
   {
     if (status->profile_completed != 0U)
