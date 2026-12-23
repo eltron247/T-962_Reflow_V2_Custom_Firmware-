@@ -145,7 +145,7 @@ static void profile_start_guard(void)
     cycles(1);
     CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled && !heat());
 
-    step(1000);
+    step(400); /* A deliberate start soon after selecting must work. */
     tap(OK_START_Pin);
     cycles(1);
     CHECK(profiles_get_status()->active && heat());

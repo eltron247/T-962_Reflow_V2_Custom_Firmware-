@@ -169,7 +169,8 @@ typedef struct
 
 #define UI_LCD_UPDATE_MS 250U
 #define UI_DEBOUNCE_MS   20U
-#define UI_OK_GUARD_MS 1000U
+#define UI_RESUME_GUARD_MS 1000U /* A repeated press on PAUSE must not resume. */
+#define UI_START_GUARD_MS 400U   /* A double tap must not start heat; a quick select, then start, must. */
 #define UI_SERVICE_HOLD_MS 1200U
 #define UI_REPEAT_START_MS 500U
 #define UI_REPEAT_RATE_MS  100U
@@ -2557,7 +2558,8 @@ void ui_task(uint32_t now_ms)
     }
   }
 
-  bool ok_guard_active = (now_ms - g_ui.ok_press_ms) < UI_OK_GUARD_MS;
+  bool ok_guard_active = (now_ms - g_ui.ok_press_ms) <
+      (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS ? UI_RESUME_GUARD_MS : UI_START_GUARD_MS);
   if (UI_UpdateOkButton(ok_pressed, now_ms) && (!ok_guard_active || !UI_IsGuardedOkAction(status)))
   {
     g_ui.save_message = NULL;

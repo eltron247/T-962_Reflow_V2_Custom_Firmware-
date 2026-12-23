@@ -20,7 +20,8 @@ firmware; see NOTICE and LICENSE.
   oven starts idle and shows why.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
-- OK pressed again within a second does not start or resume heating. Stopping is never delayed.
+- A double tap on OK does not start heating, and a paused run resumes only once OK has been left alone for a second.
+  Stopping is never delayed.
 - A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
   stops and acknowledgements. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
   also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
