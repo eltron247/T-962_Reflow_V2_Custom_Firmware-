@@ -11,7 +11,7 @@ firmware; see NOTICE and LICENSE.
 
 ## What works (on a computer, with simulated hardware)
 
-- Built-in reflow profiles, one custom profile and a manual temperature hold, on three buttons and the LCD.
+- Five built-in reflow profiles, eight custom profiles and a manual temperature hold, on three buttons and the LCD.
 - One safety supervisor is the only code that turns the heater on. It latches a stop, turns the heater off, runs the
   fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
@@ -23,9 +23,12 @@ firmware; see NOTICE and LICENSE.
   oven starts idle and shows why.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
-- The custom profile is kept across power-off in two flash pages, at 0x0800F800 and 0x0800FC00. OK to finish
-  an edit, SAVE, restore defaults and factory reset all save the custom profile. If a save fails, the profile
-  stays available for the current session and the screen shows NOT SAVED.
+- CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
+  either profile list saves the choice and restores it and its menu position at the next power-on.
+- The eight custom profiles share two flash pages at 0x0800F800 and 0x0800FC00. OK to finish an edit and SAVE
+  write the selected slot's changes. Factory reset restores CUSTOM 1 through CUSTOM 8 and selects SAC305.
+  If a save fails, the current choice or edit stays available for the session and the LCD shows NOT SAVED.
+  The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The LCD target and serial
   Set column show the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the
@@ -40,8 +43,7 @@ firmware; see NOTICE and LICENSE.
   more than 10 minutes total triggers TIME LIMIT. Each manual hold gets its own one-hour limit and temperature ceiling.
   Manual fan ON applies while idle and resumes when a hold or profile ends normally.
 - A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
-  stops and acknowledgements. Profile starts log CUSTOM for the custom profile and SAC305 for the built-in
-  SAC305 profile. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
+  stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
   the fault. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
   also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
   that, and a read error ends it with one `#` line. Nothing sent to the oven is read.
@@ -70,7 +72,7 @@ Point CROSS at the toolchain's prefix:
     make clean
 
 The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it and
-the custom profile the other 2 KB.
+the custom profile record uses the other 2 KB.
 
 ## Attended watchdog check
 

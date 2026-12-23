@@ -19,7 +19,7 @@ typedef struct
   int16_t control_cool_margin_c_x10;
   uint8_t display_units_f;
   uint8_t profile_fan_duty_percent;
-  uint8_t last_builtin_profile_plus1;
+  uint8_t last_profile_id;
   uint8_t graph_temp_scale_extra_percent;
   uint8_t graph_time_scale_extra_percent;
   uint8_t reserved[1];
@@ -46,8 +46,8 @@ void settings_set_graph_temp_scale_extra_percent(uint8_t extra_percent);
 void settings_set_graph_time_scale_extra_percent(uint8_t extra_percent);
 uint8_t settings_get_graph_temp_scale_extra_percent(void);
 uint8_t settings_get_graph_time_scale_extra_percent(void);
-uint8_t settings_get_last_builtin_profile_id(void);
-void settings_set_last_builtin_profile_id(uint8_t builtin_id);
+uint8_t settings_get_last_profile_id(void);
+void settings_set_last_profile_id(uint8_t id);
 
 typedef storage_save_result_t settings_save_result_t;
 #define SETTINGS_SAVE_FAILED STORAGE_SAVE_FAILED

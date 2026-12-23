@@ -39,6 +39,8 @@ def check_build(compiler, binary, flags):
     if not font:
         raise ValueError("Could not locate the LCD font definition")
     ui = ui[:font.start()] + ui[font.end():]
+    # The name writer uses character literals for ASCII case conversion.
+    ui = re.sub(r"static void LCD_BufferWriteName\([^;]*?\)\s*\{.*?^}", "", ui, flags=re.S | re.M)
     checks = []
     formats = 0
     for token in LCD_TOKEN.finditer(ui):
@@ -73,7 +75,10 @@ static void check(const char *text, const char *context)
         unsigned pixels = 0;
         for (uint8_t col = 0; col < 5; ++col)
             pixels |= Font5x7_GetColumn(*text, col);
-        if (*text != ' ' && pixels == 0) {
+        unsigned differs = 0;
+        for (uint8_t col = 0; col < 5; ++col)
+            differs |= Font5x7_GetColumn(*text, col) ^ Font5x7_GetColumn('?', col);
+        if ((*text != ' ' && pixels == 0) || (*text != '?' && differs == 0)) {
             fprintf(stderr, "Missing LCD glyph 0x%02X in %s (at \"%s\")\n",
                     (unsigned char)*text, context, text);
             exit(1);
@@ -108,6 +113,19 @@ static void check_format(const char *format)
 
 int main(void)
 {
+    for (unsigned byte = ' '; byte <= '~'; ++byte) {
+        if (byte < 'a' || byte > 'z')
+            check((const char[]){(char)byte, 0}, "profile name ASCII");
+    }
+    for (unsigned byte = 0; byte <= 255; ++byte) {
+        if (byte >= ' ' && byte <= '~')
+            continue;
+        for (uint8_t col = 0; col < 5; ++col)
+            if (Font5x7_GetColumn((char)byte, col) != Font5x7_GetColumn('?', col)) {
+                fprintf(stderr, "Expected '?' for LCD byte 0x%02X\n", byte);
+                return 1;
+            }
+    }
 """ + "\n".join("    " + check for check in checks) + "\n    return 0;\n}\n"
     subprocess.run(
         [*compiler, "-std=gnu11", "-x", "c", "-o", str(binary), "-"],

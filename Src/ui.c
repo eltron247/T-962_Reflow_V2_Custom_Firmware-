@@ -27,6 +27,7 @@ typedef enum
 {
   UI_PAGE_HOME = 0,
   UI_PAGE_BUILTIN_MENU,
+  UI_PAGE_CUSTOM_LIST,
   UI_PAGE_CUSTOM_MENU,
   UI_PAGE_CUSTOM_EDIT_MENU,
   UI_PAGE_RUN,
@@ -67,12 +68,6 @@ typedef enum
   UI_HOME_MANUAL,
   UI_HOME_COUNT
 } ui_home_item_t;
-
-typedef enum
-{
-  UI_PROFILE_BUILTIN = 0,
-  UI_PROFILE_CUSTOM
-} ui_profile_kind_t;
 
 typedef enum
 {
@@ -160,6 +155,7 @@ typedef struct
   uint8_t page;
   uint8_t home_item;
   uint8_t builtin_item;
+  uint8_t custom_slot;
   uint8_t custom_item;
   uint8_t custom_edit_item;
   uint8_t run_item;
@@ -167,8 +163,6 @@ typedef struct
   bool profile_pause_visible;
   uint8_t service_item;
   uint8_t factory_reset_item;
-  uint8_t profile_kind;
-  uint8_t builtin_profile_id;
   uint8_t service_mode;
   uint8_t graph_view_actual;
   uint8_t force_full_redraw;
@@ -477,7 +471,30 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case '+': return (uint8_t[]){0x08,0x08,0x3E,0x08,0x08}[col];
     case '%': return (uint8_t[]){0x23,0x13,0x08,0x64,0x62}[col];
     case '>': return (uint8_t[]){0x00,0x41,0x22,0x14,0x08}[col];
-    case '?': return (uint8_t[]){0x02,0x01,0x51,0x09,0x06}[col];
+    case '!': return (uint8_t[]){0x00,0x00,0x5F,0x00,0x00}[col];
+    case '"': return (uint8_t[]){0x00,0x07,0x00,0x07,0x00}[col];
+    case '#': return (uint8_t[]){0x14,0x7F,0x14,0x7F,0x14}[col];
+    case '$': return (uint8_t[]){0x24,0x2A,0x7F,0x2A,0x12}[col];
+    case '&': return (uint8_t[]){0x36,0x49,0x55,0x22,0x50}[col];
+    case '\'': return (uint8_t[]){0x00,0x00,0x07,0x00,0x00}[col];
+    case '(': return (uint8_t[]){0x00,0x1C,0x22,0x41,0x00}[col];
+    case ')': return (uint8_t[]){0x00,0x41,0x22,0x1C,0x00}[col];
+    case '*': return (uint8_t[]){0x14,0x08,0x3E,0x08,0x14}[col];
+    case ',': return (uint8_t[]){0x00,0x40,0x20,0x00,0x00}[col];
+    case ';': return (uint8_t[]){0x00,0x40,0x24,0x00,0x00}[col];
+    case '<': return (uint8_t[]){0x08,0x14,0x22,0x41,0x00}[col];
+    case '=': return (uint8_t[]){0x14,0x14,0x14,0x14,0x14}[col];
+    case '@': return (uint8_t[]){0x3E,0x41,0x5D,0x55,0x1E}[col];
+    case '[': return (uint8_t[]){0x00,0x7F,0x41,0x41,0x00}[col];
+    case '\\': return (uint8_t[]){0x02,0x04,0x08,0x10,0x20}[col];
+    case ']': return (uint8_t[]){0x00,0x41,0x41,0x7F,0x00}[col];
+    case '^': return (uint8_t[]){0x04,0x02,0x01,0x02,0x04}[col];
+    case '_': return (uint8_t[]){0x40,0x40,0x40,0x40,0x40}[col];
+    case '`': return (uint8_t[]){0x00,0x01,0x02,0x00,0x00}[col];
+    case '{': return (uint8_t[]){0x08,0x36,0x41,0x41,0x00}[col];
+    case '|': return (uint8_t[]){0x00,0x00,0x7F,0x00,0x00}[col];
+    case '}': return (uint8_t[]){0x00,0x41,0x41,0x36,0x08}[col];
+    case '~': return (uint8_t[]){0x08,0x04,0x08,0x10,0x08}[col];
     case 'A': return (uint8_t[]){0x7E,0x11,0x11,0x11,0x7E}[col];
     case 'B': return (uint8_t[]){0x7F,0x49,0x49,0x49,0x36}[col];
     case 'C': return (uint8_t[]){0x3E,0x41,0x41,0x41,0x22}[col];
@@ -494,6 +511,7 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case 'N': return (uint8_t[]){0x7F,0x02,0x0C,0x10,0x7F}[col];
     case 'O': return (uint8_t[]){0x3E,0x41,0x41,0x41,0x3E}[col];
     case 'P': return (uint8_t[]){0x7F,0x09,0x09,0x09,0x06}[col];
+    case 'Q': return (uint8_t[]){0x3E,0x41,0x51,0x21,0x5E}[col];
     case 'R': return (uint8_t[]){0x7F,0x09,0x19,0x29,0x46}[col];
     case 'S': return (uint8_t[]){0x46,0x49,0x49,0x49,0x31}[col];
     case 'T': return (uint8_t[]){0x01,0x01,0x7F,0x01,0x01}[col];
@@ -502,11 +520,10 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case 'W': return (uint8_t[]){0x3F,0x40,0x38,0x40,0x3F}[col];
     case 'X': return (uint8_t[]){0x63,0x14,0x08,0x14,0x63}[col];
     case 'Y': return (uint8_t[]){0x03,0x04,0x78,0x04,0x03}[col];
-#ifdef FREEZE_CHECK
     case 'Z': return (uint8_t[]){0x61,0x51,0x49,0x45,0x43}[col];
-#endif
     case 's': return (uint8_t[]){0x48,0x54,0x54,0x54,0x20}[col];
-    default: return 0x00;
+    case '?':
+    default: return (uint8_t[]){0x02,0x01,0x51,0x09,0x06}[col];
   }
 }
 
@@ -527,6 +544,18 @@ static void LCD_BufferWriteString(uint8_t buffer[8][128], uint8_t x, uint8_t pag
   {
     LCD_BufferWriteChar(buffer, x, page, *s++);
     x = (uint8_t)(x + 6U);
+  }
+}
+
+static void LCD_BufferWriteName(uint8_t x, uint8_t page, const char *name)
+{
+  while (*name != '\0' && x <= 122U)
+  {
+    char c = *name++;
+    if (c >= 'a' && c <= 'z')
+      c = (char)(c - 'a' + 'A');
+    LCD_BufferWriteChar(g_ui.lcd_back, x, page, c);
+    x += 6U;
   }
 }
 
@@ -764,10 +793,8 @@ static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_
       {
         marker_y = (y <= (uint8_t)(y_bottom - 2U)) ? (uint8_t)(y + 2U) : y;
         label_page = (uint8_t)((marker_y >> 3U) + 1U);
-        if (label_page > 7U)
-        {
-          label_page = 7U;
-        }
+        if (label_page > (y_bottom >> 3U))
+          label_page = y_bottom >> 3U;
       }
       else
       {
@@ -1163,6 +1190,26 @@ static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000)
   }
 }
 
+static bool UI_SelectProfile(uint8_t id)
+{
+  if (id < PROFILE_BUILTIN_COUNT)
+  {
+    profiles_select_builtin((profile_builtin_id_t)id);
+    return false;
+  }
+  profiles_select_slot(id - PROFILE_BUILTIN_COUNT);
+  return true;
+}
+
+static void UI_RememberProfile(uint8_t id)
+{
+  settings_set_last_profile_id(id);
+  if (app_save_settings() == SETTINGS_SAVE_FAILED)
+    UI_ReportSave(SETTINGS_SAVE_FAILED);
+  else
+    Buzzer_BeepCount(1U);
+}
+
 void ui_init(bool factory_reset, settings_save_result_t reset_result)
 {
   memset(&g_ui, 0, sizeof(g_ui));
@@ -1172,28 +1219,33 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
     g_ui.ok.last_sample_pressed = 1U;
   }
   g_ui.page = (uint8_t)UI_PAGE_HOME;
-  g_ui.home_item = (uint8_t)UI_HOME_BUILTIN;
-  g_ui.builtin_item = settings_get_last_builtin_profile_id();
+  uint8_t id = settings_get_last_profile_id();
+  if (UI_SelectProfile(id))
+  {
+    g_ui.home_item = UI_HOME_CUSTOM;
+    g_ui.custom_slot = id - PROFILE_BUILTIN_COUNT;
+    g_ui.builtin_item = PROFILE_BUILTIN_SAC305;
+  }
+  else
+  {
+    g_ui.home_item = UI_HOME_BUILTIN;
+    g_ui.builtin_item = id;
+  }
   g_ui.custom_item = (uint8_t)UI_CUSTOM_RUN;
   g_ui.custom_edit_item = (uint8_t)UI_CUSTOM_EDIT_STEP;
   g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
   g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
-  g_ui.profile_kind = (uint8_t)UI_PROFILE_BUILTIN;
-  g_ui.builtin_profile_id = settings_get_last_builtin_profile_id();
   SafeCopy3(g_ui.last_button, "---");
   LCD_Init();
   board_buzzer_init();
   buzzer_count = 0U;
   displayed_stop = STOP_NONE;
   if (factory_reset)
-  {
     UI_ReportSave(reset_result);
-    UI_Render();
-  }
   else
-  {
     Buzzer_BeepCount(2U);
-  }
+  if (supervisor_stop()->cause == STOP_NONE)
+    UI_Render();
 }
 
 
@@ -1595,53 +1647,42 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_BUILTIN_MENU:
+    case UI_PAGE_CUSTOM_LIST:
     {
-      uint8_t window_start = 0U;
-      uint8_t row_item;
-      uint8_t row_page;
-      uint8_t row;
+      bool custom = g_ui.page == UI_PAGE_CUSTOM_LIST;
+      uint8_t selected = custom ? g_ui.custom_slot : g_ui.builtin_item;
+      uint8_t count = custom ? PROFILE_CUSTOM_SLOTS + 1U : UI_BUILTIN_COUNT;
+      uint8_t window_start = selected < 2U ? 0U : selected - 1U;
+      if (window_start > count - 3U)
+        window_start = count - 3U;
 
-      FormatHeaderLine(line, "BUILT-IN", status);
+      FormatHeaderLine(line, custom ? "CUSTOM" : "BUILT-IN", status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
 
-      if (g_ui.builtin_item >= 2U)
+      for (uint8_t row = 0U; row < 3U; row++)
       {
-        if (g_ui.builtin_item >= (uint8_t)(UI_BUILTIN_COUNT - 1U))
-        {
-          window_start = (uint8_t)(UI_BUILTIN_COUNT - 3U);
-        }
+        uint8_t item = window_start + row;
+        uint8_t page = 2U + row * 2U;
+        if (custom && item < PROFILE_CUSTOM_SLOTS)
+          LCD_BufferWriteName(12U, page, profiles_get_slot_name(item));
         else
-        {
-          window_start = (uint8_t)(g_ui.builtin_item - 1U);
-        }
-      }
-
-      for (row = 0U; row < 3U; row++)
-      {
-        row_item = (uint8_t)(window_start + row);
-        row_page = (uint8_t)(2U + (row * 2U));
-        FormatHomeLine(line, UI_GetBuiltinItemLabel(row_item), (g_ui.builtin_item == row_item) ? 1U : 0U);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, row_page, line);
-        if (g_ui.builtin_item == row_item)
-        {
-          LCD_BufferInvertPage(g_ui.lcd_back, row_page);
-        }
+          LCD_BufferWriteString(g_ui.lcd_back, 12U, page, custom ? "BACK" : UI_GetBuiltinItemLabel(item));
+        if (selected == item)
+          LCD_BufferInvertPage(g_ui.lcd_back, page);
       }
       break;
     }
 
     case UI_PAGE_CUSTOM_MENU:
-      FormatHeaderLine(line, "CUSTOM", status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
-      FormatHomeLine(line, "RUN CUSTOM", (g_ui.custom_item == (uint8_t)UI_CUSTOM_RUN) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      if (g_ui.custom_item == (uint8_t)UI_CUSTOM_RUN) LCD_BufferInvertPage(g_ui.lcd_back, 2U);
-      FormatHomeLine(line, "EDIT CUSTOM", (g_ui.custom_item == (uint8_t)UI_CUSTOM_EDIT) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      if (g_ui.custom_item == (uint8_t)UI_CUSTOM_EDIT) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-      FormatHomeLine(line, "BACK", (g_ui.custom_item == (uint8_t)UI_CUSTOM_BACK) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
-      if (g_ui.custom_item == (uint8_t)UI_CUSTOM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
+      LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
+      FormatTempOnlyLine(line, status);
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
+      LCD_BufferWriteString(g_ui.lcd_back, 12U, 2U, "RUN");
+      if (g_ui.custom_item == UI_CUSTOM_RUN) LCD_BufferInvertPage(g_ui.lcd_back, 2U);
+      LCD_BufferWriteString(g_ui.lcd_back, 12U, 4U, "EDIT");
+      if (g_ui.custom_item == UI_CUSTOM_EDIT) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
+      LCD_BufferWriteString(g_ui.lcd_back, 12U, 6U, "BACK");
+      if (g_ui.custom_item == UI_CUSTOM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
       break;
 
     case UI_PAGE_CUSTOM_EDIT_MENU:
@@ -1949,15 +1990,9 @@ static void UI_Render(void)
     {
       uint32_t total_ms = profiles_get_total_duration_ms(profiles_get_profile());
 
-      if (g_ui.profile_kind == (uint8_t)UI_PROFILE_BUILTIN)
-      {
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, profiles_get_builtin_name((profile_builtin_id_t)g_ui.builtin_profile_id));
+      LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
+      if (settings_get_last_profile_id() < PROFILE_BUILTIN_COUNT)
         LCD_BufferWriteString(g_ui.lcd_back, 80U, 0U, "UNTESTED");
-      }
-      else
-      {
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "CUSTOM");
-      }
 
       int16_t start_c_x10 = status->profile_active ? profiles_get_status()->start_c_x10 :
                             status->temps.oven_avg_valid ? status->temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
@@ -1992,8 +2027,9 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_PROFILE_STATUS:
-      FormatHeaderLine(line, g_ui.profile_kind == (uint8_t)UI_PROFILE_BUILTIN ? "BUILT RUN" : "CUS RUN", status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
+      LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
+      FormatTempOnlyLine(line, status);
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
       FormatProfileLine(line, status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       g_ui.profile_pause_visible = status->profile_paused || profiles_can_pause(HAL_GetTick());
@@ -2161,7 +2197,6 @@ static void UI_SetServiceMode(bool enabled)
   if (g_ui.service_mode != 0U)
   {
     profiles_select_slot(0U);
-    g_ui.profile_kind = (uint8_t)UI_PROFILE_CUSTOM;
     g_ui.service_item = (uint8_t)UI_SERVICE_DIAG;
     g_ui.page = (uint8_t)UI_PAGE_SERVICE;
     SafeCopy3(g_ui.last_button, "SRV");
@@ -2172,6 +2207,7 @@ static void UI_SetServiceMode(bool enabled)
     {
       g_ui.page = (uint8_t)UI_PAGE_HOME;
     }
+    UI_SelectProfile(settings_get_last_profile_id());
     SafeCopy3(g_ui.last_button, "RUN");
   }
 }
@@ -2448,6 +2484,12 @@ void ui_task(uint32_t now_ms)
       SafeCopy3(g_ui.last_button, "NXT");
       UI_Render();
     }
+    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_LIST)
+    {
+      g_ui.custom_slot = (g_ui.custom_slot + 1U) % (PROFILE_CUSTOM_SLOTS + 1U);
+      SafeCopy3(g_ui.last_button, "NXT");
+      UI_Render();
+    }
     else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_MENU)
     {
       g_ui.custom_item = (uint8_t)((g_ui.custom_item + 1U) % UI_CUSTOM_COUNT);
@@ -2617,6 +2659,12 @@ void ui_task(uint32_t now_ms)
       SafeCopy3(g_ui.last_button, "PRV");
       UI_Render();
     }
+    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_LIST)
+    {
+      g_ui.custom_slot = g_ui.custom_slot > 0U ? g_ui.custom_slot - 1U : PROFILE_CUSTOM_SLOTS;
+      SafeCopy3(g_ui.last_button, "PRV");
+      UI_Render();
+    }
     else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_MENU)
     {
       if (g_ui.custom_item > 0U) g_ui.custom_item--; else g_ui.custom_item = (uint8_t)(UI_CUSTOM_COUNT - 1U);
@@ -2693,13 +2741,12 @@ void ui_task(uint32_t now_ms)
       case UI_PAGE_HOME:
         if (g_ui.home_item == (uint8_t)UI_HOME_BUILTIN)
         {
-          g_ui.builtin_item = settings_get_last_builtin_profile_id();
           g_ui.page = (uint8_t)UI_PAGE_BUILTIN_MENU;
           SafeCopy3(g_ui.last_button, "BIN");
         }
         else if (g_ui.home_item == (uint8_t)UI_HOME_CUSTOM)
         {
-          g_ui.page = (uint8_t)UI_PAGE_CUSTOM_MENU;
+          g_ui.page = UI_PAGE_CUSTOM_LIST;
           SafeCopy3(g_ui.last_button, "CUS");
         }
         else
@@ -2716,19 +2763,15 @@ void ui_task(uint32_t now_ms)
         if (g_ui.builtin_item == (uint8_t)UI_BUILTIN_BACK)
         {
           g_ui.page = (uint8_t)UI_PAGE_HOME;
+          uint8_t id = settings_get_last_profile_id();
+          g_ui.builtin_item = id < PROFILE_BUILTIN_COUNT ? id : PROFILE_BUILTIN_SAC305;
           SafeCopy3(g_ui.last_button, "BAK");
           Buzzer_BeepCount(1U);
         }
         else
         {
-          g_ui.builtin_profile_id = g_ui.builtin_item;
-          profiles_select_builtin((profile_builtin_id_t)g_ui.builtin_profile_id);
-          settings_set_last_builtin_profile_id(g_ui.builtin_profile_id);
-          if (app_save_settings() == SETTINGS_SAVE_FAILED)
-            UI_ReportSave(SETTINGS_SAVE_FAILED);
-          else
-            Buzzer_BeepCount(1U);
-          g_ui.profile_kind = (uint8_t)UI_PROFILE_BUILTIN;
+          UI_SelectProfile(g_ui.builtin_item);
+          UI_RememberProfile(g_ui.builtin_item);
           g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
           g_ui.page = (uint8_t)UI_PAGE_PROFILE;
           SafeCopy3(g_ui.last_button, "SEL");
@@ -2736,24 +2779,39 @@ void ui_task(uint32_t now_ms)
         UI_Render();
         break;
 
+      case UI_PAGE_CUSTOM_LIST:
+        if (g_ui.custom_slot == PROFILE_CUSTOM_SLOTS)
+        {
+          g_ui.page = UI_PAGE_HOME;
+          uint8_t id = settings_get_last_profile_id();
+          g_ui.custom_slot = id < PROFILE_BUILTIN_COUNT ? 0U : id - PROFILE_BUILTIN_COUNT;
+          Buzzer_BeepCount(1U);
+        }
+        else
+        {
+          uint8_t id = PROFILE_BUILTIN_COUNT + g_ui.custom_slot;
+          UI_SelectProfile(id);
+          UI_RememberProfile(id);
+          g_ui.custom_item = UI_CUSTOM_RUN;
+          g_ui.page = UI_PAGE_CUSTOM_MENU;
+        }
+        UI_Render();
+        break;
+
       case UI_PAGE_CUSTOM_MENU:
         if (g_ui.custom_item == (uint8_t)UI_CUSTOM_BACK)
         {
-          g_ui.page = (uint8_t)UI_PAGE_HOME;
+          g_ui.page = UI_PAGE_CUSTOM_LIST;
           SafeCopy3(g_ui.last_button, "BAK");
         }
         else if (g_ui.custom_item == (uint8_t)UI_CUSTOM_RUN)
         {
-          profiles_select_slot(0U);
-          g_ui.profile_kind = (uint8_t)UI_PROFILE_CUSTOM;
           g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
           g_ui.page = (uint8_t)UI_PAGE_PROFILE;
           SafeCopy3(g_ui.last_button, "RUN");
         }
         else
         {
-          profiles_select_slot(0U);
-          g_ui.profile_kind = (uint8_t)UI_PROFILE_CUSTOM;
           g_ui.custom_edit_item = (uint8_t)UI_CUSTOM_EDIT_STEP;
           g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
           SafeCopy3(g_ui.last_button, "EDT");
@@ -2956,7 +3014,7 @@ void ui_task(uint32_t now_ms)
         }
         else if ((g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) && (status->profile_active == 0U))
         {
-          g_ui.page = (g_ui.profile_kind == (uint8_t)UI_PROFILE_BUILTIN) ? (uint8_t)UI_PAGE_BUILTIN_MENU : (uint8_t)UI_PAGE_CUSTOM_MENU;
+          g_ui.page = (settings_get_last_profile_id() < PROFILE_BUILTIN_COUNT) ? (uint8_t)UI_PAGE_BUILTIN_MENU : (uint8_t)UI_PAGE_CUSTOM_MENU;
           SafeCopy3(g_ui.last_button, "BAK");
           Buzzer_BeepCount(1U);
         }

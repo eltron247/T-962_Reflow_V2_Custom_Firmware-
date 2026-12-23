@@ -200,7 +200,8 @@ static void custom_save_feedback(void)
     };
     boot();
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom menu. */
+    tap(OK_START_Pin); /* Custom list. */
+    tap(OK_START_Pin); /* Select slot 1. */
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Edit custom. */
     tap(DOWN_Pin);

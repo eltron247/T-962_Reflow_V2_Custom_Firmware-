@@ -127,11 +127,6 @@ static const profile_t *profiles_get_builtin_profile(profile_builtin_id_t builti
     }
 }
 
-const char *profiles_get_builtin_name(profile_builtin_id_t builtin_id)
-{
-    return profiles_get_builtin_profile(builtin_id)->name;
-}
-
 uint8_t profiles_segment_count(const profile_t *profile)
 {
     if (profile->kind == PROFILE_STEPS && profile->count <= PROFILE_MAX_STEPS)

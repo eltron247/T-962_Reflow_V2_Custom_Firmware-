@@ -449,11 +449,13 @@ static void check_profile_start_name(const char *line)
 static void custom_profile_start_names(void)
 {
     boot(RCC_CSR_PORRSTF, false);
+    profiles_select_slot(0U);
     check_profile_start_name(START "CUSTOM 1\n");
 
     profiles_adjust_edit_target_c_x10(5);
     CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
     boot(RCC_CSR_PORRSTF, false);
+    profiles_select_slot(0U);
     CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1205);
     check_profile_start_name(START "CUSTOM 1\n");
 

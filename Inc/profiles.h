@@ -47,6 +47,8 @@ typedef enum
     PROFILE_BUILTIN_COUNT
 } profile_builtin_id_t;
 
+#define PROFILE_ID_COUNT (PROFILE_BUILTIN_COUNT + PROFILE_CUSTOM_SLOTS)
+
 typedef struct
 {
     uint8_t active;
@@ -89,7 +91,6 @@ storage_save_result_t profiles_save(void);
 storage_save_result_t profiles_restore_defaults(void);
 void profiles_select_default(void);
 void profiles_select_builtin(profile_builtin_id_t builtin_id);
-const char *profiles_get_builtin_name(profile_builtin_id_t builtin_id);
 /* Slot and point indices are zero-based. Selection loads the session copy. */
 void profiles_select_slot(uint8_t slot);
 const char *profiles_get_slot_name(uint8_t slot);

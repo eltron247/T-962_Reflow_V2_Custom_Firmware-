@@ -37,6 +37,7 @@ static void tap(uint16_t pin)
 
 static void select_steps(const profile_step_t *steps, uint8_t count)
 {
+    profiles_select_slot(0U);
     profiles_adjust_step_count(count - profiles_segment_count(profiles_get_profile()));
     for (uint8_t i = 0; i < count; ++i)
         CHECK(profiles_set_step(i, steps[i].target_c_x10, steps[i].duration_ms / 1000U));
@@ -515,7 +516,8 @@ static void stop_ack_clears_profile_edit(void)
     readings(250);
     app_init();
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom menu. */
+    tap(OK_START_Pin); /* Custom list. */
+    tap(OK_START_Pin); /* Select slot 1. */
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Edit custom. */
     tap(DOWN_Pin);
@@ -850,6 +852,7 @@ static void full_curve(void)
     settings_set_graph_time_scale_extra_percent(0);
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* CUSTOM. */
+    tap(OK_START_Pin); /* Select slot 1. */
     tap(OK_START_Pin); /* RUN, previewing slot 1. */
     CHECK(graph_pixel(0, 47 - 250 * 39 / 2400));
     simulate_profile(470000U, false);

@@ -808,6 +808,7 @@ settings_save_result_t app_factory_reset(void)
     settings_save_result_t settings_result = settings_save();
 
     storage_save_result_t profile_result = profiles_restore_defaults();
+    profiles_select_default();
 
     sensors_filter_reset();
 
