@@ -23,6 +23,7 @@ static uint32_t last_feed, flash_budget_used;
 static uint32_t run_limit_ms, pause_start, paused_ms;
 static bool run_active, profile_run, run_paused;
 static uint32_t reset_flags;
+static int16_t profile_peak_target;
 static int16_t ceiling[2], low[2], heat_average;
 static unsigned bad[2], bad_cj, disagreement;
 static bool low_valid[2], watchdog_started, heat_on;
@@ -100,12 +101,14 @@ bool supervisor_init(uint32_t now)
            record == FACTORY_RECORD;
 }
 
-static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit_ms)
+static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit_ms,
+                      int16_t peak_target)
 {
     if (run_active || stop.cause != STOP_NONE)
         return;
     run_active = true;
     profile_run = profile;
+    profile_peak_target = peak_target;
     run_paused = false;
     paused_ms = 0U;
     run_start = now;
@@ -117,14 +120,17 @@ static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit
 
 void supervisor_begin_run(uint32_t now, int16_t target)
 {
-    begin_run(now, target, false, MAX_HOLD_MS);
+    begin_run(now, target, false, MAX_HOLD_MS, target);
 }
 
-void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms)
+void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms,
+                              int16_t peak_target)
 {
     if (length_ms > MAX_PROFILE_MS)
         length_ms = MAX_PROFILE_MS;
-    begin_run(now, target, true, length_ms + PROFILE_WAIT_MAX_MS);
+    if (target > peak_target)
+        target = peak_target;
+    begin_run(now, target, true, length_ms + PROFILE_WAIT_MAX_MS, peak_target);
 }
 
 /* Only application button transitions reach this API. The cycle engine
@@ -215,9 +221,12 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
     }
 
     if (c->heating) {
+        int16_t target = c->target;
+        if (profile_run && target > profile_peak_target)
+            target = profile_peak_target;
         for (unsigned i = 0; i < 2; ++i) {
-            if (c->target > ceiling[i])
-                ceiling[i] = c->target;
+            if (target > ceiling[i])
+                ceiling[i] = target;
         }
         if (readable && c->calibrated[hotter] > ceiling[hotter] + 300)
             latch(STOP_ABOVE_TARGET, hotter ? SIDE_RIGHT : SIDE_LEFT);

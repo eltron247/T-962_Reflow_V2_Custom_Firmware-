@@ -2900,6 +2900,9 @@ void ui_task(uint32_t now_ms)
       {
         if (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS)
         {
+          /* Consume this press and let the completion transition show the graph. */
+          if (status->profile_active == 0U)
+            break;
           if (g_ui.profile_item == UI_PROFILE_ITEM_START &&
               (status->profile_paused || profiles_can_pause(now_ms)))
           {

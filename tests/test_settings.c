@@ -563,6 +563,33 @@ static void profile_invalid_records(void)
     }
 }
 
+static void check_invalid_profile_count(uint16_t count)
+{
+    boot_app();
+    change_profile(0);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    profile_t old = *profiles_get_profile();
+    profiles_adjust_step_count(PROFILE_MAX_STEPS - old.step_count);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+
+    uint8_t *record = page_at(PROFILE_SLOT_B_ADDR);
+    const unsigned count_offset = 2U * sizeof(uint32_t);
+    const unsigned crc_offset = PROFILE_FLASH_BODY_SIZE - sizeof(uint32_t);
+    memcpy(record + count_offset, &count, sizeof count);
+    /* Zero steps require zeroed unused fields. Large counts keep five valid steps. */
+    if (count == 0)
+        memset(record + count_offset + sizeof count, 0, crc_offset - count_offset - sizeof count);
+    uint32_t crc = test_crc(record, crc_offset);
+    memcpy(record + crc_offset, &crc, sizeof crc);
+
+    boot_app();
+    check_profile(&old);
+}
+
+static void zero_profile_count(void) { check_invalid_profile_count(0); }
+static void six_profile_steps(void) { check_invalid_profile_count(6); }
+static void max_byte_profile_count(void) { check_invalid_profile_count(255); }
+
 static void profile_save_refusals(void)
 {
     RCC->CR = RCC_CR_HSION | RCC_CR_HSIRDY;
@@ -1091,6 +1118,44 @@ static void factory_reset_feedback(void)
     CHECK(host_flash_erases == erases && host_eeprom_writes == 0);
 }
 
+static void factory_reset_profile_save_failure(void)
+{
+    boot_app();
+    settings_data_t defaults = *settings_get();
+    change_settings(1);
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    change_profile(1);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    profile_t old_profile = *profiles_get_profile();
+
+    /* Let the settings record finish, then fail the first profile halfword. */
+    host_flash_fail_program = host_flash_programs + RECORD_SIZE / 2U + 1U;
+    settings_save_result_t result = app_factory_reset();
+    CHECK(host_flash_programs == host_flash_fail_program);
+    CHECK(host_flash_last_program == PROFILE_SLOT_B_ADDR);
+    boot_app();
+    CHECK_BYTES(settings_get(), &defaults, sizeof defaults);
+    check_profile(&old_profile);
+    CHECK(result == SETTINGS_SAVE_FAILED);
+}
+
+static void idle_diagnostics_prompt(void)
+{
+    static const uint8_t ok_test_eeprom[128] = {
+        0x3e,0x41,0x41,0x41,0x3e,0, 0x7f,0x08,0x14,0x22,0x41,0, 0,0,0,0,0,0,
+        0x01,0x01,0x7f,0x01,0x01,0, 0x7f,0x49,0x49,0x49,0x41,0,
+        0x46,0x49,0x49,0x49,0x31,0, 0x01,0x01,0x7f,0x01,0x01,0, 0,0,0,0,0,0,
+        0x7f,0x49,0x49,0x49,0x41,0, 0x7f,0x49,0x49,0x49,0x41,0,
+        0x7f,0x09,0x09,0x09,0x06,0, 0x7f,0x09,0x19,0x29,0x46,0,
+        0x3e,0x41,0x41,0x41,0x3e,0, 0x7f,0x02,0x04,0x02,0x7f,0
+    };
+    boot_app();
+    service_menu();
+    tap(OK_START_Pin); /* Open Diagnostics, the first service item. */
+    CHECK(storage_diag_has_run() == 0U);
+    CHECK_BYTES(host_lcd[6], ok_test_eeprom, sizeof ok_test_eeprom);
+}
+
 int main(void)
 {
     int failed = test_case("power cut at every save operation across both pages", power_loss);
@@ -1106,6 +1171,9 @@ int main(void)
     failed |= test_case("custom profile survives reboot, skips unchanged saves and excludes built-ins", profile_round_trip);
     failed |= test_case("profile survives a cut at every operation in either slot", profile_power_loss);
     failed |= test_case("invalid profile records fall back to the older copy or defaults, idle", profile_invalid_records);
+    failed |= test_case("custom profile rejects count zero with empty steps", zero_profile_count);
+    failed |= test_case("custom profile rejects count six with five valid steps", six_profile_steps);
+    failed |= test_case("custom profile rejects count 255 with five valid steps", max_byte_profile_count);
     failed |= test_case("profile flash refusals keep the custom edit in RAM until reboot", profile_save_refusals);
     failed |= test_case("built-in selection feedback and guarded START", builtin_feedback);
     failed |= test_case("UNTESTED appears in every built-in preview and is absent from custom", builtin_preview_label);
@@ -1121,5 +1189,7 @@ int main(void)
     failed |= test_case("leaving manual target via the service combo restores it before a later save", manual_combo_restores);
     failed |= test_case("a latched stop restores unconfirmed units before acknowledgement", units_stop_restores);
     failed |= test_case("factory reset boot feedback and safe next OK", factory_reset_feedback);
+    failed |= test_case("factory reset reports failure when only the profile write fails", factory_reset_profile_save_failure);
+    failed |= test_case("idle Diagnostics displays OK TEST EEPROM", idle_diagnostics_prompt);
     return failed;
 }

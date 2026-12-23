@@ -360,8 +360,7 @@ void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_tem
     g_waiting = average_valid && g_wait_ms < PROFILE_WAIT_MAX_MS && elapsed_ms < g_peak_ms &&
                 g_status.current_target_c_x10 < g_wait_limit_c_x10 &&
                 g_status.current_target_c_x10 - current_temp_c_x10 > PROFILE_WAIT_LAG_C_X10;
-    /* A run ending at the peak has no cooling sample to check later. */
-    if (!g_peak_checked && average_valid && (elapsed_ms > g_peak_ms || elapsed_ms == g_total_ms))
+    if (!g_peak_checked && average_valid && elapsed_ms >= g_peak_ms)
     {
         g_peak_checked = 1U;
         g_status.cannot_follow = g_peak_c_x10 - current_temp_c_x10 > PROFILE_STOP_LAG_C_X10;

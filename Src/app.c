@@ -705,10 +705,14 @@ void app_toggle_profile(uint32_t now_ms)
     app_heat_off();
     control_set_enabled(0U);
     supervisor_end_run();
+    const profile_t *profile = profiles_get_profile();
+    int16_t peak_target = profile->steps[0].target_c_x10;
+    for (uint8_t i = 1; i < profile->step_count; ++i)
+        peak_target = max_temp(peak_target, profile->steps[i].target_c_x10);
     profiles_start(now_ms, start_c_x10);
     app_run_trace_start(now_ms, start_c_x10);
     supervisor_begin_profile(now_ms, profiles_get_status()->aim_c_x10,
-                             profiles_get_total_duration_ms(profiles_get_profile()));
+                             profiles_get_total_duration_ms(profile), peak_target);
     control_set_enabled(1U);
     serial_log_profile_start(now_ms, profiles_get_profile()->name);
     app_update_profile_display();

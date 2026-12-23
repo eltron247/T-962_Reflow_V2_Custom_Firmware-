@@ -70,7 +70,7 @@ static void check_slow_peak(int initial, bool cannot_follow)
     int temp = initial * 100;
     char wire[8192] = {0};
     unsigned wire_len = 0;
-    uint32_t end_ms = cannot_follow ? 45250 : 105000;
+    uint32_t end_ms = cannot_follow ? 45000 : 105000;
     for (uint32_t elapsed = 250; elapsed <= end_ms; elapsed += 250) {
         oven_step(&temp, 250, 100, 0);
         int byte;
@@ -148,6 +148,21 @@ static void curve_arithmetic(void)
     profiles_start(0, 1000);
     profiles_update(5000, 1, 1099);
     CHECK(!profile->completed && profile->cannot_follow && !profile->heat_allowed);
+}
+
+static void exact_peak_sample(void)
+{
+    static const profile_step_t steps[] = {{2150, 5000}, {1800, 5000}};
+    profiles_init();
+    select_curve(steps, 2);
+    const profile_status_t *profile = profiles_get_status();
+    profiles_start(0, 1700);
+    profiles_update(4750, 1, 1749);
+    CHECK(!profile->cannot_follow);
+    profiles_update(5000, 1, 1749);
+    CHECK(profile->cannot_follow);
+    profiles_update(5250, 1, 1750);
+    CHECK(profile->cannot_follow);
 }
 
 static void lowtemp_clock(void)
@@ -387,6 +402,59 @@ static void manual_hold(void)
     CHECK(!fan() && !heat());
 }
 
+static void engine_cannot_raise_ceiling(void)
+{
+    static const profile_step_t steps[] = {{1900, 20000}, {2150, 20000}};
+    readings(2000);
+    app_init();
+    select_curve(steps, 2);
+    app_toggle_profile(host_tick);
+    cycles(1);
+
+    /* Inject a bad engine aim for one cycle, without starting a supervisor run. */
+    profiles_set_edit_step(0);
+    profiles_adjust_edit_target_c_x10(700);
+    profiles_adjust_edit_duration_s(-15);
+    cycles(1);
+    CHECK(control_get_status()->target_c_x10 > 2450);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    profiles_adjust_edit_target_c_x10(-700);
+    profiles_adjust_edit_duration_s(15);
+
+    readings(2500);
+    cycles(24);
+    CHECK(supervisor_stop()->cause == STOP_ABOVE_TARGET && !heat());
+}
+
+static void profile_ceiling_tracks_targets_above_start_floor(void)
+{
+    supervisor_cycle_t cycle = {
+        .valid = {true, true}, .cj_valid = true, .control_complete = true,
+        .calibrated = {2000, 2000}
+    };
+    supervisor_init(0);
+    supervisor_step(0, &cycle);
+    supervisor_begin_profile(0, 1950, 30000, 2150);
+
+    cycle.heating = true;
+    cycle.target = 1900;
+    cycle.calibrated[0] = cycle.calibrated[1] = 2250;
+    supervisor_step(250, &cycle);
+    CHECK(supervisor_stop()->cause == STOP_NONE); /* Start reading is the floor. */
+
+    cycle.target = 2100;
+    cycle.calibrated[0] = cycle.calibrated[1] = 2390;
+    supervisor_step(500, &cycle);
+    CHECK(supervisor_stop()->cause == STOP_NONE); /* The legitimate aim raised the ceiling. */
+
+    cycle.target = 1900;
+    supervisor_step(750, &cycle);
+    CHECK(supervisor_stop()->cause == STOP_NONE); /* A lower aim does not lower the ceiling. */
+    cycle.calibrated[0] = cycle.calibrated[1] = 2410;
+    supervisor_step(1000, &cycle);
+    CHECK(supervisor_stop()->cause == STOP_ABOVE_TARGET); /* The ceiling has yet to reach 215 C. */
+}
+
 static void supervisor_ignores_paused_heat_request(void)
 {
     const supervisor_cycle_t cycle = {
@@ -394,7 +462,7 @@ static void supervisor_ignores_paused_heat_request(void)
         .heat_request = true, .control_complete = true
     };
     supervisor_init(host_tick);
-    supervisor_begin_profile(host_tick, 1000, 30000);
+    supervisor_begin_profile(host_tick, 1000, 30000, 1000);
     supervisor_set_profile_paused(host_tick, true);
     host_tick += 250U;
     CHECK(!supervisor_step(host_tick, &cycle));
@@ -409,17 +477,17 @@ static void independent_deadline(void)
 {
     supervisor_cycle_t cycle = {.valid = {true, true}, .cj_valid = true, .control_complete = true};
     supervisor_init(0);
-    supervisor_begin_profile(0, 1000, 30000);
+    supervisor_begin_profile(0, 1000, 30000, 1000);
     supervisor_set_profile_paused(10, true);
     supervisor_set_profile_paused(1033, false);
     /* Repeated starts and an engine claiming heat is disabled cannot extend the bound. */
-    supervisor_begin_profile(5000, 1100, 3000000);
+    supervisor_begin_profile(5000, 1100, 3000000, 1100);
     supervisor_begin_run(7000, 1100);
     CHECK(!supervisor_step(151022, &cycle) && supervisor_stop()->cause == STOP_NONE);
     CHECK(!supervisor_step(151023, &cycle) && supervisor_stop()->cause == STOP_TIME);
 
     supervisor_init(0);
-    supervisor_begin_profile(0, 1000, UINT32_MAX);
+    supervisor_begin_profile(0, 1000, UINT32_MAX, 1000);
     CHECK(!supervisor_step(3119999, &cycle) && supervisor_stop()->cause == STOP_NONE);
     CHECK(!supervisor_step(3120000, &cycle) && supervisor_stop()->cause == STOP_TIME);
 }
@@ -557,6 +625,38 @@ static void graph_start(void)
     CHECK(!graph_pixel(0, 63 - current_temp * 55 / scale));
 }
 
+static void ok_on_completion(void)
+{
+    static const profile_step_t steps[] = {{1800, 5000}};
+    static const uint8_t actual[] = {
+        0x7e,0x11,0x11,0x11,0x7e,0, 0x3e,0x41,0x41,0x41,0x22,0,
+        0x01,0x01,0x7f,0x01,0x01,0, 0x3f,0x40,0x40,0x40,0x3f,0,
+        0x7e,0x11,0x11,0x11,0x7e,0, 0x7f,0x40,0x40,0x40,0x40,0
+    };
+    uint8_t home_item[sizeof host_lcd[2]];
+    readings(1800);
+    app_init();
+    cycles(2); /* Render Home before saving its menu row. */
+    memcpy(home_item, host_lcd[2], sizeof home_item);
+    select_curve(steps, 1);
+    app_toggle_profile(host_tick);
+    cycles(19);
+    GPIOB->IDR &= ~OK_START_Pin;
+    advance(230);
+    CHECK(profiles_get_status()->active);
+    advance(20); /* The final temperature sample and debounced press share this cycle. */
+    CHECK(profiles_get_status()->completed && app_get_run_trace()->completed);
+    CHECK_BYTES(host_lcd[0], actual, sizeof actual);
+
+    advance(250); /* A held OK must leave the graph visible. */
+    GPIOB->IDR |= OK_START_Pin;
+    advance(10);
+    advance(20);
+    CHECK_BYTES(host_lcd[0], actual, sizeof actual);
+    tap(OK_START_Pin);
+    CHECK_BYTES(host_lcd[2], home_item, sizeof home_item);
+}
+
 static void invalid_start(void)
 {
     readings(250);
@@ -592,6 +692,7 @@ int main(void)
     int failed = test_case("P-1 slow oven stays on schedule and cuts heat at the peak", slow_peak);
     failed |= test_case("P-1 missed peak latches, displays, logs and acknowledges cannot follow", missed_peak);
     failed |= test_case("warm start, interpolation, boundaries, look-ahead and peak hold", curve_arithmetic);
+    failed |= test_case("the exact peak sample decides even if the next sample warms", exact_peak_sample);
     failed |= test_case("LOWTEMP waits only below peak minus 60, with a 120 s budget", lowtemp_clock);
     failed |= test_case("higher peaks cap the wait limit at 150 C", high_peak_wait_limit);
     failed |= test_case("pause, resume guard, LCD actions, and abort across the wait limit", pause_buttons);
@@ -600,6 +701,8 @@ int main(void)
     failed |= test_case("fan hysteresis follows the falling setpoint", falling_fan);
     failed |= test_case("manual fan override does not block profile heat", forced_fan_before_profile);
     failed |= test_case("manual heat and the configured fan deadband are preserved", manual_hold);
+    failed |= test_case("a single bad profile aim cannot raise the supervisor ceiling", engine_cannot_raise_ceiling);
+    failed |= test_case("profile ceiling starts warm and tracks the highest aim so far", profile_ceiling_tracks_targets_above_start_floor);
     failed |= test_case("supervisor blocks a heat request while paused", supervisor_ignores_paused_heat_request);
     failed |= test_case("supervisor deadline survives restart requests and clamps length", independent_deadline);
     failed |= test_case("engine restart, longer curve and false pause cannot extend a live run", engine_cannot_extend_deadline);
@@ -607,6 +710,7 @@ int main(void)
     failed |= test_case("more than ten minutes paused stops the run", long_pause);
     failed |= test_case("all built-ins finish on a pin-driven oven with heat off after peak", built_in_profiles);
     failed |= test_case("preview uses current average and post-run graph retains start", graph_start);
+    failed |= test_case("OK on completion preserves the graph until the next press", ok_on_completion);
     failed |= test_case("25 C is used at start when neither probe is valid", invalid_start);
     failed |= test_case("post-run trace marks a target reached after its segment", late_graph_marker);
     return failed;
