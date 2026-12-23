@@ -95,6 +95,7 @@ static const profile_t g_nc191ax50_profile =
 
 static profile_t g_profile;
 static profile_t g_slots[PROFILE_CUSTOM_SLOTS];
+static bool g_save_pending;
 static const profile_t *g_selected = &g_profile;
 static uint8_t g_slot;
 static profile_status_t g_status;
@@ -222,6 +223,7 @@ static void reset_slots(void)
 void profiles_init(void)
 {
     memset(&g_status, 0, sizeof(g_status));
+    g_save_pending = false;
     if (!storage_load_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, g_slots, profile_table_valid))
         reset_slots();
     g_edit_step = 0U;
@@ -527,6 +529,11 @@ void profiles_adjust_edit_duration_s(int16_t delta_s)
                                  PROFILE_DURATION_MIN_S, PROFILE_MAX_STEP_SECONDS));
 }
 
+bool profiles_save_pending(void)
+{
+    return g_save_pending;
+}
+
 storage_save_result_t profiles_save(void)
 {
     if (g_selected != &g_profile)
@@ -534,7 +541,10 @@ storage_save_result_t profiles_save(void)
 
     /* Retain the edit in the session even when the flash write is refused. */
     g_slots[g_slot] = g_profile;
-    return storage_save_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, g_slots, profile_table_valid);
+    storage_save_result_t result =
+        storage_save_record(PROFILE_SLOT_A_ADDR, PROFILE_FLASH_VERSION, g_slots, profile_table_valid);
+    g_save_pending = result == STORAGE_SAVE_FAILED;
+    return result;
 }
 
 storage_save_result_t profiles_restore_defaults(void)

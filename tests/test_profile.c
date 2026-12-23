@@ -1061,6 +1061,22 @@ static void builtin_run_summary(void)
     }
 }
 
+static void jittered_run_summary(void)
+{
+    readings(1380);
+    app_init();
+    profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
+    set_average(1380);
+    cycles(1);
+    app_toggle_profile(host_tick);
+
+    const app_run_trace_t *trace = app_get_run_trace();
+    advance(260);
+    CHECK(trace->above_melt_ms == 260);
+    advance(275);
+    CHECK(trace->above_melt_ms == 535);
+}
+
 static void custom_run_summary(void)
 {
     static const struct {
@@ -1419,6 +1435,7 @@ int main(void)
     failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
     failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
     failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
+    failed |= test_case("run summary credits full late control intervals", jittered_run_summary);
     failed |= test_case("custom threshold boundaries and C/F run summaries", custom_run_summary);
     failed |= test_case("long run keeps its first point and fits the Fahrenheit header", long_summary);
     return failed;

@@ -1293,6 +1293,52 @@ static void editor_cycle_power(void)
     editor_open();
 }
 
+static void editor_retry_failed_save(void)
+{
+    for (unsigned field = TEMP; field <= TIME; ++field) {
+        editor_fixture(false, 3);
+        editor_open();
+        tap(DOWN_Pin); /* TEMP */
+        tap(OK_START_Pin);
+        tap(UP_Pin);
+        host_flash_fail_unlock = 1;
+        tap(OK_START_Pin);
+        check_feedback(SETTINGS_SAVE_FAILED);
+        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1005);
+        CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+
+        host_flash_fail_unlock = 0;
+        if (field == TIME)
+            tap(DOWN_Pin);
+        tap(OK_START_Pin);
+        tap(OK_START_Pin); /* Leave the field unchanged. */
+        CHECK(host_flash_erases == 1);
+        check_feedback(SETTINGS_SAVE_WRITTEN);
+
+        tap(OK_START_Pin);
+        tap(OK_START_Pin); /* A successful retry clears the pending save. */
+        CHECK(memcmp(host_lcd[7], saved, sizeof saved) != 0);
+        CHECK(host_flash_erases == 1);
+        CHECK(host_flash_programs == PROFILE_FLASH_BODY_SIZE / 2U + 1U);
+
+        tap(OK_START_Pin);
+        tap(UP_Pin);
+        host_flash_fail_unlock = 1;
+        tap(OK_START_Pin);
+        check_feedback(SETTINGS_SAVE_FAILED);
+        idle();
+        boot_app();
+        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1005);
+        CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 30000);
+        editor_open();
+        tap(DOWN_Pin);
+        tap(OK_START_Pin);
+        tap(OK_START_Pin);
+        CHECK(memcmp(host_lcd[7], saved, sizeof saved) != 0);
+        CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    }
+}
+
 static void profile_save_buttons(void)
 {
     editor_fixture(false, 3);
@@ -2014,6 +2060,7 @@ int main(void)
     failed |= test_case("custom target editor saves 260 C and clamps higher edits", custom_target_limit);
     failed |= test_case("editor button matrix on one step, eight steps and 48 curve points", editor_button_matrix);
     failed |= test_case("POINT and unchanged TEMP or TIME never create a flash record", editor_no_record_on_unchanged_leave);
+    failed |= test_case("unchanged TEMP and TIME retry a failed profile save", editor_retry_failed_save);
     failed |= test_case("editor save points write one record and survive reboot", profile_save_buttons);
     failed |= test_case("editor refuses saves, rolls back on service entry and restores all eight slots", editor_service);
     failed |= test_case("service shortcut cancels POINT and TIME even with OK held", editor_cancel_point_and_time);

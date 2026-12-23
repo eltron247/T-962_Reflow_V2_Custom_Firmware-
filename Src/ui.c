@@ -2295,7 +2295,8 @@ static void UI_EditorOk(void)
   if (g_ui.edit_mode == UI_EDIT_PROFILE)
   {
     g_ui.edit_mode = UI_EDIT_NONE;
-    if (g_ui.editor_field != UI_EDITOR_POINT && UI_EditorValue() != g_ui.editor_before)
+    if (g_ui.editor_field != UI_EDITOR_POINT &&
+        (UI_EditorValue() != g_ui.editor_before || profiles_save_pending()))
       UI_ReportSave(profiles_save());
     return;
   }

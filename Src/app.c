@@ -212,10 +212,9 @@ static void app_run_summary_sample(uint32_t now_ms, bool average_valid)
     int16_t average = g_app.temps.oven_avg_c_x10;
     if (average > g_run_trace.peak_c_x10)
         g_run_trace.peak_c_x10 = average;
-    /* Credit the interval ending at this sample, clipped to the run start
-     * and to one control period if the sample arrived late. */
+    /* Credit the interval ending at this sample, starting no earlier than the run. */
     if (average >= g_run_trace.melting_c_x10)
-        g_run_trace.above_melt_ms += interval_ms < APP_TEMP_UPDATE_MS ? interval_ms : APP_TEMP_UPDATE_MS;
+        g_run_trace.above_melt_ms += interval_ms;
 }
 
 static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10, int16_t peak_target)
