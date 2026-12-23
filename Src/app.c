@@ -683,6 +683,12 @@ settings_save_result_t app_save_settings(void)
     return settings_save();
 }
 
+void app_restore_settings(const settings_data_t *snapshot)
+{
+    settings_restore(snapshot);
+    g_app.display_units_f = snapshot->display_units_f;
+}
+
 
 void app_toggle_profile(uint32_t now_ms)
 {

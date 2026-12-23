@@ -71,6 +71,11 @@ const settings_data_t *settings_get(void)
     return &g_settings;
 }
 
+void settings_restore(const settings_data_t *snapshot)
+{
+    g_settings = *snapshot;
+}
+
 void settings_set_display_units_f(uint8_t display_units_f)
 {
     g_settings.display_units_f = (display_units_f != 0U) ? 1U : 0U;

@@ -12,7 +12,7 @@ static char wire[4096];
 static size_t wire_len;
 
 typedef struct {
-    unsigned headers, boots, resets, starts, rows, errors, dumped;
+    unsigned headers, boots, resets, starts, rows, errors, dumped, overflows;
     const char *reset, *start, *stop, *replacement, *ack;
 } capture_t;
 
@@ -104,7 +104,7 @@ static unsigned hex_byte(const char *s)
     return (unsigned)strtoul(byte, NULL, 16);
 }
 
-static capture_t parse_capture(const row_t *rows, unsigned row_count)
+static capture_t parse_capture(const row_t *rows, unsigned row_count, unsigned expected_overflows)
 {
     capture_t capture = {0};
     static char copy[sizeof wire];
@@ -131,6 +131,8 @@ static capture_t parse_capture(const row_t *rows, unsigned row_count)
         } else if (!strncmp(line, "# ack ", 6)) {
             CHECK(capture.stop && !capture.ack);
             capture.ack = line;
+        } else if (!strcmp(line, "# log event overflow")) {
+            ++capture.overflows;
         } else if (!strcmp(line, "# eeprom read failed")) {
             ++capture.errors;
         } else if (!strncmp(line, "# eeprom ", 9)) {
@@ -154,6 +156,7 @@ static capture_t parse_capture(const row_t *rows, unsigned row_count)
     }
     CHECK(!rows || capture.rows == row_count);
     CHECK(capture.boots == 1 && capture.resets == 1 && capture.headers >= 1);
+    CHECK(capture.overflows == expected_overflows);
     return capture;
 }
 
@@ -308,7 +311,7 @@ static void run_working(void)
         {2, 0, 255, 0, 5, "STANDBY"},
         {12, 0, 0, 0, 5, "STANDBY"},
     };
-    capture_t log = parse_capture(rows, sizeof rows / sizeof rows[0]);
+    capture_t log = parse_capture(rows, sizeof rows / sizeof rows[0], 0);
     CHECK(log.headers == 5 && log.starts == 1 && !strcmp(log.start, START "SN63PB37"));
     CHECK(!strcmp(log.reset, "# reset 0x0C000000 power-on pin"));
     CHECK(log.stop && !strcmp(log.stop, "# stop PROBE RIGHT"));
@@ -321,7 +324,7 @@ static void run_stalled(void)
     static cycle_t cycles[RUN_END / 10U];
     run(false, cycles, false);
     run(true, cycles, true);
-    capture_t log = parse_capture(NULL, 0);
+    capture_t log = parse_capture(NULL, 0, 0);
     CHECK(log.headers == 5 && log.starts == 1 && log.rows < 8);
     CHECK(log.stop && !strcmp(log.stop, "# stop PROBE RIGHT"));
     CHECK(log.ack && !strcmp(log.ack, "# ack PROBE RIGHT"));
@@ -356,11 +359,34 @@ static void replacement(void)
     drain();
     task_at(45500);
     drain();
-    capture_t log = parse_capture(NULL, 0);
+    capture_t log = parse_capture(NULL, 0, 0);
     CHECK(log.stop && !strcmp(log.stop, "# stop OVERTEMP LEFT"));
     CHECK(log.replacement && !strcmp(log.replacement, "# stop STUCK RIGHT"));
     CHECK(log.ack && !strcmp(log.ack, "# ack STUCK RIGHT"));
     CHECK(log.stop < log.replacement && log.replacement < log.ack);
+}
+
+static void event_queue_pressure(void)
+{
+    boot(RCC_CSR_PORRSTF, true);
+    for (unsigned i = 0; i < 32U; ++i)
+        serial_log_profile_start(host_tick, "SAC305");
+    serial_log_stop(STOP_PROBE, SIDE_RIGHT, false);
+    serial_log_stop(STOP_PROBE, SIDE_RIGHT, true);
+    serial_log_task(host_tick, false);
+    CHECK(host_usart_step() == -1);
+
+    host_usart_stall(false);
+    drain();
+    for (unsigned i = 0; i < 32U; ++i) {
+        serial_log_task(host_tick, false);
+        drain();
+    }
+    capture_t log = parse_capture(NULL, 0, 1);
+    CHECK(log.stop && !strcmp(log.stop, "# stop PROBE RIGHT"));
+    CHECK(log.ack && !strcmp(log.ack, "# ack PROBE RIGHT"));
+    CHECK(log.stop < log.ack);
+    CHECK(log.starts == 16);
 }
 
 static void boot_stops(void)
@@ -370,7 +396,7 @@ static void boot_stops(void)
     unsigned reads = host_eeprom_reads;
     task_at(250);
     drain();
-    capture_t log = parse_capture(NULL, 0);
+    capture_t log = parse_capture(NULL, 0, 0);
     CHECK(!strcmp(log.reset, "# reset 0x14000000 pin software"));
     CHECK(log.stop && !strcmp(log.stop, "# stop HARDFAULT BOTH"));
     CHECK(log.dumped == 0 && host_eeprom_reads == reads);
@@ -379,7 +405,7 @@ static void boot_stops(void)
     reads = host_eeprom_reads;
     task_at(250);
     drain();
-    log = parse_capture(NULL, 0);
+    log = parse_capture(NULL, 0, 0);
     CHECK(!strcmp(log.reset, "# reset 0xE0000000 independent-watchdog window-watchdog low-power"));
     CHECK(log.stop && !strcmp(log.stop, "# stop WATCHDOG BOTH"));
     CHECK(log.dumped == 0 && host_eeprom_reads == reads);
@@ -402,7 +428,7 @@ static void dump_failure(bool hang)
         task_at(now);
         drain();
     }
-    capture_t log = parse_capture(NULL, 0);
+    capture_t log = parse_capture(NULL, 0, 0);
     CHECK(log.errors == 1 && log.dumped == 0 && host_eeprom_reads == reads + 1 && !host_eeprom_writes);
 }
 
@@ -414,6 +440,7 @@ int main(void)
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
     failed |= test_case("stalled TX preserves control cycles, outputs, feeds and whole lines", run_stalled);
     failed |= test_case("a full TX ring retains the original and replacement stop and ack", replacement);
+    failed |= test_case("event overflow preserves room for stop and ack and logs one overflow", event_queue_pressure);
     failed |= test_case("reset reasons and stops latched at boot", boot_stops);
     failed |= test_case("EEPROM read error is reported once", dump_nack);
     failed |= test_case("EEPROM timeout is bounded and reported once", dump_timeout);

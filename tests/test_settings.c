@@ -370,6 +370,38 @@ static void flash_feed_budget(void)
     CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
 }
 
+static void flash_elapsed_since_feed(void)
+{
+    idle();
+    CHECK(supervisor_reserve_flash_time(host_tick + 499U, 1U));
+    idle();
+    CHECK(!supervisor_reserve_flash_time(host_tick + 500U, 1U));
+}
+
+static void flash_deadline(void)
+{
+    idle();
+    CHECK(supervisor_reserve_flash_time(host_tick, 500U));
+    idle();
+    CHECK(!supervisor_reserve_flash_time(host_tick, 501U));
+}
+
+static void flash_save_charge(void)
+{
+    idle();
+    settings_init();
+    settings_set_hold_target_c_x10(1000);
+    CHECK(supervisor_reserve_flash_time(host_tick, 459U));
+    CHECK(settings_save() == SETTINGS_SAVE_FAILED);
+    CHECK(host_flash_erases == 0);
+
+    idle();
+    CHECK(supervisor_reserve_flash_time(host_tick, 458U));
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    CHECK(host_flash_erases == 1);
+    CHECK(!supervisor_reserve_flash_time(host_tick, 1U));
+}
+
 /* Expected LCD bytes are compared with the bus output, independent of UI state. */
 static const uint8_t not_saved[] = {
     0x7F,0x02,0x0C,0x10,0x7F,0, 0x3E,0x41,0x41,0x41,0x3E,0, 0x01,0x01,0x7F,0x01,0x01,0,
@@ -637,7 +669,10 @@ static void check_feedback(settings_save_result_t result)
 static void builtin_feedback(void)
 {
     boot_app();
+    uint8_t home_item[sizeof host_lcd[2]];
+    memcpy(home_item, host_lcd[2], sizeof home_item);
     tap(OK_START_Pin); /* Built-in menu. */
+    CHECK(memcmp(host_lcd[2], home_item, sizeof home_item) != 0);
     host_flash_fail_erase = 1;
     tap(OK_START_Pin);
     check_feedback(SETTINGS_SAVE_FAILED);
@@ -794,12 +829,66 @@ static void manual_feedback(void)
     tap(OK_START_Pin); /* Manual hold menu. */
     tap(OK_START_Pin); /* Edit target. */
     tap(UP_Pin);
+    int16_t edited_target = settings_get()->hold_target_c_x10;
     host_flash_corrupt_program = 1;
     tap(OK_START_Pin);
     check_feedback(SETTINGS_SAVE_FAILED);
+    CHECK(settings_get()->hold_target_c_x10 == edited_target);
     tap(OK_START_Pin); /* Re-enters edit, with heat still idle. */
     idle_heat();
 }
+
+static void manual_target(void)
+{
+    boot_app();
+    int16_t initial_target = settings_get()->hold_target_c_x10;
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Manual hold menu. */
+    tap(OK_START_Pin); /* Edit target. */
+    tap(UP_Pin);
+    CHECK(settings_get()->hold_target_c_x10 == initial_target + 5);
+    tap(UP_Pin);
+    CHECK(settings_get()->hold_target_c_x10 == initial_target + 10);
+    tap(DOWN_Pin);
+    CHECK(settings_get()->hold_target_c_x10 == initial_target + 5);
+    CHECK(host_flash_erases == 0);
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    CHECK(host_flash_erases == 1);
+
+    boot_app();
+    CHECK(settings_get()->hold_target_c_x10 == initial_target + 5);
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Manual hold menu. */
+    tap(DOWN_Pin); /* Select START HOLD. */
+    for (unsigned i = 0; i < 50; ++i)
+        step();
+    tap(OK_START_Pin);
+    for (unsigned i = 0; i < 25; ++i)
+        step();
+    CHECK(control_get_status()->enabled);
+    CHECK(control_get_status()->target_c_x10 == initial_target + 5);
+}
+
+static void save_feedback_cleared_by(uint16_t pin)
+{
+    for (unsigned fail = 0; fail <= 1; ++fail) {
+        boot_app();
+        tap(UP_Pin);
+        tap(OK_START_Pin); /* Manual hold menu. */
+        tap(OK_START_Pin); /* Edit target. */
+        tap(UP_Pin);
+        host_flash_fail_erase = fail;
+        tap(OK_START_Pin);
+        check_feedback(fail ? SETTINGS_SAVE_FAILED : SETTINGS_SAVE_WRITTEN);
+        tap(pin);
+        CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
+        idle_heat();
+    }
+}
+
+static void up_clears_feedback(void) { save_feedback_cleared_by(UP_Pin); }
+static void down_clears_feedback(void) { save_feedback_cleared_by(DOWN_Pin); }
 
 static void stop_clears_save_feedback(void)
 {
@@ -826,9 +915,8 @@ static void stop_clears_save_feedback(void)
     CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
 }
 
-static void units_hold_saves_on_confirm(void)
+static void enter_units_edit(void)
 {
-    boot_app();
     service_menu();
     for (unsigned i = 0; i < 3; ++i)
         tap(DOWN_Pin);
@@ -836,6 +924,12 @@ static void units_hold_saves_on_confirm(void)
     for (unsigned i = 0; i < 3; ++i)
         tap(DOWN_Pin);
     tap(OK_START_Pin); /* Edit units. */
+}
+
+static void units_hold_saves_on_confirm(void)
+{
+    boot_app();
+    enter_units_edit();
 
     unsigned erases = host_flash_erases;
     uint8_t initial_units = app_get_status()->display_units_f;
@@ -867,7 +961,70 @@ static void units_hold_saves_on_confirm(void)
     CHECK(host_flash_erases == erases + 1 && host_eeprom_writes == 0);
 }
 
-static void reset_through_buttons(void)
+static void units_combo_restores(void)
+{
+    boot_app();
+    enter_units_edit();
+    uint8_t initial_units = app_get_status()->display_units_f;
+    tap(UP_Pin);
+    CHECK(app_get_status()->display_units_f != initial_units);
+    CHECK(settings_get()->display_units_f != initial_units);
+    service_menu();
+    CHECK(app_get_status()->display_units_f == initial_units);
+    CHECK(settings_get()->display_units_f == initial_units);
+    CHECK(host_flash_erases == 0);
+}
+
+static void manual_combo_restores(void)
+{
+    boot_app();
+    settings_data_t initial = *settings_get();
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Manual hold menu. */
+    tap(OK_START_Pin); /* Edit target. */
+    tap(UP_Pin);
+    CHECK(settings_get()->hold_target_c_x10 == initial.hold_target_c_x10 + 5);
+
+    service_menu();
+    CHECK_BYTES(settings_get(), &initial, sizeof initial);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+
+    settings_set_control_deadband_c_x10(initial.control_deadband_c_x10 + 5);
+    CHECK(app_save_settings() == SETTINGS_SAVE_WRITTEN);
+    boot_app();
+    CHECK(settings_get()->hold_target_c_x10 == initial.hold_target_c_x10);
+    CHECK(settings_get()->control_deadband_c_x10 == initial.control_deadband_c_x10 + 5);
+}
+
+static void units_stop_restores(void)
+{
+    boot_app();
+    enter_units_edit();
+    settings_data_t initial = *settings_get();
+    tap(UP_Pin);
+    CHECK(settings_get()->display_units_f != initial.display_units_f);
+    CHECK(app_get_status()->display_units_f == settings_get()->display_units_f);
+
+    host_adc_fail[6] = 1;
+    for (unsigned i = 0; i < 100 && supervisor_stop()->cause == STOP_NONE; ++i)
+        step();
+    CHECK(supervisor_stop()->cause == STOP_CJ);
+    CHECK_BYTES(settings_get(), &initial, sizeof initial);
+    CHECK(app_get_status()->display_units_f == initial.display_units_f);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+
+    host_adc_fail[6] = 0;
+    for (unsigned i = 0; i < 100 && !supervisor_stop()->ready; ++i)
+        step();
+    CHECK(supervisor_stop()->ready);
+    tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    CHECK_BYTES(settings_get(), &initial, sizeof initial);
+    CHECK(app_get_status()->display_units_f == initial.display_units_f);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+}
+
+static void reset_through_buttons(settings_save_result_t result)
 {
     service_menu();
     tap(UP_Pin); /* Wrap to Factory Reset. */
@@ -877,7 +1034,21 @@ static void reset_through_buttons(void)
     button(OK_START_Pin, true);
     CHECK(host_resets == resets + 1);
     boot_app();
+    const uint8_t *feedback = result == SETTINGS_SAVE_FAILED ? not_saved : saved;
+    size_t feedback_size = result == SETTINGS_SAVE_FAILED ? sizeof not_saved : sizeof saved;
+    uint8_t home_items[3][sizeof host_lcd[2]];
+    for (unsigned i = 0; i < 3; ++i)
+        memcpy(home_items[i], host_lcd[2 + 2 * i], sizeof home_items[i]);
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        CHECK(!(GPIOB->IDR & OK_START_Pin));
+        step();
+        CHECK_BYTES(host_lcd[7], feedback, feedback_size);
+        for (unsigned i = 0; i < 3; ++i)
+            CHECK_BYTES(host_lcd[2 + 2 * i], home_items[i], sizeof home_items[i]);
+    }
+    check_feedback(result); /* Also count the beeps with OK still held. */
     button(OK_START_Pin, false);
+    CHECK_BYTES(host_lcd[7], feedback, feedback_size);
 }
 
 static void factory_reset_feedback(void)
@@ -893,10 +1064,10 @@ static void factory_reset_feedback(void)
     profile_t old_profile = *profiles_get_profile();
 
     host_flash_fail_erase = 1;
-    reset_through_buttons();
-    check_feedback(SETTINGS_SAVE_FAILED);
+    reset_through_buttons(SETTINGS_SAVE_FAILED);
     check_profile(&profile_defaults);
     tap(OK_START_Pin);
+    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
     idle_heat();
     settings_init();
     CHECK_BYTES(settings_get(), &old, sizeof old);
@@ -904,9 +1075,9 @@ static void factory_reset_feedback(void)
     check_profile(&old_profile);
 
     host_flash_fail_erase = 0;
-    reset_through_buttons();
-    check_feedback(SETTINGS_SAVE_WRITTEN);
+    reset_through_buttons(SETTINGS_SAVE_WRITTEN);
     tap(OK_START_Pin);
+    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
     idle_heat();
     settings_init();
     CHECK_BYTES(settings_get(), &defaults, sizeof defaults);
@@ -914,8 +1085,7 @@ static void factory_reset_feedback(void)
     check_profile(&profile_defaults);
 
     unsigned erases = host_flash_erases;
-    reset_through_buttons();
-    check_feedback(SETTINGS_SAVE_UNCHANGED);
+    reset_through_buttons(SETTINGS_SAVE_UNCHANGED);
     tap(OK_START_Pin);
     idle_heat();
     CHECK(host_flash_erases == erases && host_eeprom_writes == 0);
@@ -930,6 +1100,9 @@ int main(void)
     failed |= test_case("flash error and read-back paths relock and preserve the old record", failed_writes);
     failed |= test_case("each invalid loaded field falls back independently", range_checks);
     failed |= test_case("flash budget accounts for stalls without feeding the watchdog", flash_feed_budget);
+    failed |= test_case("flash budget includes elapsed time since the last feed", flash_elapsed_since_feed);
+    failed |= test_case("flash budget caps reservations at 500 ms", flash_deadline);
+    failed |= test_case("an actual flash save charges exactly 42 ms", flash_save_charge);
     failed |= test_case("custom profile survives reboot, skips unchanged saves and excludes built-ins", profile_round_trip);
     failed |= test_case("profile survives a cut at every operation in either slot", profile_power_loss);
     failed |= test_case("invalid profile records fall back to the older copy or defaults, idle", profile_invalid_records);
@@ -939,8 +1112,14 @@ int main(void)
     failed |= test_case("custom target editor saves 260 C and clamps higher edits", custom_target_limit);
     failed |= test_case("profile save buttons report outcomes, discard abandoned edit and persist defaults", profile_save_buttons);
     failed |= test_case("manual save feedback and safe next OK", manual_feedback);
+    failed |= test_case("manual target moves both ways, persists and is used by START HOLD", manual_target);
+    failed |= test_case("UP clears SAV and NOT SAVED", up_clears_feedback);
+    failed |= test_case("DOWN clears SAV and NOT SAVED", down_clears_feedback);
     failed |= test_case("failed save guards START and stop screen clears feedback", stop_clears_save_feedback);
     failed |= test_case("holding UP in UNITS saves only on OK", units_hold_saves_on_confirm);
+    failed |= test_case("leaving UNITS via the service combo restores the entry value", units_combo_restores);
+    failed |= test_case("leaving manual target via the service combo restores it before a later save", manual_combo_restores);
+    failed |= test_case("a latched stop restores unconfirmed units before acknowledgement", units_stop_restores);
     failed |= test_case("factory reset boot feedback and safe next OK", factory_reset_feedback);
     return failed;
 }

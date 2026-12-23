@@ -37,7 +37,8 @@ firmware; see NOTICE and LICENSE.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
   more than 10 minutes total triggers TIME LIMIT. Manual hold retains its one-hour limit.
 - A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
-  stops and acknowledgements. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
+  stops and acknowledgements. A failed probe's column keeps its last filtered value. Only the `# stop` line reports
+  the fault. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
   also prints the 256 bytes of the EEPROM in hex, so the factory data can be saved. A latched stop or a run delays
   that, and a read error ends it with one `#` line. Nothing sent to the oven is read.
 
@@ -57,7 +58,8 @@ firmware; see NOTICE and LICENSE.
 
 ## Build and test
 
-You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). Point CROSS at the toolchain's prefix:
+You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). The host tests also use Python 3.
+Point CROSS at the toolchain's prefix:
 
     make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin
     make test                                     # host tests, no hardware needed

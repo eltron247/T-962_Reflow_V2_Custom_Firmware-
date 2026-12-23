@@ -29,6 +29,7 @@ typedef struct
 
 void settings_init(void);
 const settings_data_t *settings_get(void);
+void settings_restore(const settings_data_t *snapshot);
 
 void settings_set_defaults(void);
 void settings_set_display_units_f(uint8_t display_units_f);

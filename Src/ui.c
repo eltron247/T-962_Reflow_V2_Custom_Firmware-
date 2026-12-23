@@ -137,6 +137,13 @@ typedef enum
   UI_FACTORY_RESET_ITEM_COUNT
 } ui_factory_reset_item_t;
 
+typedef enum
+{
+  UI_EDIT_NONE = 0,
+  UI_EDIT_SETTINGS,
+  UI_EDIT_PROFILE
+} ui_edit_mode_t;
+
 typedef struct
 {
   char last_button[8];
@@ -147,8 +154,9 @@ typedef struct
   button_debounce_t ok;
   uint8_t lcd_front[8][128];
   uint8_t lcd_back[8][128];
+  settings_data_t settings_before_edit;
+  ui_edit_mode_t edit_mode;
   uint8_t page;
-  uint8_t edit_mode;
   uint8_t home_item;
   uint8_t builtin_item;
   uint8_t custom_item;
@@ -452,6 +460,10 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case ':': return (col == 1U || col == 3U) ? 0x24U : 0x00U;
     case '/': return (uint8_t[]){0x20,0x10,0x08,0x04,0x02}[col];
     case '-': return (col == 2U) ? 0x08U : 0x00U;
+    case '+': return (uint8_t[]){0x08,0x08,0x3E,0x08,0x08}[col];
+    case '%': return (uint8_t[]){0x23,0x13,0x08,0x64,0x62}[col];
+    case '>': return (uint8_t[]){0x00,0x41,0x22,0x14,0x08}[col];
+    case '?': return (uint8_t[]){0x02,0x01,0x51,0x09,0x06}[col];
     case 'A': return (uint8_t[]){0x7E,0x11,0x11,0x11,0x7E}[col];
     case 'B': return (uint8_t[]){0x7F,0x49,0x49,0x49,0x36}[col];
     case 'C': return (uint8_t[]){0x3E,0x41,0x41,0x41,0x22}[col];
@@ -475,9 +487,11 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case 'V': return (uint8_t[]){0x1F,0x20,0x40,0x20,0x1F}[col];
     case 'W': return (uint8_t[]){0x3F,0x40,0x38,0x40,0x3F}[col];
     case 'X': return (uint8_t[]){0x63,0x14,0x08,0x14,0x63}[col];
+    case 'Y': return (uint8_t[]){0x03,0x04,0x78,0x04,0x03}[col];
 #ifdef FREEZE_CHECK
     case 'Z': return (uint8_t[]){0x61,0x51,0x49,0x45,0x43}[col];
 #endif
+    case 's': return (uint8_t[]){0x48,0x54,0x54,0x54,0x20}[col];
     default: return 0x00;
   }
 }
@@ -957,7 +971,7 @@ static void FormatProbeTempLine(char *dst, const char *label, int16_t temp_x10, 
   }
   dst[idx++] = (char)('0' + (whole % 10U));
   dst[idx++] = units_f ? 'F' : 'C';
-  dst[idx] = ' ';
+  dst[idx] = '\0';
 }
 
 
@@ -1078,7 +1092,7 @@ static void FormatStorageStatusLine(char *dst)
 
   if (storage_diag_has_run() == 0U || st->last_op == 'W')
   {
-    (void)snprintf(dst, 20U, "NOT SAVED");
+    (void)snprintf(dst, 20U, "OK TEST EEPROM");
   }
   else if ((st->last_result == 0) && (st->last_op == 'S'))
   {
@@ -1165,6 +1179,11 @@ static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000)
 void ui_init(bool factory_reset, settings_save_result_t reset_result)
 {
   memset(&g_ui, 0, sizeof(g_ui));
+  if (ButtonPressed(OK_START_GPIO_Port, OK_START_Pin))
+  {
+    g_ui.ok.stable_pressed = 1U;
+    g_ui.ok.last_sample_pressed = 1U;
+  }
   g_ui.page = (uint8_t)UI_PAGE_HOME;
   g_ui.home_item = (uint8_t)UI_HOME_BUILTIN;
   g_ui.builtin_item = settings_get_last_builtin_profile_id();
@@ -1363,7 +1382,7 @@ static void FormatHomeLine(char *dst, const char *label, uint8_t selected)
     i++;
   }
 
-  dst[19] = ' ';
+  dst[19] = '\0';
 }
 
 static void FormatActionLine(char *dst, const char *label, uint8_t selected)
@@ -1733,7 +1752,7 @@ static void UI_Render(void)
       FormatManualPvTargetLine(line, status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
 
-      if (g_ui.edit_mode != 0U)
+      if (g_ui.edit_mode != UI_EDIT_NONE)
       {
         LCD_BufferInvertPage(g_ui.lcd_back, 2U);
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "UP/DN ADJUST");
@@ -2113,10 +2132,27 @@ static uint8_t UI_GetLockedPage(const app_status_t *status)
 
   return (uint8_t)UI_PAGE_RUN;
 }
+
+static void UI_BeginSettingsEdit(void)
+{
+  g_ui.settings_before_edit = *settings_get();
+  g_ui.edit_mode = UI_EDIT_SETTINGS;
+}
+
+static void UI_AbandonSettingsEdit(void)
+{
+  if (g_ui.edit_mode == UI_EDIT_SETTINGS)
+  {
+    app_restore_settings(&g_ui.settings_before_edit);
+    g_ui.edit_mode = UI_EDIT_NONE;
+  }
+}
+
 static void UI_SetServiceMode(bool enabled)
 {
+  UI_AbandonSettingsEdit();
   g_ui.service_mode = enabled ? 1U : 0U;
-  g_ui.edit_mode = 0U;
+  g_ui.edit_mode = UI_EDIT_NONE;
 
   if (g_ui.service_mode != 0U)
   {
@@ -2147,7 +2183,7 @@ static bool UI_IsGuardedOkAction(const app_status_t *status)
     case UI_PAGE_CONTROL:
       return status->control_enabled == 0U && status->heat_output_on == 0U;
     case UI_PAGE_RUN:
-      return g_ui.run_item == (uint8_t)UI_RUN_ITEM_START && g_ui.edit_mode == 0U &&
+      return g_ui.run_item == (uint8_t)UI_RUN_ITEM_START && g_ui.edit_mode == UI_EDIT_NONE &&
              status->control_enabled == 0U && status->heat_output_on == 0U;
     default:
       return false;
@@ -2163,6 +2199,7 @@ void ui_task(uint32_t now_ms)
     bool changed = displayed_stop != stop->cause;
     if (changed)
     {
+      UI_AbandonSettingsEdit();
       displayed_stop = stop->cause;
       stop_ok_armed = false;
       g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
@@ -2181,7 +2218,7 @@ void ui_task(uint32_t now_ms)
     {
       displayed_stop = STOP_NONE;
       g_ui.page = (uint8_t)UI_PAGE_HOME;
-      g_ui.edit_mode = 0U;
+      g_ui.edit_mode = UI_EDIT_NONE;
       g_ui.combo_armed = 0U;
       g_ui.combo_start_ms = 0U;
       memset(&g_ui.down, 0, sizeof g_ui.down);
@@ -2204,7 +2241,7 @@ void ui_task(uint32_t now_ms)
   bool nav_locked = UI_IsNavigationLocked(status);
   uint8_t locked_page = UI_GetLockedPage(status);
 
-  if ((nav_locked != 0U) && (g_ui.page != locked_page) && (g_ui.edit_mode == 0U))
+  if ((nav_locked != 0U) && (g_ui.page != locked_page) && (g_ui.edit_mode == UI_EDIT_NONE))
   {
     g_ui.page = locked_page;
     UI_Render();
@@ -2275,7 +2312,7 @@ void ui_task(uint32_t now_ms)
   if (!combo_pressed && (ButtonUpdate(&g_ui.down, down_pressed, now_ms) || ButtonRepeat(&g_ui.down, now_ms)))
   {
     g_ui.save_message = NULL;
-    if (g_ui.edit_mode != 0U)
+    if (g_ui.edit_mode != UI_EDIT_NONE)
     {
       switch ((ui_page_t)g_ui.page)
       {
@@ -2293,7 +2330,8 @@ void ui_task(uint32_t now_ms)
         }
         break;
 
-      case UI_PAGE_TARGET:
+        case UI_PAGE_RUN:
+        case UI_PAGE_TARGET:
           app_adjust_hold_target_c_x10(-5);
           break;
         case UI_PAGE_DEADBAND:
@@ -2426,7 +2464,7 @@ void ui_task(uint32_t now_ms)
   if (!combo_pressed && (ButtonUpdate(&g_ui.up, up_pressed, now_ms) || ButtonRepeat(&g_ui.up, now_ms)))
   {
     g_ui.save_message = NULL;
-    if (g_ui.edit_mode != 0U)
+    if (g_ui.edit_mode != UI_EDIT_NONE)
     {
       switch ((ui_page_t)g_ui.page)
       {
@@ -2444,7 +2482,8 @@ void ui_task(uint32_t now_ms)
         }
         break;
 
-      case UI_PAGE_TARGET:
+        case UI_PAGE_RUN:
+        case UI_PAGE_TARGET:
           app_adjust_hold_target_c_x10(5);
           break;
         case UI_PAGE_DEADBAND:
@@ -2765,9 +2804,9 @@ void ui_task(uint32_t now_ms)
       case UI_PAGE_CASE_FAN:
       case UI_PAGE_GRAPH_TEMP_SCALE:
       case UI_PAGE_GRAPH_TIME_SCALE:
-        if (g_ui.edit_mode != 0U)
+        if (g_ui.edit_mode != UI_EDIT_NONE)
         {
-          g_ui.edit_mode = 0U;
+          g_ui.edit_mode = UI_EDIT_NONE;
           UI_ReportSave(app_save_settings());
           if ((g_ui.service_mode == 0U) && ((ui_page_t)g_ui.page == UI_PAGE_TARGET))
           {
@@ -2777,7 +2816,7 @@ void ui_task(uint32_t now_ms)
         }
         else
         {
-          g_ui.edit_mode = 1U;
+          UI_BeginSettingsEdit();
           SafeCopy3(g_ui.last_button, "EDT");
           Buzzer_BeepCount(1U);
         }
@@ -2788,9 +2827,9 @@ void ui_task(uint32_t now_ms)
       case UI_PAGE_PROFILE_TARGET:
       case UI_PAGE_PROFILE_DURATION:
       case UI_PAGE_PROFILE_COUNT:
-        if (g_ui.edit_mode != 0U)
+        if (g_ui.edit_mode != UI_EDIT_NONE)
         {
-          g_ui.edit_mode = 0U;
+          g_ui.edit_mode = UI_EDIT_NONE;
           UI_ReportSave(profiles_save());
           if (g_ui.service_mode == 0U)
           {
@@ -2799,7 +2838,7 @@ void ui_task(uint32_t now_ms)
         }
         else
         {
-          g_ui.edit_mode = 1U;
+          g_ui.edit_mode = UI_EDIT_PROFILE;
           SafeCopy3(g_ui.last_button, "EDT");
           Buzzer_BeepCount(1U);
         }
@@ -2814,9 +2853,9 @@ void ui_task(uint32_t now_ms)
         break;
 
       case UI_PAGE_RUN:
-        if (g_ui.edit_mode != 0U)
+        if (g_ui.edit_mode != UI_EDIT_NONE)
         {
-          g_ui.edit_mode = 0U;
+          g_ui.edit_mode = UI_EDIT_NONE;
           g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
           UI_ReportSave(app_save_settings());
         }
@@ -2829,7 +2868,7 @@ void ui_task(uint32_t now_ms)
         }
         else if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET)
         {
-          g_ui.edit_mode = 1U;
+          UI_BeginSettingsEdit();
           SafeCopy3(g_ui.last_button, "TGT");
           Buzzer_BeepCount(1U);
         }
