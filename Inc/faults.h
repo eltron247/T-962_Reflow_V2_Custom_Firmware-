@@ -2,7 +2,7 @@
 #define FAULTS_H
 
 #include <stdint.h>
-#include "app.h"
+#include "supervisor.h"
 
 typedef enum
 {
@@ -15,15 +15,6 @@ typedef enum
     FAULT_STORAGE_INVALID = 1u << 5,
 } fault_bits_t;
 
-typedef struct
-{
-    uint32_t active_bits;
-    uint8_t critical_active;
-    uint8_t no_rise_active;
-} faults_status_t;
-
-void faults_init(void);
-void faults_update(const app_temps_t *temps, uint8_t heat_on, uint32_t now_ms);
-const faults_status_t *faults_get_status(void);
+uint32_t faults_display_bits(const supervisor_cycle_t *cycle, stop_cause_t cause);
 
 #endif /* FAULTS_H */

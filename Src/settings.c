@@ -86,8 +86,17 @@ void settings_set_defaults(void)
 }
 
 
+static int32_t clamp_calibration(int32_t value, int32_t low, int32_t high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
 static void settings_sanitize(void)
 {
+    g_settings.left_gain_x1000 = clamp_calibration(g_settings.left_gain_x1000, 800, 1200);
+    g_settings.right_gain_x1000 = clamp_calibration(g_settings.right_gain_x1000, 800, 1200);
+    g_settings.left_offset_c_x10 = clamp_calibration(g_settings.left_offset_c_x10, -200, 200);
+    g_settings.right_offset_c_x10 = clamp_calibration(g_settings.right_offset_c_x10, -200, 200);
     if (g_settings.profile_fan_duty_percent > 100U)
     {
         g_settings.profile_fan_duty_percent = SETTINGS_DEFAULT_PROFILE_FAN_DUTY_PCT;

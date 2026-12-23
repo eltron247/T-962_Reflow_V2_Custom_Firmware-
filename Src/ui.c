@@ -7,6 +7,7 @@
 #include "profiles.h"
 #include "settings.h"
 #include "storage.h"
+#include "supervisor.h"
 #include "temps.h"
 #include "main.h"
 #include <stdbool.h>
@@ -191,9 +192,24 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
 static bool ButtonRepeat(button_debounce_t *btn, uint32_t now_ms);
 static void SafeCopy3(char *dst, const char *src);
 
-static void Buzzer_DelayUs(uint32_t us);
-static void Buzzer_ToneBurst(uint32_t freq_hz, uint32_t duration_ms);
-static void Buzzer_BeepCount(uint8_t count);
+static uint8_t buzzer_count;
+static uint32_t buzzer_start;
+static bool stop_screen, stop_ok_armed, stop_ready;
+
+static void Buzzer_BeepCount(uint8_t count)
+{
+  buzzer_count = count;
+  buzzer_start = HAL_GetTick();
+  board_buzzer_set(count != 0U);
+}
+
+static void Buzzer_Update(uint32_t now_ms)
+{
+  uint32_t elapsed = now_ms - buzzer_start;
+  if (elapsed / 160U >= buzzer_count)
+    buzzer_count = 0U;
+  board_buzzer_set(buzzer_count != 0U && elapsed % 160U < 70U);
+}
 
 static void LCD_Init(void);
 static void LCD_Select(uint8_t controller_mask);
@@ -316,53 +332,6 @@ static void SafeCopy3(char *dst, const char *src)
   dst[3] = '\0';
 }
 
-static void Buzzer_DelayUs(uint32_t us)
-{
-  uint32_t loops = us * 2U;
-  while (loops-- > 0U)
-  {
-    __NOP();
-  }
-}
-
-static void Buzzer_ToneBurst(uint32_t freq_hz, uint32_t duration_ms)
-{
-  uint32_t period_us;
-  uint32_t half_period_us;
-  uint32_t cycles;
-  uint32_t i;
-
-  if (freq_hz == 0U || duration_ms == 0U)
-  {
-    board_buzzer_set(false);
-    return;
-  }
-
-  period_us = 1000000UL / freq_hz;
-  half_period_us = period_us / 2U;
-  cycles = (duration_ms * 1000UL) / period_us;
-
-  for (i = 0U; i < cycles; i++)
-  {
-    board_buzzer_set(true);
-    Buzzer_DelayUs(half_period_us);
-    board_buzzer_set(false);
-    Buzzer_DelayUs(half_period_us);
-  }
-
-  board_buzzer_set(false);
-}
-
-static void Buzzer_BeepCount(uint8_t count)
-{
-  uint8_t i;
-  for (i = 0U; i < count; i++)
-  {
-    Buzzer_ToneBurst(2800U, 70U);
-    HAL_Delay(90U);
-  }
-}
-
 static void LCD_Select(uint8_t controller_mask)
 {
   HAL_GPIO_WritePin(LCD_CSA_GPIO_Port, LCD_CSA_Pin,
@@ -383,12 +352,18 @@ static void LCD_SetDataBus(uint8_t data)
   HAL_GPIO_WritePin(LCD_DB7_GPIO_Port, LCD_DB7_Pin, (data & 0x80U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
+static void LCD_DelayUs(uint32_t us)
+{
+  for (uint32_t loops = us * 2U; loops != 0U; --loops)
+    __NOP();
+}
+
 static void LCD_PulseEnable(void)
 {
   HAL_GPIO_WritePin(LCD_E_GPIO_Port, LCD_E_Pin, GPIO_PIN_SET);
-  Buzzer_DelayUs(2U);
+  LCD_DelayUs(2U);
   HAL_GPIO_WritePin(LCD_E_GPIO_Port, LCD_E_Pin, GPIO_PIN_RESET);
-  Buzzer_DelayUs(2U);
+  LCD_DelayUs(2U);
 }
 
 static void LCD_Command(uint8_t cmd, uint8_t controller_mask)
@@ -1043,9 +1018,9 @@ static void FormatStorageStatusLine(char *dst)
 {
   const storage_status_t *st = storage_get_status();
 
-  if (storage_diag_has_run() == 0U)
+  if (storage_diag_has_run() == 0U || st->last_op == 'W')
   {
-    (void)snprintf(dst, 20U, "OK=EEPROM TEST");
+    (void)snprintf(dst, 20U, "NOT SAVED");
   }
   else if ((st->last_result == 0) && (st->last_op == 'S'))
   {
@@ -1143,6 +1118,8 @@ void ui_init(void)
   g_ui.builtin_profile_id = settings_get_last_builtin_profile_id();
   SafeCopy3(g_ui.last_button, "---");
   LCD_Init();
+  board_buzzer_init();
+  stop_screen = false;
   Buzzer_BeepCount(2U);
 }
 
@@ -1484,6 +1461,31 @@ static uint8_t UI_FindPrevServicePage(uint8_t current_page)
 
   return (uint8_t)(current_page - 1U);
 }
+static void UI_RenderStop(const supervisor_stop_t *stop)
+{
+  static const char *const causes[] = {
+    [STOP_OVERTEMP] = "OVER TEMPERATURE", [STOP_ABOVE_TARGET] = "ABOVE SETPOINT",
+    [STOP_NO_RISE] = "NOT HEATING", [STOP_STUCK] = "HEATER STUCK ON",
+    [STOP_DISAGREE] = "SIDES DISAGREE", [STOP_PROBE] = "SENSOR FAULT",
+    [STOP_CJ] = "COLD JUNCTION", [STOP_TIME] = "TIME LIMIT",
+    [STOP_WATCHDOG] = "WATCHDOG RESET", [STOP_NMI] = "NMI RESET",
+    [STOP_HARDFAULT] = "HARD FAULT RESET", [STOP_MEMMANAGE] = "MEM FAULT RESET",
+    [STOP_BUSFAULT] = "BUS FAULT RESET", [STOP_USAGEFAULT] = "USAGE FAULT RESET",
+    [STOP_ERROR] = "ERROR HANDLER RESET",
+  };
+  static const char *const sides[] = {
+    [SIDE_BOTH] = "BOTH", [SIDE_LEFT] = "LEFT", [SIDE_RIGHT] = "RIGHT", [SIDE_CJ] = "CJ",
+  };
+
+  LCD_BufferClear(g_ui.lcd_back);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U,
+                        stop->cause == STOP_STUCK ? "STOP - UNPLUG" : "STOP");
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, causes[stop->cause]);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, stop->cause < STOP_WATCHDOG ? sides[stop->side] : "");
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, stop->ready ? "PRESS OK" : "CAUSE STILL PRESENT");
+  LCD_FlushDiff();
+}
+
 static void UI_Render(void)
 {
   char line[20];
@@ -1601,7 +1603,8 @@ static void UI_Render(void)
       switch (g_ui.custom_edit_item)
       {
         case UI_CUSTOM_EDIT_SAVE:
-          FormatHomeLine(line, "SAVE CUSTOM", 1U);
+          FormatHomeLine(line, strcmp(g_ui.last_button, "PSV") == 0
+                         ? "NOT SAVED" : "KEEP CUSTOM IN RAM", 1U);
           break;
         case UI_CUSTOM_EDIT_BACK:
           FormatHomeLine(line, "BACK", 1U);
@@ -1943,16 +1946,16 @@ static void UI_Render(void)
 
     case UI_PAGE_PROFILE_SAVE:
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE SAVE");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK SAVE EEPROM");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK KEEP IN RAM");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "STEP/TGT/DUR");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "COUNT STORED");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "NOT SAVED");
       break;
 
     case UI_PAGE_PROFILE_DEFAULTS:
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE DFLT");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK RESTORE");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "LEADFREE 4STP");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "SAVE AUTO");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "NOT SAVED");
       break;
 
     default:
@@ -2050,6 +2053,42 @@ static void UI_SetServiceMode(bool enabled)
 
 void ui_task(uint32_t now_ms)
 {
+  Buzzer_Update(now_ms);
+  const supervisor_stop_t *stop = supervisor_stop();
+  if (stop->cause != STOP_NONE)
+  {
+    bool first = !stop_screen;
+    if (first)
+    {
+      stop_screen = true;
+      stop_ok_armed = false;
+      g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
+                                    .last_change_ms = now_ms};
+      Buzzer_BeepCount(3U);
+    }
+
+    bool pressed = ButtonUpdate(&g_ui.ok, ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms);
+    if (!g_ui.ok.stable_pressed)
+      stop_ok_armed = true;
+    if (pressed && stop_ok_armed && supervisor_acknowledge())
+    {
+      stop_screen = false;
+      g_ui.page = (uint8_t)UI_PAGE_HOME;
+      g_ui.edit_mode = 0U;
+      g_ui.combo_armed = 0U;
+      g_ui.combo_start_ms = 0U;
+      memset(&g_ui.down, 0, sizeof g_ui.down);
+      memset(&g_ui.up, 0, sizeof g_ui.up);
+      UI_Render();
+    }
+    else if (first || stop_ready != stop->ready)
+    {
+      stop_ready = stop->ready;
+      UI_RenderStop(stop);
+    }
+    return;
+  }
+
   const app_status_t *status = app_get_status();
   bool down_pressed = ButtonPressed(DOWN_GPIO_Port, DOWN_Pin);
   bool up_pressed = ButtonPressed(UP_GPIO_Port, UP_Pin);
@@ -2128,16 +2167,7 @@ void ui_task(uint32_t now_ms)
         case UI_PAGE_FACTORY_RESET:
         if (g_ui.factory_reset_item == (uint8_t)UI_FACTORY_RESET_ITEM_RESET)
         {
-          profiles_abort();
-          control_set_enabled(0U);
-          settings_set_defaults();
-          settings_save();
-          profiles_restore_defaults();
-          profiles_select_saved();
-          faults_init();
-          sensors_filter_reset();
-          Buzzer_BeepCount(2U);
-          NVIC_SystemReset();
+          safety_factory_reset();
         }
         else
         {
@@ -2286,16 +2316,7 @@ void ui_task(uint32_t now_ms)
         case UI_PAGE_FACTORY_RESET:
         if (g_ui.factory_reset_item == (uint8_t)UI_FACTORY_RESET_ITEM_RESET)
         {
-          profiles_abort();
-          control_set_enabled(0U);
-          settings_set_defaults();
-          settings_save();
-          profiles_restore_defaults();
-          profiles_select_saved();
-          faults_init();
-          sensors_filter_reset();
-          Buzzer_BeepCount(2U);
-          NVIC_SystemReset();
+          safety_factory_reset();
         }
         else
         {
@@ -2596,16 +2617,7 @@ void ui_task(uint32_t now_ms)
       case UI_PAGE_FACTORY_RESET:
         if (g_ui.factory_reset_item == (uint8_t)UI_FACTORY_RESET_ITEM_RESET)
         {
-          profiles_abort();
-          control_set_enabled(0U);
-          settings_set_defaults();
-          settings_save();
-          profiles_restore_defaults();
-          profiles_select_saved();
-          faults_init();
-          sensors_filter_reset();
-          Buzzer_BeepCount(2U);
-          NVIC_SystemReset();
+          safety_factory_reset();
         }
         else
         {

@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "supervisor.h"
 #include "app.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -62,6 +63,7 @@ static void MX_ADC1_Init(void);
   */
 int main(void)
 {
+  safety_early_heat_off();
   HAL_Init();
   SystemClock_Config();
   MX_GPIO_Init();
@@ -198,11 +200,14 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   GPIO_InitStruct.Pin = P16_PIN4_Pin|P16_PIN5_Pin|P3_PIN3_Pin|P3_PIN2_Pin
-                          |P1_PIN13_Pin|P1_PIN3_Pin|OPT_CH3_OUT_Pin|P15_PIN2_Pin
-                          |Buzzer_Pin;
+                          |P1_PIN13_Pin|P1_PIN3_Pin|OPT_CH3_OUT_Pin|P15_PIN2_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = Buzzer_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   GPIO_InitStruct.Pin = P10_PIN1_Pin;
@@ -228,10 +233,7 @@ static void MX_GPIO_Init(void)
 
 void Error_Handler(void)
 {
-  __disable_irq();
-  while (1)
-  {
-  }
+  safety_crash(STOP_ERROR);
 }
 #ifdef USE_FULL_ASSERT
 void assert_failed(uint8_t *file, uint32_t line)

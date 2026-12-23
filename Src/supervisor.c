@@ -1,0 +1,211 @@
+#include "supervisor.h"
+#include "board_heat_private.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define CRASH_MAGIC 0x962afe00U
+
+#define FACTORY_RECORD 0x962fac70U
+
+static volatile uint32_t crash_record __attribute__((section(".noinit")));
+static supervisor_stop_t stop;
+static supervisor_cycle_t last;
+static uint32_t last_cycle, run_start, last_rise, off_start;
+static int16_t ceiling[2], low[2], heat_average;
+static unsigned bad[2], disagreement;
+static bool low_valid[2], watchdog_started, heat_on;
+
+void safety_early_heat_off(void)
+{
+    RCC->APB2ENR |= RCC_APB2ENR_IOPCEN;
+    (void)RCC->APB2ENR;
+    GPIOC->BSRR = (uint32_t)HEAT_CTRL_Pin << 16;
+    GPIOC->CRH = (GPIOC->CRH & ~(0xfU << 28)) | (0x2U << 28);
+}
+
+void safety_crash(stop_cause_t reason)
+{
+    safety_early_heat_off();
+    crash_record = CRASH_MAGIC | (uint32_t)reason;
+    NVIC_SystemReset();
+}
+
+static void latch(stop_cause_t cause, stop_side_t side)
+{
+    if (stop.cause == STOP_NONE)
+        stop = (supervisor_stop_t){cause, side, false};
+}
+
+void safety_factory_reset(void)
+{
+    if (stop.cause == STOP_NONE) {
+        safety_early_heat_off();
+        crash_record = FACTORY_RECORD;
+        NVIC_SystemReset();
+    }
+}
+
+bool supervisor_init(uint32_t now)
+{
+    uint32_t reset = RCC->CSR;
+    uint32_t record = crash_record;
+    crash_record = 0;
+    RCC->CSR |= RCC_CSR_RMVF;
+
+    stop = (supervisor_stop_t){0};
+    memset(&last, 0, sizeof last);
+    memset(bad, 0, sizeof bad);
+    memset(low_valid, 0, sizeof low_valid);
+    disagreement = 0;
+    heat_on = false;
+    last_cycle = off_start = run_start = now;
+
+    if ((reset & RCC_CSR_SFTRSTF) && (record & ~0xffU) == CRASH_MAGIC &&
+        (record & 0xffU) >= STOP_NMI && (record & 0xffU) <= STOP_ERROR)
+        latch((stop_cause_t)(record & 0xffU), SIDE_BOTH);
+    else if (reset & (RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF))
+        latch(STOP_WATCHDOG, SIDE_BOTH);
+
+    /* About two seconds at nominal 40 kHz LSI. This bound is a safety requirement. */
+    DBGMCU->CR &= ~DBGMCU_CR_DBG_IWDG_STOP;
+    IWDG->KR = 0xcccc;
+    IWDG->KR = 0x5555;
+    IWDG->PR = 4; /* /64 */
+    IWDG->RLR = 1249;
+    while (IWDG->SR != 0U) {
+        /* The running watchdog bounds this wait. */
+    }
+    watchdog_started = true;
+    return stop.cause == STOP_NONE && (reset & RCC_CSR_SFTRSTF) &&
+           record == FACTORY_RECORD;
+}
+
+void supervisor_begin_run(uint32_t now, int16_t target)
+{
+    run_start = now;
+    disagreement = 0;
+    for (unsigned i = 0; i < 2; ++i)
+        ceiling[i] = last.calibrated[i] > target ? last.calibrated[i] : target;
+}
+
+static bool sides_disagree(const supervisor_cycle_t *c)
+{
+    return abs(c->calibrated[0] - c->calibrated[1]) > 400 ||
+           abs(c->uncalibrated[0] - c->uncalibrated[1]) > 400;
+}
+
+static bool stuck(const supervisor_cycle_t *c, unsigned side)
+{
+    return low_valid[side] && c->uncalibrated[side] - low[side] >= 200;
+}
+
+static bool cause_clear(const supervisor_cycle_t *c)
+{
+    if (!c->cj_valid || !c->valid[0] || !c->valid[1] ||
+        c->peak[0] > 2800 || c->peak[1] > 2800)
+        return false;
+
+    unsigned hotter = c->calibrated[1] > c->calibrated[0];
+    switch (stop.cause) {
+    case STOP_ABOVE_TARGET:
+        return c->calibrated[hotter] <= ceiling[hotter] + 300;
+    case STOP_STUCK:
+        return !stuck(c, 0) && !stuck(c, 1);
+    case STOP_DISAGREE:
+        return !sides_disagree(c);
+    default:
+        return true;
+    }
+}
+
+bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
+{
+    bool timely = now - last_cycle <= 1000U;
+    last_cycle = now;
+    last = *c;
+    bool readable = c->cj_valid && c->valid[0] && c->valid[1];
+    unsigned hotter = c->calibrated[1] > c->calibrated[0];
+    int16_t average = (int16_t)((c->calibrated[0] + c->calibrated[1]) / 2);
+
+    if (!c->cj_valid)
+        latch(STOP_CJ, SIDE_CJ);
+
+    for (unsigned i = 0; i < 2; ++i) {
+        stop_side_t side = i == 0 ? SIDE_LEFT : SIDE_RIGHT;
+        if (c->cj_valid && c->valid[i] && c->peak[i] > 2800)
+            latch(STOP_OVERTEMP, side);
+        bad[i] = c->valid[i] ? 0 : bad[i] + (bad[i] < 3);
+        if (bad[i] >= 3)
+            latch(STOP_PROBE, side);
+        if (!heat_on && now - off_start >= 45000U && c->cj_valid && c->valid[i]) {
+            if (!low_valid[i] || c->uncalibrated[i] < low[i]) {
+                low[i] = c->uncalibrated[i];
+                low_valid[i] = true;
+            }
+            if (stuck(c, i))
+                latch(STOP_STUCK, side);
+        }
+    }
+
+    if (c->heating) {
+        for (unsigned i = 0; i < 2; ++i) {
+            if (c->target > ceiling[i])
+                ceiling[i] = c->target;
+        }
+        if (readable && c->calibrated[hotter] > ceiling[hotter] + 300)
+            latch(STOP_ABOVE_TARGET, hotter ? SIDE_RIGHT : SIDE_LEFT);
+        if (readable && heat_on) {
+            if (average - heat_average >= 50) {
+                last_rise = now;
+                heat_average = average;
+            } else if (now - last_rise >= 60000U) {
+                latch(STOP_NO_RISE, SIDE_BOTH);
+            }
+        }
+        disagreement = readable && sides_disagree(c)
+            ? disagreement + (disagreement < 3) : 0;
+        if (disagreement >= 3)
+            latch(STOP_DISAGREE, SIDE_BOTH);
+        if (now - run_start >= (c->profile ? 1800000U : 3600000U))
+            latch(STOP_TIME, SIDE_BOTH);
+    } else {
+        disagreement = 0;
+    }
+
+    stop.ready = stop.cause != STOP_NONE && cause_clear(c);
+    bool enable = stop.cause == STOP_NONE && readable && c->heating &&
+                  c->heat_request && watchdog_started && timely && c->control_complete;
+    bool fan = stop.cause != STOP_NONE || c->fan_request ||
+               (!c->heating && (!readable || c->peak[0] > 500 || c->peak[1] > 500));
+    if (enable) {
+        if (!heat_on) {
+            last_rise = now;
+            heat_average = average;
+            low_valid[0] = low_valid[1] = false;
+        }
+        board_fan_set(false);
+        board_heat_on();
+    } else {
+        if (heat_on)
+            off_start = now;
+        board_heat_off();
+        board_fan_set(fan);
+    }
+    heat_on = enable;
+
+    if (watchdog_started && timely && c->control_complete) {
+        DBGMCU->CR &= ~DBGMCU_CR_DBG_IWDG_STOP;
+        IWDG->KR = 0xaaaa;
+    }
+    return enable;
+}
+
+const supervisor_stop_t *supervisor_stop(void) { return &stop; }
+
+bool supervisor_acknowledge(void)
+{
+    if (!stop.ready)
+        return false;
+    stop = (supervisor_stop_t){0};
+    return true;
+}

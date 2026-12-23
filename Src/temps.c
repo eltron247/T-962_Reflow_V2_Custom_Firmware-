@@ -60,7 +60,7 @@ static int16_t temps_apply_calibration(int16_t temp_c_x10, int32_t gain_x1000, i
   return (int16_t)calibrated_c_x10;
 }
 
-static int16_t temps_probe_mv_to_temp_c_x10_raw(uint32_t mv, int16_t cj_temp_c_x10)
+int16_t temps_probe_mv_to_temp_c_x10_raw(uint32_t mv, int16_t cj_temp_c_x10)
 {
   int32_t temp_c_x10 = (int32_t)cj_temp_c_x10 + (int32_t)((1814UL * mv + 500UL) / 1000UL);
 

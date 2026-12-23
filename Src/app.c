@@ -6,6 +6,7 @@
 #include "sensors.h"
 #include "settings.h"
 #include "temps.h"
+#include "supervisor.h"
 #include "ui.h"
 #include <string.h>
 
@@ -33,7 +34,6 @@
 static app_status_t g_app;
 static app_run_trace_t g_run_trace;
 static uint32_t g_last_temp_update_ms;
-static uint8_t g_profile_was_active;
 static uint8_t g_run_trace_active;
 static uint32_t g_run_trace_start_ms;
 static uint32_t g_run_trace_last_sample_ms;
@@ -282,7 +282,7 @@ static int16_t app_clamp_i16(int16_t value, int16_t min_value, int16_t max_value
     return value;
 }
 
-static void app_apply_outputs(uint32_t now_ms)
+static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
 {
     const control_status_t *control = control_get_status();
     uint8_t heat_on = 0U;
@@ -365,9 +365,23 @@ static void app_apply_outputs(uint32_t now_ms)
         }
     }
 
-    if (heat_on != 0U)
+    cycle->heat_request = heat_on;
+    cycle->fan_request = fan_on;
+    g_app.heat_output_on = supervisor_step(now_ms, cycle);
+    g_app.fault_bits = faults_display_bits(cycle, supervisor_stop()->cause);
+    g_app.fault_critical = supervisor_stop()->cause != STOP_NONE;
+    if (g_app.fault_critical)
     {
-        fan_on = 0U;
+        profiles_abort();
+        control_set_target_override(0U, 0);
+        control_set_enabled(0U);
+        app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
+        g_app.fan_forced_on = 0U;
+        g_app.control_enabled = 0U;
+        g_app.control_heat_request = 0U;
+        g_app.control_fan_request = 0U;
+        g_app.profile_active = 0U;
+        g_app.profile_paused = 0U;
     }
 
     {
@@ -392,10 +406,9 @@ static void app_apply_outputs(uint32_t now_ms)
         g_app.case_fan_output_on = case_fan_on;
     }
 
-    board_heat_set(heat_on != 0U);
-    board_fan_set(fan_on != 0U);
-    g_app.heat_output_on = heat_on;
 }
+
+static int16_t max_temp(int16_t a, int16_t b) { return a > b ? a : b; }
 
 static void app_update_temperature_snapshot(void)
 {
@@ -423,20 +436,36 @@ static void app_update_temperature_snapshot(void)
 
     uint8_t left_valid;
     uint8_t right_valid;
+    uint8_t was_active;
 
     g_app.temps.cj_c_x10 = temps_cold_junction_mv_to_temp_c_x10(g_app.temps.cj_filtered_mv);
     g_app.temps.left_c_x10 = temps_left_probe_mv_to_temp_c_x10(g_app.temps.left_filtered_mv, g_app.temps.cj_c_x10);
     g_app.temps.right_c_x10 = temps_right_probe_mv_to_temp_c_x10(g_app.temps.right_filtered_mv, g_app.temps.cj_c_x10);
 
-    faults_update(&g_app.temps, g_app.heat_output_on, HAL_GetTick());
-    {
-        const faults_status_t *faults = faults_get_status();
-        g_app.fault_bits = faults->active_bits;
-        g_app.fault_critical = faults->critical_active;
-    }
+    int16_t raw_cj = temps_cold_junction_mv_to_temp_c_x10(cj_sample.raw_mv);
+    supervisor_cycle_t cycle = {
+        .valid = {left_sample.valid, right_sample.valid},
+        .cj_valid = cj_sample.valid && cj_sample.raw_mv >= 100U && cj_sample.raw_mv <= 3200U &&
+                    raw_cj <= 700 && g_app.temps.cj_c_x10 <= 700,
+        .calibrated = {g_app.temps.left_c_x10, g_app.temps.right_c_x10},
+    };
+    g_app.temps.left_uncalibrated_c_x10 =
+        temps_probe_mv_to_temp_c_x10_raw(left_sample.filtered_mv, g_app.temps.cj_c_x10);
+    g_app.temps.right_uncalibrated_c_x10 =
+        temps_probe_mv_to_temp_c_x10_raw(right_sample.filtered_mv, g_app.temps.cj_c_x10);
+    cycle.uncalibrated[0] = g_app.temps.left_uncalibrated_c_x10;
+    cycle.uncalibrated[1] = g_app.temps.right_uncalibrated_c_x10;
+    cycle.peak[0] = max_temp(max_temp(cycle.calibrated[0], cycle.uncalibrated[0]),
+        max_temp(temps_left_probe_mv_to_temp_c_x10(left_sample.raw_mv, raw_cj),
+                 temps_probe_mv_to_temp_c_x10_raw(left_sample.raw_mv, raw_cj)));
+    cycle.peak[1] = max_temp(max_temp(cycle.calibrated[1], cycle.uncalibrated[1]),
+        max_temp(temps_right_probe_mv_to_temp_c_x10(right_sample.raw_mv, raw_cj),
+                 temps_probe_mv_to_temp_c_x10_raw(right_sample.raw_mv, raw_cj)));
 
-    left_valid = ((g_app.fault_bits & FAULT_LEFT_SENSOR) == 0U) ? 1U : 0U;
-    right_valid = ((g_app.fault_bits & FAULT_RIGHT_SENSOR) == 0U) ? 1U : 0U;
+    left_valid = cycle.valid[0];
+    right_valid = cycle.valid[1];
+    g_app.fault_bits = faults_display_bits(&cycle, supervisor_stop()->cause);
+    g_app.fault_critical = supervisor_stop()->cause != STOP_NONE;
 
     if ((left_valid != 0U) && (right_valid != 0U))
     {
@@ -461,7 +490,6 @@ static void app_update_temperature_snapshot(void)
 
     {
         uint32_t now_ms = HAL_GetTick();
-        uint8_t was_active;
         int16_t profile_current_c_x10 = g_app.temps.oven_avg_valid != 0U
             ? g_app.temps.oven_avg_c_x10
             : (int16_t)((g_app.temps.left_c_x10 + g_app.temps.right_c_x10) / 2);
@@ -479,12 +507,7 @@ static void app_update_temperature_snapshot(void)
         control_set_target_override(profile->active, profile->current_target_c_x10);
 
         if ((was_active != 0U) && (profile->active == 0U))
-        {
-            app_run_trace_finish(now_ms, profile_current_c_x10, profile->completed);
             control_set_enabled(0U);
-        }
-
-        g_profile_was_active = profile->active;
     }
 
     control_update(g_app.temps.left_c_x10,
@@ -493,6 +516,10 @@ static void app_update_temperature_snapshot(void)
                    g_app.fault_critical);
     {
         const control_status_t *control = control_get_status();
+        cycle.profile = profiles_get_status()->active;
+        cycle.heating = cycle.profile || control->enabled;
+        cycle.control_complete = true;
+        cycle.target = control->target_c_x10;
         g_app.control_enabled = control->enabled;
         g_app.control_heat_request = control->heat_request;
         g_app.control_fan_request = control->fan_request;
@@ -555,7 +582,10 @@ static void app_update_temperature_snapshot(void)
         g_app.temps.oven_avg_display_x10 = g_app.temps.oven_avg_c_x10;
     }
 
-    app_apply_outputs(HAL_GetTick());
+    uint32_t now_ms = HAL_GetTick();
+    app_apply_outputs(now_ms, &cycle);
+    if (was_active && !g_app.profile_active && !g_app.fault_critical)
+        app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, g_app.profile_completed);
 }
 
 void app_init(void)
@@ -566,28 +596,27 @@ void app_init(void)
     app_run_trace_clear();
     board_all_outputs_off();
     settings_init();
-    faults_init();
     profiles_init();
     control_init();
-    settings = settings_get();
-    g_app.display_units_f = settings->display_units_f;
     sensors_analog_pins_init();
     sensors_filter_reset();
+    g_last_temp_update_ms = HAL_GetTick();
+    if (supervisor_init(g_last_temp_update_ms))
+        app_factory_reset();
+    settings = settings_get();
+    g_app.display_units_f = settings->display_units_f;
     app_update_temperature_snapshot();
     ui_init();
 }
 
 void app_task(uint32_t now_ms)
 {
-    (void)now_ms;
-
     if ((now_ms - g_last_temp_update_ms) >= APP_TEMP_UPDATE_MS)
     {
         g_last_temp_update_ms = now_ms;
         app_update_temperature_snapshot();
     }
 
-    app_apply_outputs(now_ms);
     ui_task(now_ms);
 }
 
@@ -604,7 +633,6 @@ const app_run_trace_t *app_get_run_trace(void)
 void app_toggle_fan_force(void)
 {
     g_app.fan_forced_on ^= 1U;
-    app_apply_outputs(HAL_GetTick());
 }
 
 void app_toggle_display_units(void)
@@ -612,16 +640,15 @@ void app_toggle_display_units(void)
     g_app.display_units_f ^= 1U;
     settings_set_display_units_f(g_app.display_units_f);
     settings_save();
-    app_update_temperature_snapshot();
 }
 
 void app_toggle_heat_force(uint32_t now_ms)
 {
-    (void)now_ms;
-    if (g_app.profile_active == 0U)
+    if (!profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE)
     {
         control_toggle_enabled();
-        app_update_temperature_snapshot();
+        if (control_get_status()->enabled)
+            supervisor_begin_run(now_ms, settings_get()->hold_target_c_x10);
     }
 }
 
@@ -632,7 +659,6 @@ void app_adjust_hold_target_c_x10(int16_t delta_c_x10)
 
     value = app_clamp_i16(value, APP_TARGET_MIN_C_X10, APP_TARGET_MAX_C_X10);
     settings_set_hold_target_c_x10(value);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_deadband_c_x10(int16_t delta_c_x10)
@@ -642,7 +668,6 @@ void app_adjust_deadband_c_x10(int16_t delta_c_x10)
 
     value = app_clamp_i16(value, APP_DEADBAND_MIN_C_X10, APP_DEADBAND_MAX_C_X10);
     settings_set_control_deadband_c_x10(value);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_cool_margin_c_x10(int16_t delta_c_x10)
@@ -652,7 +677,6 @@ void app_adjust_cool_margin_c_x10(int16_t delta_c_x10)
 
     value = app_clamp_i16(value, APP_COOL_MARGIN_MIN_C_X10, APP_COOL_MARGIN_MAX_C_X10);
     settings_set_control_cool_margin_c_x10(value);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_profile_fan_duty_percent(int16_t delta_percent)
@@ -662,7 +686,6 @@ void app_adjust_profile_fan_duty_percent(int16_t delta_percent)
 
     value = app_clamp_i16(value, APP_PROFILE_FAN_DUTY_MIN_PCT, APP_PROFILE_FAN_DUTY_MAX_PCT);
     settings_set_profile_fan_duty_percent((uint8_t)value);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_case_fan_cj_setpoint_c_x10(int16_t delta_c_x10)
@@ -672,7 +695,6 @@ void app_adjust_case_fan_cj_setpoint_c_x10(int16_t delta_c_x10)
 
     value = app_clamp_i16(value, APP_CASE_FAN_CJ_MIN_C_X10, APP_CASE_FAN_CJ_MAX_C_X10);
     settings_set_case_fan_cj_setpoint_c_x10(value);
-    app_update_temperature_snapshot();
 }
 
 void app_toggle_display_units_setting(void)
@@ -680,7 +702,6 @@ void app_toggle_display_units_setting(void)
     g_app.display_units_f ^= 1U;
     settings_set_display_units_f(g_app.display_units_f);
     settings_save();
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10)
@@ -690,7 +711,6 @@ void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10)
 
     value = app_clamp_i16(value, APP_CAL_OFFSET_MIN_C_X10, APP_CAL_OFFSET_MAX_C_X10);
     settings_set_left_calibration(settings->left_gain_x1000, value);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_left_cal_gain_x1000(int16_t delta_x1000)
@@ -700,7 +720,6 @@ void app_adjust_left_cal_gain_x1000(int16_t delta_x1000)
 
     value = app_clamp_i16(value, APP_LEFT_GAIN_MIN_X1000, APP_LEFT_GAIN_MAX_X1000);
     settings_set_left_calibration(value, settings->left_offset_c_x10);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_right_cal_offset_c_x10(int16_t delta_c_x10)
@@ -710,7 +729,6 @@ void app_adjust_right_cal_offset_c_x10(int16_t delta_c_x10)
 
     value = app_clamp_i16(value, APP_CAL_OFFSET_MIN_C_X10, APP_CAL_OFFSET_MAX_C_X10);
     settings_set_right_calibration(settings->right_gain_x1000, value);
-    app_update_temperature_snapshot();
 }
 
 void app_adjust_right_cal_gain_x1000(int16_t delta_x1000)
@@ -720,19 +738,19 @@ void app_adjust_right_cal_gain_x1000(int16_t delta_x1000)
 
     value = app_clamp_i16(value, APP_RIGHT_GAIN_MIN_X1000, APP_RIGHT_GAIN_MAX_X1000);
     settings_set_right_calibration(value, settings->right_offset_c_x10);
-    app_update_temperature_snapshot();
 }
 
 void app_save_settings(void)
 {
     settings_save();
-    app_update_temperature_snapshot();
 }
 
 
 void app_toggle_profile(uint32_t now_ms)
 {
-    if (g_app.profile_active != 0U)
+    if (supervisor_stop()->cause != STOP_NONE)
+        return;
+    if (profiles_get_status()->active)
     {
         profiles_abort();
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
@@ -746,15 +764,15 @@ void app_toggle_profile(uint32_t now_ms)
         {
             const profile_status_t *profile = profiles_get_status();
             control_set_target_override(profile->active, profile->current_target_c_x10);
+            supervisor_begin_run(now_ms, profile->current_target_c_x10);
         }
         control_set_enabled(1U);
     }
-    app_update_temperature_snapshot();
 }
 
 void app_toggle_profile_pause(uint32_t now_ms)
 {
-    if (g_app.profile_active == 0U)
+    if (!profiles_get_status()->active || supervisor_stop()->cause != STOP_NONE)
     {
         return;
     }
@@ -768,12 +786,11 @@ void app_toggle_profile_pause(uint32_t now_ms)
     {
         control_set_enabled(1U);
     }
-    app_update_temperature_snapshot();
 }
 
 void app_abort_profile(void)
 {
-    if (g_app.profile_active == 0U)
+    if (!profiles_get_status()->active || supervisor_stop()->cause != STOP_NONE)
     {
         return;
     }
@@ -782,15 +799,15 @@ void app_abort_profile(void)
     app_run_trace_finish(HAL_GetTick(), g_app.temps.oven_avg_c_x10, 0U);
     control_set_target_override(0U, 0);
     control_set_enabled(0U);
-    app_update_temperature_snapshot();
 }
 
 void app_factory_reset(void)
 {
+    if (supervisor_stop()->cause != STOP_NONE)
+        return;
     profiles_abort();
     control_set_target_override(0U, 0);
     control_set_enabled(0U);
-    g_profile_was_active = 0U;
     g_app.fan_forced_on = 0U;
 
     settings_set_defaults();
@@ -799,10 +816,7 @@ void app_factory_reset(void)
     profiles_restore_defaults();
     profiles_select_saved();
 
-    faults_init();
     sensors_filter_reset();
-    board_all_outputs_off();
 
     g_app.display_units_f = settings_get()->display_units_f;
-    app_update_temperature_snapshot();
 }

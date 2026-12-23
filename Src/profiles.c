@@ -107,8 +107,6 @@ static uint32_t g_step_start_ms;
 static uint32_t g_pause_start_ms;
 static uint8_t g_step_timer_started;
 static uint8_t g_edit_step;
-static uint32_t g_profile_seq;
-static uint16_t g_profile_active_slot_addr;
 
 static uint16_t profiles_crc(const uint8_t *data, uint32_t len)
 {
@@ -243,39 +241,25 @@ void profiles_init(void)
         if (block_b.sequence >= block_a.sequence)
         {
             memcpy(&g_saved_profile, &block_b.profile, sizeof(g_saved_profile));
-            g_profile_seq = block_b.sequence;
-            g_profile_active_slot_addr = PROFILE_SLOT_B_ADDR;
         }
         else
         {
             memcpy(&g_saved_profile, &block_a.profile, sizeof(g_saved_profile));
-            g_profile_seq = block_a.sequence;
-            g_profile_active_slot_addr = PROFILE_SLOT_A_ADDR;
         }
     }
     else if (valid_a)
     {
         memcpy(&g_saved_profile, &block_a.profile, sizeof(g_saved_profile));
-        g_profile_seq = block_a.sequence;
-        g_profile_active_slot_addr = PROFILE_SLOT_A_ADDR;
     }
     else if (valid_b)
     {
         memcpy(&g_saved_profile, &block_b.profile, sizeof(g_saved_profile));
-        g_profile_seq = block_b.sequence;
-        g_profile_active_slot_addr = PROFILE_SLOT_B_ADDR;
     }
     else
     {
-        /* Do not auto-write defaults during init. If EEPROM writes are broken,
-         * auto-saving here masks the real failure by overwriting the diagnostic
-         * status before the user intentionally runs a save/test. Defaults stay
-         * in RAM until the user explicitly saves/restores them.
-         */
+        /* Use the built-in defaults when neither EEPROM slot is valid. */
         profiles_copy_defaults(&g_saved_profile);
         memcpy(&g_profile, &g_saved_profile, sizeof(g_profile));
-        g_profile_seq = 0U;
-        g_profile_active_slot_addr = PROFILE_SLOT_A_ADDR;
     }
 
     if ((g_saved_profile.step_count < PROFILE_MIN_STEP_COUNT) || (g_saved_profile.step_count > PROFILE_MAX_STEP_COUNT_UI))
@@ -564,23 +548,7 @@ void profiles_adjust_step_count(int8_t delta)
 
 void profiles_save(void)
 {
-    profile_block_t block;
-    uint16_t target_slot_addr;
-
-    memset(&block, 0, sizeof(block));
-    block.version = PROFILE_VERSION;
-    block.sequence = g_profile_seq + 1U;
-    memcpy(&block.profile, &g_profile, sizeof(g_profile));
-    block.crc = profiles_crc((const uint8_t *)&block.profile, sizeof(block.profile));
-
-    target_slot_addr = (g_profile_active_slot_addr == PROFILE_SLOT_A_ADDR) ? PROFILE_SLOT_B_ADDR : PROFILE_SLOT_A_ADDR;
-
-    if (storage_write_bytes(target_slot_addr, (const uint8_t *)&block, sizeof(block)) == 0)
-    {
-        g_profile_seq = block.sequence;
-        g_profile_active_slot_addr = target_slot_addr;
-        memcpy(&g_saved_profile, &g_profile, sizeof(g_saved_profile));
-    }
+    g_saved_profile = g_profile;
 }
 
 void profiles_restore_defaults(void)

@@ -67,18 +67,18 @@ uint16_t sensors_adc_read_channel_raw(uint32_t channel)
 
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
-    return 0U;
+    return UINT16_MAX;
   }
 
   if (HAL_ADC_Start(&hadc1) != HAL_OK)
   {
-    return 0U;
+    return UINT16_MAX;
   }
 
   if (HAL_ADC_PollForConversion(&hadc1, 20U) != HAL_OK)
   {
     (void)HAL_ADC_Stop(&hadc1);
-    return 0U;
+    return UINT16_MAX;
   }
 
   {
@@ -102,7 +102,13 @@ void sensors_adc_sample_channel(uint32_t channel, sensor_adc_sample_t *sample)
   raw = sensors_adc_read_channel_raw(channel);
   state = sensors_get_filter_state(channel);
 
-  if (state == (sensor_filter_state_t *)0)
+  sample->valid = raw <= 4094U;
+  if (!sample->valid)
+  {
+    filtered_raw = (state && state->initialized)
+        ? (uint16_t)((state->filtered_qn + SENSORS_FILTER_SCALE / 2U) >> SENSORS_FILTER_SHIFT) : 0U;
+  }
+  else if (state == (sensor_filter_state_t *)0)
   {
     filtered_raw = raw;
   }
@@ -122,7 +128,7 @@ void sensors_adc_sample_channel(uint32_t channel, sensor_adc_sample_t *sample)
 
   sample->raw = raw;
   sample->filtered_raw = filtered_raw;
-  sample->raw_mv = sensors_adc_raw_to_millivolts(raw);
+  sample->raw_mv = sensors_adc_raw_to_millivolts(raw == UINT16_MAX ? 0U : raw);
   sample->filtered_mv = sensors_adc_raw_to_millivolts(filtered_raw);
 }
 

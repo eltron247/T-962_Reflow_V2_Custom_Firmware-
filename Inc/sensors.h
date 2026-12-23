@@ -5,6 +5,7 @@
 
 typedef struct
 {
+    uint8_t valid;
     uint16_t raw;
     uint16_t filtered_raw;
     uint32_t raw_mv;

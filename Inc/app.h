@@ -22,6 +22,8 @@ typedef struct
     uint32_t right_filtered_mv;
     uint32_t cj_filtered_mv;
     int16_t left_c_x10;
+    int16_t left_uncalibrated_c_x10;
+    int16_t right_uncalibrated_c_x10;
     int16_t right_c_x10;
     int16_t cj_c_x10;
     int16_t left_display_x10;

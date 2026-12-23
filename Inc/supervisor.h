@@ -1,0 +1,38 @@
+#ifndef SUPERVISOR_H
+#define SUPERVISOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum {
+    STOP_NONE, STOP_OVERTEMP, STOP_ABOVE_TARGET, STOP_NO_RISE,
+    STOP_STUCK, STOP_DISAGREE, STOP_PROBE, STOP_CJ, STOP_TIME,
+    STOP_WATCHDOG, STOP_NMI, STOP_HARDFAULT, STOP_MEMMANAGE,
+    STOP_BUSFAULT, STOP_USAGEFAULT, STOP_ERROR
+} stop_cause_t;
+
+typedef enum { SIDE_BOTH, SIDE_LEFT, SIDE_RIGHT, SIDE_CJ } stop_side_t;
+
+typedef struct {
+    stop_cause_t cause;
+    stop_side_t side;
+    bool ready;
+} supervisor_stop_t;
+
+typedef struct {
+    int16_t calibrated[2], uncalibrated[2], peak[2];
+    bool valid[2], cj_valid;
+    bool heating, profile, heat_request, fan_request, control_complete;
+    int16_t target;
+} supervisor_cycle_t;
+
+bool supervisor_init(uint32_t now);
+void safety_factory_reset(void);
+void supervisor_begin_run(uint32_t now, int16_t target);
+bool supervisor_step(uint32_t now, const supervisor_cycle_t *cycle);
+const supervisor_stop_t *supervisor_stop(void);
+bool supervisor_acknowledge(void);
+void safety_early_heat_off(void);
+void safety_crash(stop_cause_t reason);
+
+#endif
