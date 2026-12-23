@@ -2,6 +2,9 @@
 #include "board_heat_private.h"
 #include "profiles.h"
 #include "serial_log.h"
+#ifdef FREEZE_CHECK
+#include "freeze_check.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -273,6 +276,10 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
         board_fan_set(fan);
     }
     heat_on = enable;
+
+#ifdef FREEZE_CHECK
+    freeze_check_step(enable && !profile_run);
+#endif
 
     if (watchdog_started && timely && c->control_complete) {
         DBGMCU->CR &= ~DBGMCU_CR_DBG_IWDG_STOP;

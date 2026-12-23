@@ -38,6 +38,9 @@ typedef struct { uint32_t Channel, Rank, SamplingTime; } ADC_ChannelConfTypeDef;
 #define ADC_SAMPLETIME_239CYCLES_5 0
 #define I2C_MEMADD_SIZE_8BIT 1
 #define __NOP() ((void)0)
+#ifdef FREEZE_CHECK
+void __WFI(void);
+#endif
 #define __DMB() __asm__ volatile ("" ::: "memory")
 typedef struct { uint32_t APB1ENR, APB2ENR, CSR, CR; } RCC_TypeDef;
 typedef struct { uint32_t KR, PR, RLR, SR; } IWDG_TypeDef;

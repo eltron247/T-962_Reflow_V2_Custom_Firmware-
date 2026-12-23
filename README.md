@@ -66,6 +66,14 @@ You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). Point CR
 The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it and
 the custom profile the other 2 KB.
 
+## Attended watchdog check
+
+Build the one-use image with `make freeze-check` (`build-freeze/fw-FREEZE-CHECK.bin`).
+The display says FREEZE CHECK from boot. Start a manual hold with the existing START HOLD control.
+After five continuous seconds of heat, the display should freeze. Watch for the heater to go off across the reset
+and for WATCHDOG RESET to appear. The stop stays latched until a fresh OK press when PRESS OK appears.
+Flash the normal `build/fw.bin` afterwards.
+
 ## Factory firmware
 
 The oven's original firmware may not be readable or recoverable. Anything that erases the chip removes it for good.

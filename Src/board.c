@@ -1,4 +1,7 @@
 #include "board.h"
+#ifdef FREEZE_CHECK
+#include "freeze_check.h"
+#endif
 
 #define FAN_ACTIVE_LEVEL      GPIO_PIN_SET
 #define CASE_FAN_ACTIVE_LEVEL GPIO_PIN_SET
@@ -11,6 +14,9 @@ static inline GPIO_PinState board_pin_inactive(GPIO_PinState active)
 void board_heat_off(void)
 {
   HAL_GPIO_WritePin(HEAT_CTRL_GPIO_Port, HEAT_CTRL_Pin, GPIO_PIN_RESET);
+#ifdef FREEZE_CHECK
+  freeze_check_heat_off();
+#endif
 }
 
 void board_fan_set(bool on)

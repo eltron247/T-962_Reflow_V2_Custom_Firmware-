@@ -179,7 +179,11 @@ typedef struct
 #define UI_GRAPH_POST_TOP_Y      8U
 #define UI_GRAPH_PREVIEW_TOP_Y   8U
 #define UI_GRAPH_PREVIEW_BOTTOM_Y 47U
+#ifdef FREEZE_CHECK
+#define UI_GRAPH_BOTTOM_Y       47U
+#else
 #define UI_GRAPH_BOTTOM_Y       63U
+#endif
 #define UI_GRAPH_MIN_C_X10       0
 #define UI_GRAPH_DEFAULT_MAX_C_X10 3500
 #define UI_GRAPH_MIN_MAX_C_X10 1000
@@ -471,6 +475,9 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case 'V': return (uint8_t[]){0x1F,0x20,0x40,0x20,0x1F}[col];
     case 'W': return (uint8_t[]){0x3F,0x40,0x38,0x40,0x3F}[col];
     case 'X': return (uint8_t[]){0x63,0x14,0x08,0x14,0x63}[col];
+#ifdef FREEZE_CHECK
+    case 'Z': return (uint8_t[]){0x61,0x51,0x49,0x45,0x43}[col];
+#endif
     default: return 0x00;
   }
 }
@@ -856,10 +863,21 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
   }
 }
 
+#ifdef FREEZE_CHECK
+static void LCD_DrawFreezeCheck(void)
+{
+  /* Leave columns 0 through 53 free for the longest save message. */
+  LCD_BufferWriteString(g_ui.lcd_back, 56U, 7U, "FREEZE CHECK");
+}
+#endif
+
 static void LCD_FlushDiff(void)
 {
   uint8_t page;
   uint8_t x;
+#ifdef FREEZE_CHECK
+  LCD_DrawFreezeCheck();
+#endif
   for (page = 0U; page < 8U; page++)
   {
     for (x = 0U; x < 128U; x++)
@@ -877,6 +895,9 @@ static void LCD_FlushFull(void)
 {
   uint8_t page;
   uint8_t x;
+#ifdef FREEZE_CHECK
+  LCD_DrawFreezeCheck();
+#endif
   for (page = 0U; page < 8U; page++)
   {
     for (x = 0U; x < 128U; x++)
