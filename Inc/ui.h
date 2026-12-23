@@ -11,5 +11,6 @@ void ui_run_finished(bool bake);
 bool ui_editing(void);
 void ui_serial_profile_changed(uint8_t id, bool selection, bool selected_changed);
 void ui_serial_settings_changed(void);
+void ui_serial_run_changed(bool reflow, bool started);
 
 #endif /* UI_H */

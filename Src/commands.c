@@ -90,8 +90,15 @@ static int16_t write_value;
 
 #define WRITE_ATTEMPTS 32U
 static bool prepared;
-static unsigned length;
-static enum { LINE_OK, LINE_LONG, LINE_DAMAGED } line_state;
+typedef struct {
+    unsigned length;
+    enum { LINE_OK, LINE_LONG, LINE_DAMAGED } state;
+} line_reader_t;
+static line_reader_t reader, lookahead;
+/* Offsets from the command reader's tail, bounded by the RX ring capacity.
+ * The latest stop fences all older starts until its delimiter is consumed. */
+static unsigned scanned, stop_end;
+static bool stop_prefix;
 static bool seen_end, prior_end;
 static const char *const *reply_data;
 static const char *reply_end;
@@ -99,8 +106,9 @@ static const char *reply_end;
 void commands_init(void)
 {
     write_kind = WRITE_NONE;
-    length = 0;
-    line_state = LINE_OK;
+    reader = lookahead = (line_reader_t){0};
+    scanned = stop_end = 0;
+    stop_prefix = true;
     seen_end = prior_end = false;
     reply = NO_DATA;
     reply_data = NULL;
@@ -136,6 +144,49 @@ static bool running(void)
     return profiles_get_status()->active || control_get_status()->enabled;
 }
 
+/* Both readers accept the same line boundaries, damage markers and length. */
+static bool line_byte(line_reader_t *input, uint8_t byte)
+{
+    if (byte == '\r' || byte == '\n')
+        return true;
+    if (byte < 0x20U || byte > 0x7EU)
+        input->state = LINE_DAMAGED;
+    else if (input->state == LINE_OK) {
+        if (input->length == LINE_LIMIT)
+            input->state = LINE_LONG;
+        else
+            ++input->length;
+    }
+    return false;
+}
+
+void commands_scan_stop(void)
+{
+    static const char stop_word[] = "stop";
+    unsigned pending = serial_rx_pending();
+    while (scanned < pending) {
+        uint8_t byte = serial_rx_peek(scanned++);
+        unsigned at = lookahead.length;
+        if (!line_byte(&lookahead, byte)) {
+            stop_prefix = stop_prefix && at < sizeof stop_word - 1U && byte == stop_word[at];
+            continue;
+        }
+        if (lookahead.state == LINE_OK && at == sizeof stop_word - 1U && stop_prefix) {
+            stop_end = scanned;
+            if (supervisor_stop()->cause == STOP_NONE && running()) {
+                bool reflow = profiles_get_status()->active;
+                if (reflow)
+                    app_abort_profile();
+                else
+                    app_stop_hold(HAL_GetTick());
+                ui_serial_run_changed(reflow, false);
+            }
+        }
+        lookahead = (line_reader_t){0};
+        stop_prefix = true;
+    }
+}
+
 static void format_values(void)
 {
     const app_status_t *app = app_get_status();
@@ -152,7 +203,7 @@ static void format_values(void)
     reading(actual, left_ok && right_ok, temps->oven_avg_c_x10);
     reading(cj, temps->cj_valid, temps->cj_c_x10);
     fixed(set, profile->active ? profile->current_target_c_x10 :
-               bake ? settings_get()->hold_target_c_x10 : 0, 1U);
+               bake ? control_hold_target() : 0, 1U);
     snprintf(line, sizeof line,
              "# left %s right %s actual %s cold junction %s set %s heat %u fan %u mode %s stop %s%s%s\n",
              left, right, actual, cj, set,
@@ -504,21 +555,83 @@ static void attempt_write(uint32_t flash_deadline)
     write_kind = WRITE_NONE;
 }
 
+static unsigned parse_whole(const char **cursor, unsigned max)
+{
+    const char *p = *cursor;
+    unsigned value = 0;
+    while (*p >= '0' && *p <= '9') {
+        value = value * 10U + (unsigned)(*p++ - '0');
+        if (value > max)
+            return 0;
+    }
+    *cursor = p;
+    return value;
+}
+
+static void start_command(bool reflow)
+{
+    unsigned target = 0, seconds = 0;
+    if (!reflow) {
+        const char *p = line + 5U;
+        target = parse_whole(&p, 260U);
+        bool timed = *p == ' ';
+        if (timed) {
+            ++p;
+            seconds = parse_whole(&p, 43200U);
+        }
+        if (target < 30U || *p || (timed && !seconds)) {
+            reply_end = "# error: invalid bake\n";
+            return;
+        }
+    }
+
+    commands_scan_stop();
+    const supervisor_stop_t *stop = supervisor_stop();
+    uint32_t faults = app_get_status()->fault_bits;
+    if (stop_end)
+        reply_end = "# error: stopped\n";
+    else if (stop->cause != STOP_NONE) {
+        snprintf(line, sizeof line, "# error: stop %s %s\n",
+                 stop_cause_name(stop->cause), stop_side_name(stop->side));
+        reply_end = line;
+    } else if (running() || (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin))
+        reply_end = "# error: running\n";
+    else if (ui_editing())
+        reply_end = "# error: editing\n";
+    else if (!commands_heat_start_allowed())
+        reply_end = "# error: first line\n";
+    else if (faults & FAULT_CJ_SENSOR)
+        reply_end = app_get_status()->temps.cj_valid ? "# error: cold junction too hot\n" :
+                                                      "# error: invalid cold junction\n";
+    else if (faults & FAULT_LEFT_SENSOR)
+        reply_end = "# error: invalid left probe\n";
+    else if (faults & FAULT_RIGHT_SENSOR)
+        reply_end = "# error: invalid right probe\n";
+    else {
+        uint32_t now = HAL_GetTick();
+        if (reflow)
+            app_start_profile(now);
+        else
+            app_start_hold(now, target * 10U, seconds * 1000U);
+        ui_serial_run_changed(reflow, true);
+    }
+}
+
 static void dispatch(void)
 {
     next_line = 0;
     prepared = false;
     reply_end = "# ok\n";
-    if (line_state == LINE_DAMAGED) {
+    if (reader.state == LINE_DAMAGED) {
         reply_end = "# error: damaged line\n";
         return;
     }
-    if (line_state == LINE_LONG) {
+    if (reader.state == LINE_LONG) {
         reply_end = "# error: line too long\n";
         return;
     }
 
-    line[length] = '\0';
+    line[reader.length] = '\0';
     if (!strcmp(line, "help") || !strcmp(line, "?")) {
         reply_data = help;
     } else if (!strcmp(line, "about")) {
@@ -565,6 +678,12 @@ static void dispatch(void)
         bool name = line[0] == 'n';
         if (!slot_command(line + (steps || name ? 13U : 15U), steps, name))
             reply_end = "# error: invalid slot data\n";
+    } else if (!strcmp(line, "reflow")) {
+        start_command(true);
+    } else if (!strncmp(line, "bake ", 5U)) {
+        start_command(false);
+    } else if (!strcmp(line, "stop")) {
+        /* Already handled by the lookahead. Preserve the ordered reply. */
     } else if (!strcmp(line, "backup")) {
         for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
             snapshot.slots[i] = *profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
@@ -586,6 +705,7 @@ bool commands_eeprom_active(void)
 
 void commands_task(bool eeprom_time, uint32_t flash_deadline)
 {
+    commands_scan_stop();
     if (write_kind != WRITE_NONE) {
         attempt_write(flash_deadline);
         return;
@@ -626,12 +746,16 @@ void commands_task(bool eeprom_time, uint32_t flash_deadline)
         return;
     }
 
-    for (unsigned pending = serial_rx_pending(); pending; --pending) {
+    while (scanned) {
         uint8_t byte = serial_rx_read();
-        if (byte == '\r' || byte == '\n') {
+        --scanned;
+        if (stop_end)
+            --stop_end;
+        unsigned at = reader.length;
+        if (line_byte(&reader, byte)) {
             prior_end = seen_end;
             seen_end = true;
-            if (!length && line_state == LINE_OK)
+            if (!reader.length && reader.state == LINE_OK)
                 continue;
             dispatch();
             if (write_kind != WRITE_NONE) {
@@ -641,17 +765,10 @@ void commands_task(bool eeprom_time, uint32_t flash_deadline)
                     write_kind = WRITE_NONE;
                 }
             }
-            length = 0;
-            line_state = LINE_OK;
+            reader = (line_reader_t){0};
             return;
         }
-        if (byte < 0x20U || byte > 0x7EU)
-            line_state = LINE_DAMAGED;
-        else if (line_state == LINE_OK) {
-            if (length == LINE_LIMIT)
-                line_state = LINE_LONG;
-            else
-                line[length++] = (char)byte;
-        }
+        if (reader.length != at)
+            line[at] = (char)byte;
     }
 }

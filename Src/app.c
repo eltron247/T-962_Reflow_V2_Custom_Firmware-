@@ -64,7 +64,7 @@ static bool app_update_bake(uint32_t now_ms, bool cj_ok)
         return false;
     if (g_app.bake_warming_up)
     {
-        int error = g_app.temps.oven_avg_c_x10 - settings_get()->hold_target_c_x10;
+        int error = g_app.temps.oven_avg_c_x10 - control_hold_target();
         if (!cj_ok || !g_app.temps.oven_avg_valid || error < -APP_BAKE_BAND_C_X10 ||
             error > APP_BAKE_BAND_C_X10)
             return false;
@@ -76,9 +76,7 @@ static bool app_update_bake(uint32_t now_ms, bool cj_ok)
     if (elapsed_ms >= g_bake_duration_ms)
     {
         /* End before supervisor_step, as for a profile completing at its limit. */
-        control_set_enabled(0U);
-        supervisor_end_run();
-        app_clear_bake();
+        app_stop_hold(now_ms);
         return true;
     }
     g_app.bake_remaining_s = (g_bake_duration_ms - elapsed_ms + 999U) / 1000U;
@@ -386,8 +384,8 @@ static void refresh_display_values(void)
 {
     const settings_data_t *settings = settings_get();
     const control_status_t *control = control_get_status();
-    g_app.control_target_display_x10 = display_temp(control->enabled ?
-                                                    control->target_c_x10 : settings->hold_target_c_x10);
+    g_app.control_target_display_x10 = display_temp(profiles_get_status()->active && control->enabled ?
+                                                    control->target_c_x10 : control_hold_target());
     g_app.control_temp_display_x10 = display_temp(control->control_temp_c_x10);
     g_app.control_deadband_display_x10 = display_temp(settings->control_deadband_c_x10) - display_temp(0);
     g_app.control_cool_margin_display_x10 = display_temp(settings->control_cool_margin_c_x10) - display_temp(0);
@@ -520,6 +518,8 @@ static void app_update_temperature_snapshot(void)
     refresh_display_values();
 
     app_apply_outputs(now_ms, &cycle);
+    if (g_app.fault_critical)
+        refresh_display_values();
     if (g_run_summary_cooling)
         app_run_summary_sample(now_ms, summary_valid);
     serial_log_mode_update(now_ms);
@@ -559,6 +559,8 @@ void app_init(void)
 
 void app_task(uint32_t now_ms)
 {
+    /* An already queued stop takes effect before another control sample or button. */
+    commands_scan_stop();
     if ((now_ms - g_last_temp_update_ms) >= APP_TEMP_UPDATE_MS)
     {
         g_last_temp_update_ms = now_ms;
@@ -607,26 +609,38 @@ static void app_heat_off(void)
 
 void app_toggle_heat_force(uint32_t now_ms)
 {
-    if (!profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE)
-    {
-        control_toggle_enabled();
-        g_app.control_enabled = control_get_status()->enabled;
-        if (g_app.control_enabled)
-        {
-            g_run_summary_cooling = 0U;
-            const settings_data_t *settings = settings_get();
-            g_bake_duration_ms = settings->bake_minutes * 60000U;
-            g_app.bake_warming_up = g_bake_duration_ms != 0U;
-            supervisor_begin_run(now_ms, settings->hold_target_c_x10, g_bake_duration_ms);
-        }
-        else
-        {
-            app_heat_off();
-            supervisor_end_run();
-            app_clear_bake();
-        }
-        serial_log_mode_update(now_ms);
-    }
+    if (control_get_status()->enabled)
+        app_stop_hold(now_ms);
+    else
+        app_start_hold(now_ms, 0, settings_get()->bake_minutes * 60000U);
+}
+
+void app_start_hold(uint32_t now_ms, int16_t target_override_c_x10, uint32_t duration_ms)
+{
+    if (profiles_get_status()->active || control_get_status()->enabled ||
+        supervisor_stop()->cause != STOP_NONE)
+        return;
+    control_start_hold(target_override_c_x10);
+    g_app.control_enabled = 1U;
+    g_run_summary_cooling = 0U;
+    g_bake_duration_ms = duration_ms;
+    g_app.bake_warming_up = duration_ms != 0U;
+    supervisor_begin_run(now_ms, control_hold_target(), duration_ms);
+    refresh_display_values();
+    serial_log_mode_update(now_ms);
+}
+
+void app_stop_hold(uint32_t now_ms)
+{
+    if (profiles_get_status()->active || supervisor_stop()->cause != STOP_NONE)
+        return;
+    app_heat_off();
+    supervisor_end_run();
+    control_set_enabled(0U);
+    g_app.control_enabled = g_app.control_heat_request = g_app.control_fan_request = 0U;
+    app_clear_bake();
+    refresh_display_values();
+    serial_log_mode_update(now_ms);
 }
 
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10)
@@ -724,13 +738,16 @@ void app_restore_settings(const settings_data_t *snapshot)
 
 void app_toggle_profile(uint32_t now_ms)
 {
-    if (supervisor_stop()->cause != STOP_NONE)
-        return;
     if (profiles_get_status()->active)
-    {
         app_abort_profile();
+    else
+        app_start_profile(now_ms);
+}
+
+void app_start_profile(uint32_t now_ms)
+{
+    if (profiles_get_status()->active || supervisor_stop()->cause != STOP_NONE)
         return;
-    }
     int16_t start_c_x10 = g_app.temps.oven_avg_valid ?
                          g_app.temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
     /* A profile replaces any manual hold. Reset the controller and deadline. */

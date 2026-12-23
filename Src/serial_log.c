@@ -103,6 +103,11 @@ uint8_t serial_rx_read(void)
     return byte;
 }
 
+uint8_t serial_rx_peek(unsigned offset)
+{
+    return rx[(rx_tail + offset) & RX_MASK];
+}
+
 static void receive(uint8_t byte)
 {
     unsigned next = rx_head;
@@ -126,6 +131,10 @@ void USART1_IRQHandler(void)
             receive(0U);
         rx_last_tick = now;
         if ((sr & USART_SR_RXNE) && !(sr & RX_BAD_BYTE)) {
+            /* Reject a line ending on an interrupt that reported a loss.
+             * The missing byte after DR can also damage the next line. */
+            if ((sr & USART_SR_ORE) && (byte == '\r' || byte == '\n'))
+                receive(0U);
             receive(byte);
             rx_open = byte != '\r' && byte != '\n';
         }
@@ -269,7 +278,7 @@ static void format_row(uint32_t now, const profile_status_t *profile)
     char left[8], right[8], average[8], cj[8];
     int sum = temps->left_c_x10 + temps->right_c_x10;
     int target = mode == REFLOW ? profile->current_target_c_x10 :
-                 mode == BAKE ? settings_get()->hold_target_c_x10 : 0;
+                 mode == BAKE ? control_hold_target() : 0;
     unsigned long elapsed = now - mode_start;
     decimal(left, temps->left_c_x10);
     decimal(right, temps->right_c_x10);

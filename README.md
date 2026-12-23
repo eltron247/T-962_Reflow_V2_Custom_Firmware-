@@ -103,6 +103,30 @@ firmware; see NOTICE and LICENSE.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 
+### Serial run controls
+
+- `reflow` runs the selected profile and displays the live run page. `bake <C> [seconds]` displays
+  MAN HOLD with STOP HOLD selected. Use whole values from 30 to 260 °C and, when supplied, from
+  1 to 43,200 seconds. The timer starts on the first valid oven average within 2 °C of the
+  requested target with a valid, cool cold junction. The supervisor allows up to one hour plus
+  that duration from the start. Omitting seconds leaves the timer off and limits the hold to
+  one hour. The target and timer apply only to that run. START HOLD on the oven still uses the
+  saved target and TIME.
+- A start requires a prior line ending since boot, idle heat, healthy sampled sensors and
+  no active oven edit or latched stop. Commands are case-sensitive and require a complete
+  CR- or LF-terminated line. A gap of 10 seconds in a partial line damages it. A UART
+  overrun reported with a delimiter damages both adjacent lines. Serial starts and stops
+  require release of held buttons before a fresh press can act on the new screen.
+- `stop` ends an active or paused profile or a hold and selects BACK on the resulting page.
+  With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
+  oven's OK button can acknowledge a latched stop. The receive lookahead acts on a complete,
+  clean `stop` even when replies or saves are pending. Its own reply stays in order and any
+  older queued start returns `# error: stopped`.
+- The 512-byte receive ring uses its last slot to mark overflow damage and discards bytes
+  while full. A stop that loses any byte or its delimiter cannot be recognized. Let the
+  queue drain, send CAN then LF to resynchronize, and resend `stop`. The oven's controls
+  remain available. Disconnecting the cable leaves a run under the same supervisor limits.
+
 ## What does not work yet, or is not known
 
 - **All built-in profiles are marked UNTESTED on the preview screen and await qualification.** Their peak setpoints
@@ -113,7 +137,6 @@ firmware; see NOTICE and LICENSE.
   connector's voltage and isolation before connecting anything to it.
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
   timing, the serial port, the sensors and calibration.
-- Serial run controls (`reflow`, `bake`, and `stop`) are pending.
 - The files under docs/ describe the original firmware and have not been updated. Where they differ, this file and the
   code are right.
 

@@ -167,8 +167,8 @@ typedef struct
   uint32_t ok_press_ms;
   bool ok_navigation_overlap;
   bool ok_heat_blocked;
-  bool serial_redraw;
-  bool serial_release;
+  bool redraw_pending;
+  bool wait_button_release;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -298,6 +298,7 @@ static uint8_t UI_GetLastServiceSubPage(uint8_t group);
 static uint8_t UI_FindNextServicePage(uint8_t current_page);
 static uint8_t UI_FindPrevServicePage(uint8_t current_page);
 static void UI_Render(void);
+static void UI_RequestRedraw(bool changed_action);
 static bool UI_IsServicePage(ui_page_t page);
 static void UI_SetServiceMode(bool enabled);
 static bool UI_IsNavigationLocked(const app_status_t *status);
@@ -2362,9 +2363,7 @@ void ui_run_finished(bool bake)
   {
     g_ui.page = (uint8_t)UI_PAGE_RUN;
     g_ui.run_item = (uint8_t)UI_RUN_ITEM_BACK;
-    g_ui.save_message = NULL;
-    g_ui.last_lcd_update_ms = HAL_GetTick();
-    UI_Render();
+    UI_RequestRedraw(true);
   }
 }
 
@@ -2384,22 +2383,46 @@ bool ui_editing(void)
   return g_ui.edit_mode != UI_EDIT_NONE;
 }
 
-static void UI_SerialRedraw(bool changed_action)
+static void UI_RequestRedraw(bool changed_action)
 {
-  g_ui.serial_redraw = true;
+  g_ui.redraw_pending = true;
   if (changed_action)
   {
     g_ui.save_message = NULL;
-    g_ui.serial_release = true;
+    g_ui.wait_button_release = true;
     g_ui.combo_armed = 0U;
     g_ui.combo_start_ms = 0U;
     g_ui.ok_press_ms = HAL_GetTick();
   }
 }
 
+static void UI_ShowRun(bool reflow, bool started)
+{
+  if (reflow)
+  {
+    g_ui.page = started ? UI_PAGE_PROFILE_STATUS : UI_PAGE_PROFILE;
+    g_ui.profile_item = started ? UI_PROFILE_ITEM_START : UI_PROFILE_ITEM_BACK;
+    g_ui.live_graph_cached = false;
+  }
+  else
+  {
+    g_ui.page = UI_PAGE_RUN;
+    g_ui.run_item = started ? UI_RUN_ITEM_START : UI_RUN_ITEM_BACK;
+  }
+}
+
+void ui_serial_run_changed(bool reflow, bool started)
+{
+  /* Serial starts are refused during edits. Keep the selected profile. */
+  g_ui.service_mode = 0U;
+  UI_ShowRun(reflow, started);
+  SafeCopy3(g_ui.last_button, started ? "GO " : reflow ? "ABT" : "STP");
+  UI_RequestRedraw(true);
+}
+
 void ui_serial_settings_changed(void)
 {
-  UI_SerialRedraw(true);
+  UI_RequestRedraw(true);
 }
 
 void ui_serial_profile_changed(uint8_t id, bool selection, bool selected_changed)
@@ -2445,32 +2468,50 @@ void ui_serial_profile_changed(uint8_t id, bool selection, bool selected_changed
     changed_action = redraw = true;
   }
   if (redraw)
-    UI_SerialRedraw(changed_action);
+    UI_RequestRedraw(changed_action);
 }
 
 void ui_task(uint32_t now_ms)
 {
   Buzzer_Update(now_ms);
+  bool down_pressed = ButtonPressed(DOWN_GPIO_Port, DOWN_Pin);
+  bool up_pressed = ButtonPressed(UP_GPIO_Port, UP_Pin);
+  bool ok_pressed = ButtonPressed(OK_START_GPIO_Port, OK_START_Pin);
   const supervisor_stop_t *stop = supervisor_stop();
+  bool stop_changed = stop->cause != STOP_NONE && displayed_stop != stop->cause;
+  if (stop_changed)
+  {
+    UI_AbandonSettingsEdit();
+    UI_AbandonProfileEdit();
+    displayed_stop = stop->cause;
+    stop_ok_armed = false;
+    g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
+                                  .last_change_ms = now_ms};
+  }
+
+  bool ignore_buttons = g_ui.redraw_pending || g_ui.wait_button_release;
+  if (g_ui.wait_button_release)
+  {
+    ButtonUpdate(&g_ui.down, down_pressed, now_ms);
+    ButtonUpdate(&g_ui.up, up_pressed, now_ms);
+    UI_UpdateOkButton(ok_pressed, now_ms, false);
+    g_ui.wait_button_release = down_pressed || up_pressed || ok_pressed ||
+                          g_ui.down.stable_pressed || g_ui.up.stable_pressed || g_ui.ok.stable_pressed ||
+                          now_ms - g_ui.down.last_change_ms < UI_DEBOUNCE_MS ||
+                          now_ms - g_ui.up.last_change_ms < UI_DEBOUNCE_MS ||
+                          now_ms - g_ui.ok.last_change_ms < UI_DEBOUNCE_MS;
+  }
+
   if (stop->cause != STOP_NONE)
   {
-    bool changed = displayed_stop != stop->cause;
-    if (changed)
-    {
-      UI_AbandonSettingsEdit();
-      UI_AbandonProfileEdit();
-      displayed_stop = stop->cause;
-      stop_ok_armed = false;
-      g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
-                                    .last_change_ms = now_ms};
-    }
-    if (changed || (stop->cause == STOP_STUCK && now_ms - stop_beep_ms >= 3000U))
+    g_ui.redraw_pending = false;
+    if (stop_changed || (stop->cause == STOP_STUCK && now_ms - stop_beep_ms >= 3000U))
     {
       stop_beep_ms = now_ms;
       Buzzer_Play(3U, BUZZER_SHORT_MS);
     }
 
-    bool pressed = UI_UpdateOkButton(ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms, false);
+    bool pressed = !ignore_buttons && UI_UpdateOkButton(ok_pressed, now_ms, false);
     if (!g_ui.ok.stable_pressed)
       stop_ok_armed = true;
     if (pressed && stop_ok_armed && supervisor_acknowledge())
@@ -2478,14 +2519,14 @@ void ui_task(uint32_t now_ms)
       displayed_stop = STOP_NONE;
       g_ui.page = (uint8_t)UI_PAGE_HOME;
       g_ui.edit_mode = UI_EDIT_NONE;
-      g_ui.serial_release = g_ui.serial_redraw = false;
+      g_ui.wait_button_release = g_ui.redraw_pending = false;
       g_ui.combo_armed = 0U;
       g_ui.combo_start_ms = 0U;
       memset(&g_ui.down, 0, sizeof g_ui.down);
       memset(&g_ui.up, 0, sizeof g_ui.up);
       UI_Render();
     }
-    else if (changed || stop_ready != stop->ready)
+    else if (stop_changed || stop_ready != stop->ready)
     {
       stop_ready = stop->ready;
       UI_RenderStop(stop);
@@ -2494,32 +2535,6 @@ void ui_task(uint32_t now_ms)
   }
 
   const app_status_t *status = app_get_status();
-  bool down_pressed = ButtonPressed(DOWN_GPIO_Port, DOWN_Pin);
-  bool up_pressed = ButtonPressed(UP_GPIO_Port, UP_Pin);
-  bool ok_pressed = ButtonPressed(OK_START_GPIO_Port, OK_START_Pin);
-  if (g_ui.serial_redraw || g_ui.serial_release)
-  {
-    if (g_ui.serial_release)
-    {
-      ButtonUpdate(&g_ui.down, down_pressed, now_ms);
-      ButtonUpdate(&g_ui.up, up_pressed, now_ms);
-      UI_UpdateOkButton(ok_pressed, now_ms, false);
-      g_ui.serial_release = down_pressed || up_pressed || ok_pressed ||
-                            g_ui.down.stable_pressed || g_ui.up.stable_pressed || g_ui.ok.stable_pressed ||
-                            now_ms - g_ui.down.last_change_ms < UI_DEBOUNCE_MS ||
-                            now_ms - g_ui.up.last_change_ms < UI_DEBOUNCE_MS ||
-                            now_ms - g_ui.ok.last_change_ms < UI_DEBOUNCE_MS;
-    }
-    if (g_ui.serial_redraw)
-    {
-      g_ui.serial_redraw = false;
-      g_ui.last_lcd_update_ms = now_ms;
-      UI_Render();
-      return;
-    }
-    if (g_ui.serial_release)
-      return;
-  }
   /* Remember overlap from the first raw sample of OK through its debounce. */
   if (!g_ui.ok.stable_pressed && !g_ui.ok.last_sample_pressed)
     g_ui.ok_navigation_overlap = false;
@@ -2557,6 +2572,9 @@ void ui_task(uint32_t now_ms)
     if (!show_pause)
       g_ui.profile_item = UI_PROFILE_ITEM_BACK;
   }
+
+  if (ignore_buttons)
+    goto refresh;
 
   if (combo_pressed && (nav_locked == 0U))
   {
@@ -3142,7 +3160,7 @@ void ui_task(uint32_t now_ms)
         else if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
         {
           app_toggle_heat_force(now_ms);
-          g_ui.run_item = (uint8_t)UI_RUN_ITEM_BACK;
+          UI_ShowRun(false, false);
           SafeCopy3(g_ui.last_button, "STP");
           Buzzer_BeepCount(2U);
         }
@@ -3156,7 +3174,7 @@ void ui_task(uint32_t now_ms)
         else if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_START)
         {
           app_toggle_heat_force(now_ms);
-          g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
+          UI_ShowRun(false, true);
           SafeCopy3(g_ui.last_button, "GO ");
           Buzzer_BeepCount(2U);
         }
@@ -3195,8 +3213,7 @@ void ui_task(uint32_t now_ms)
           else
           {
             app_abort_profile();
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE;
-            g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_BACK;
+            UI_ShowRun(true, false);
             SafeCopy3(g_ui.last_button, "ABT");
             Buzzer_BeepCount(2U);
           }
@@ -3213,8 +3230,7 @@ void ui_task(uint32_t now_ms)
           app_toggle_profile(now_ms);
           if ((was_active == 0U) && (app_get_status()->profile_active != 0U))
           {
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE_STATUS;
-            g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
+            UI_ShowRun(true, true);
           }
           else if ((was_active != 0U) && (app_get_status()->profile_active == 0U))
           {
@@ -3238,6 +3254,7 @@ void ui_task(uint32_t now_ms)
     }
   }
 
+refresh:
   if ((g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS) && (status->profile_active == 0U) && (nav_locked == 0U))
   {
     if (status->profile_completed != 0U)
@@ -3253,10 +3270,11 @@ void ui_task(uint32_t now_ms)
     UI_Render();
   }
 
-  if ((now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS ||
+  if (g_ui.redraw_pending || (now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS ||
       (render_live && g_ui.page == UI_PAGE_PROFILE_STATUS))
   {
     g_ui.last_lcd_update_ms = now_ms;
+    g_ui.redraw_pending = false;
     UI_Render();
   }
 }

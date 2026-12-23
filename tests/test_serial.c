@@ -1,12 +1,14 @@
 #include "app.h"
 #include "commands.h"
 #include "control.h"
+#include "sensors.h"
 #include "ui.h"
 #include "serial_log.h"
 #include "settings.h"
 #include "storage.h"
 #include "test.h"
 #include <ctype.h>
+#include <regex.h>
 
 #define HEADER "# Time, Temp0, Temp1, Temp2, Temp3, Set, Actual, Heat, Fan, ColdJ, Mode"
 #define START "Starting reflow with profile: "
@@ -523,6 +525,8 @@ static void ready(void)
 static void expect_reply(const char *expected)
 {
     passes(25);
+    if (strcmp(wire, expected))
+        fprintf(stderr, "Expected [%s], received [%s]\n", expected, wire);
     CHECK(!strcmp(wire, expected));
     CHECK(serial_rx_pending() == 0);
     clear_wire();
@@ -552,7 +556,7 @@ static void line_rules(void)
     send("\r\n\n");
     expect_reply("");
 
-    send("Help\n help\nhelp \nhelp ?\nhelp  ?\n??\nbake 150 60\n");
+    send("Help\n help\nhelp \nhelp ?\nhelp  ?\n??\nBake 150 60\n");
     expect_reply(UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN);
     for (unsigned i = 0; i < 250; ++i)
         send("x");
@@ -629,10 +633,7 @@ static void rx_overrun_and_full(void)
     send("help");
     rx('\r', USART_SR_RXNE | USART_SR_ORE);
     send("\n");
-    passes(45);
-    CHECK(!strncmp(wire, help_reply, sizeof help_reply - 1));
-    CHECK(!strcmp(wire + sizeof help_reply - 1, DAMAGED));
-    clear_wire();
+    expect_reply(DAMAGED DAMAGED);
 
     send("help");
     rx('\n', USART_SR_ORE);
@@ -752,95 +753,133 @@ static void cadence_pass(void)
     CHECK(host_tick == now);
     CHECK(host_adc_polls - before == (now % 250U == 0 ? 3U : 0U));
     CHECK(IWDG->KR == (now % 250U == 0 ? 0xAAAAU : 0U));
-    CHECK(!output(HEAT_CTRL_Pin) && !app_get_status()->heat_output_on);
     drain();
 }
 
 static void seeded_lines(void)
 {
     ready();
-    uint8_t flash[sizeof host_flash], eeprom[sizeof host_eeprom];
-    unsigned writes = host_flash_programs, erases = host_flash_erases, heat = host_heat_on_writes;
-    unsigned rows = 0;
-    settings_data_t settings;
-    memcpy(flash, host_flash, sizeof flash);
+    send("quiet\n");
+    expect_reply("# quiet on\n# ok\n");
+    send("setting 4 0\nname profile 1 CUSTOM 1\n");
+    expect_reply("# ok\n# ok\n");
+    regex_t bake;
+    CHECK(!regcomp(&bake, "^bake ([0-9]+)( ([0-9]+))?$", REG_EXTENDED));
+
+    const char *const seeds[] = {"reflow", "bake 150 60", "bake 30", "stop",
+                                "setting 4 0", "setting 4 1", "name profile 1 abc", "?"};
+    unsigned starts = 0, heated = 0, stops = 0, writes = 0;
+    uint8_t eeprom[sizeof host_eeprom];
+    uint8_t flash[sizeof host_flash];
     memcpy(eeprom, host_eeprom, sizeof eeprom);
-    memcpy(&settings, settings_get(), sizeof settings);
 
     for (unsigned i = 0; i < 4096; ++i) {
-        const char *expected = UNKNOWN;
-        const char *base = "bake 150 60";
-        unsigned index = random_word() % strlen(base);
-        unsigned mutation = random_word() % 8;
-        switch (mutation) {
-        case 0: /* Valid diagnostic command among the mutations. */
-            send("?");
-            expected = help_reply;
-            break;
-        case 1: /* Lost or substituted character without status flags. */
-        case 2:
-            for (unsigned j = 0; base[j]; ++j) {
-                if (j != index)
-                    rx((uint8_t)base[j], USART_SR_RXNE);
-                else if (mutation == 2)
-                    send("x");
-            }
-            break;
-        case 3: /* Cut text or merge with a neighbouring command. */
-            for (unsigned j = 0; j <= index; ++j)
-                rx((uint8_t)base[j], USART_SR_RXNE);
-            if (random_word() & 1U)
-                send("help");
-            break;
-        case 4:
-            send("hel");
-            rx('p', USART_SR_RXNE | (1U << (random_word() % 4)));
-            expected = DAMAGED;
-            break;
-        case 5:
-            send("help");
-            rx((uint8_t)(0x7FU + random_word() % 129U), USART_SR_RXNE);
-            expected = DAMAGED;
-            break;
-        case 6:
-            for (unsigned j = 0, len = 251U + random_word() % 250U; j < len; ++j)
-                rx((uint8_t)(' ' + random_word() % 95U), USART_SR_RXNE);
-            expected = LONG;
-            break;
-        case 7:
-            rx('\n', 1U << (random_word() % 4));
-            expected = DAMAGED;
-            break;
+        unsigned seed = random_word() % (sizeof seeds / sizeof seeds[0]);
+        char bytes[252];
+        strcpy(bytes, seeds[seed]);
+        unsigned length = strlen(bytes);
+        unsigned at = random_word() % length;
+        uint32_t fault = 0;
+        switch (random_word() % 10U) {
+        case 0: memmove(bytes + at, bytes + at + 1U, length - at); break;
+        case 1: bytes[at] = 'x'; break;
+        case 2: bytes[at + 1U] = '\0'; break;
+        case 3: strcat(bytes, "help"); break;
+        case 4: fault = 1U << (random_word() % 4U); break;
+        case 5: bytes[at] = (char)(0x7FU + random_word() % 129U); break;
+        case 6: memset(bytes, 'x', 251); bytes[251] = '\0'; break;
+        default: break;
         }
-        if (random_word() & 1U)
-            cadence_pass();
+        length = strlen(bytes);
+        if (fault)
+            at %= length;
+
+        regmatch_t match[4];
+        bool start = !fault && !strcmp(bytes, "reflow");
+        if (!fault && !regexec(&bake, bytes, 4, match, 0)) {
+            unsigned long target = strtoul(bytes + match[1].rm_so, NULL, 10);
+            unsigned long seconds = match[3].rm_so < 0 ? 1U :
+                                    strtoul(bytes + match[3].rm_so, NULL, 10);
+            start = target >= 30U && target <= 260U && seconds >= 1U && seconds <= 43200U;
+        }
+        bool stop_trial = seed == 3;
+        bool valid_stop = !fault && !strcmp(bytes, "stop");
+        if (stop_trial) {
+            send("bake 150\n");
+            for (unsigned pass = 0; pass < 26; ++pass)
+                cadence_pass();
+            CHECK(output(HEAT_CTRL_Pin));
+            clear_wire();
+        }
+
+        settings_data_t expected = *settings_get();
+        bool setting = !fault && (!strcmp(bytes, "setting 4 0") || !strcmp(bytes, "setting 4 1"));
+        bool changes = setting && expected.display_units_f != bytes[10] - '0';
+        if (setting)
+            expected.display_units_f = bytes[10] - '0';
+        profile_t slots[PROFILE_CUSTOM_SLOTS];
+        for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot)
+            slots[slot] = *profiles_get_by_id(PROFILE_BUILTIN_COUNT + slot);
+        const char prefix[] = "name profile 1 ";
+        if (!fault && !strncmp(bytes, prefix, sizeof prefix - 1U)) {
+            const char *name = bytes + sizeof prefix - 1U;
+            bool printable = *name && strlen(name) <= PROFILE_NAME_LENGTH;
+            for (const char *c = name; *c; ++c)
+                printable &= (unsigned char)*c >= ' ' && (unsigned char)*c <= '~';
+            if (printable && strcmp(slots[0].name, name)) {
+                memset(slots[0].name, 0, sizeof slots[0].name);
+                strcpy(slots[0].name, name);
+                changes = true;
+            }
+        }
+        memcpy(flash, host_flash, sizeof flash);
+        unsigned erases = host_flash_erases, programs = host_flash_programs;
+        unsigned before = host_heat_on_writes;
+        for (unsigned j = 0; j < length; ++j) {
+            rx((uint8_t)bytes[j], USART_SR_RXNE | (j == at ? fault : 0));
+            if (j == at && (random_word() & 1U)) {
+                cadence_pass();
+                CHECK(app_get_status()->control_enabled == stop_trial);
+            }
+        }
         send(random_word() & 1U ? "\r\n" : "\n");
-        const char *next = expected;
-        for (unsigned pass = 0; pass < 24; ++pass)
+        for (unsigned pass = 0; pass < 32; ++pass) {
             cadence_pass();
-        for (char *p = wire; *p;) {
-            char *end = strchr(p, '\n');
-            CHECK(end && end != p);
-            if (*p == '#') {
-                size_t length = (size_t)(end + 1 - p);
-                CHECK(!strncmp(p, next, length));
-                next += length;
-            } else {
-                *end = '\0';
-                parse_row(p, NULL);
-                ++rows;
-            }
-            p = end + 1;
+            bool active = app_get_status()->control_enabled || profiles_get_status()->active;
+            if (active || output(HEAT_CTRL_Pin))
+                CHECK(start || (stop_trial && !valid_stop));
         }
-        CHECK(!*next && !serial_rx_pending());
-        CHECK_BYTES(settings_get(), &settings, sizeof settings);
-        CHECK_BYTES(host_flash, flash, sizeof flash);
+        CHECK(app_get_status()->control_enabled == (start || (stop_trial && !valid_stop)));
+        if (start) {
+            ++starts;
+            heated += host_heat_on_writes > before;
+        } else if (!stop_trial) {
+            CHECK(host_heat_on_writes == before);
+        }
+        stops += valid_stop;
+        writes += changes;
+        CHECK(!serial_rx_pending());
+        CHECK_BYTES(settings_get(), &expected, sizeof expected);
+        for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot)
+            CHECK_BYTES(profiles_get_by_id(PROFILE_BUILTIN_COUNT + slot), &slots[slot], sizeof slots[slot]);
+        CHECK(host_flash_erases == erases + changes);
+        CHECK((host_flash_programs != programs) == changes);
+        if (!changes)
+            CHECK_BYTES(host_flash, flash, sizeof flash);
         CHECK_BYTES(host_eeprom, eeprom, sizeof eeprom);
-        CHECK(host_flash_programs == writes && host_flash_erases == erases && !host_eeprom_writes);
-        CHECK(host_heat_on_writes == heat);
-        CHECK(rows == host_tick / 1000U);
+        CHECK(!host_eeprom_writes && supervisor_stop()->cause == STOP_NONE);
         clear_wire();
+
+        if (start || (stop_trial && !valid_stop)) {
+            send("stop\n");
+            for (unsigned pass = 0; pass < 3; ++pass)
+                cadence_pass();
+            CHECK(!output(HEAT_CTRL_Pin) && !app_get_status()->control_enabled);
+            clear_wire();
+        }
     }
+    CHECK(starts > 400 && heated > 200 && stops > 100 && writes > 100);
+    regfree(&bake);
 }
 
 static void diagnostics(void)
@@ -1745,6 +1784,557 @@ static void write_stop_precedence(void)
     CHECK(host_lcd_writes == lcd && !strcmp(wire, "# stop OVERTEMP LEFT\n# ok\n"));
 }
 
+static void run_command(const char *input, const char *terminator)
+{
+    send(input);
+    for (unsigned i = 0; i < 65U && !strstr(wire, terminator); ++i)
+        passes(1);
+    CHECK(strstr(wire, terminator));
+    passes(1); /* Consume an optional LF after the CR terminator. */
+    CHECK(!serial_rx_pending());
+    clear_wire();
+}
+
+static void serial_cycles(unsigned count)
+{
+    while (count--) {
+        task_at(host_tick + 250U);
+        drain();
+        clear_wire();
+    }
+}
+
+static void oven_temperature(int target)
+{
+    uint16_t adc = (uint16_t)(((target - 250) * 1000 / 1814 * 4095 + 3299) / 3300);
+    host_adc[0] = host_adc[2] = adc;
+    host_adc[6] = 1992;
+    sensors_filter_reset();
+}
+
+static void serial_start_guards(void)
+{
+    ready();
+    command("bake 150\n", "# error: first line\n");
+    ready();
+    command("reflow\n", "# error: first line\n");
+    command(" reflow\nreflow \nreflow now\nREFLOW\n", UNKNOWN UNKNOWN UNKNOWN UNKNOWN);
+    const char *invalid[] = {"bake 29\n", "bake 261\n", "bake 150.0\n", "bake +150\n",
+        "bake  150\n", "bake 150 \n", "bake 150 0\n", "bake 150 43201\n", "bake 150 1.0\n",
+        "bake 150 +1\n", "bake 150 1 \n", "bake 150 1 2\n", "bake 99999999999\n",
+        "bake 150 99999999999\n", "bake 150  1\n"};
+    unsigned heat = host_heat_on_writes;
+    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        command(invalid[i], "# error: invalid bake\n");
+        serial_cycles(1);
+        CHECK(!app_get_status()->control_enabled && host_heat_on_writes == heat);
+    }
+
+    const unsigned channels[] = {0, 2, 6};
+    const char *errors[] = {"# error: invalid left probe\n", "# error: invalid right probe\n",
+                            "# error: invalid cold junction\n"};
+    for (unsigned i = 0; i < 3U; ++i) {
+        host_adc_fail[channels[i]] = 1;
+        serial_cycles(1);
+        command("reflow\n", errors[i]);
+        command("bake 150\n", errors[i]);
+        host_adc_fail[channels[i]] = 0;
+        serial_cycles(1);
+    }
+    host_adc[6] = 450;
+    serial_cycles(1);
+    command("bake 150\n", "# error: cold junction too hot\n");
+    oven_temperature(250);
+    serial_cycles(1);
+    CHECK(host_heat_on_writes == heat);
+
+    /* Heat pin independently high, even with no run state. */
+    GPIOC->ODR |= HEAT_CTRL_Pin;
+    command("bake 150\n", "# error: running\n");
+    GPIOC->ODR &= ~HEAT_CTRL_Pin;
+    run_command("bake 260 43200\r\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin) && app_get_status()->bake_warming_up);
+    command("reflow\nbake 30 1\n", "# error: running\n# error: running\n");
+    run_command("stop\r", "# ok\n");
+    CHECK(!output(HEAT_CTRL_Pin));
+
+    /* A hot valid probe latches immediately, including in standby. */
+    oven_temperature(2850);
+    serial_cycles(1);
+    CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
+    oven_temperature(250);
+    serial_cycles(1);
+    CHECK(supervisor_stop()->ready);
+    command("bake 150\nreflow\n", "# error: stop OVERTEMP LEFT\n# error: stop OVERTEMP LEFT\n");
+    command("reflow\nstop\n", "# error: stopped\n# ok\n");
+    CHECK(supervisor_stop()->cause == STOP_OVERTEMP && supervisor_stop()->ready);
+}
+
+static void serial_bake_target(void)
+{
+    ready();
+    command("setting 1 2\n", "# ok\n");
+    settings_data_t saved = *settings_get();
+    uint8_t flash[sizeof host_flash];
+    memcpy(flash, host_flash, sizeof flash);
+    unsigned writes = host_flash_programs, erases = host_flash_erases;
+
+    oven_temperature(1000);
+    serial_cycles(1);
+    run_command("bake 150 3\n", "# ok\n");
+    CHECK(app_get_status()->control_target_display_x10 == 1500);
+    CHECK(app_get_status()->bake_warming_up);
+    serial_cycles(1);
+    CHECK(control_get_status()->target_c_x10 == 1500 && output(HEAT_CTRL_Pin));
+    send("values\n");
+    passes(4);
+    CHECK(strstr(wire, "set 150.0 heat 255 fan 0 mode BAKE"));
+    clear_wire();
+    task_at(host_tick + 750U);
+    drain();
+    CHECK(strstr(wire, ",150,") && strstr(wire, ",BAKE\n"));
+    clear_wire();
+    CHECK(app_get_status()->bake_warming_up && !app_get_status()->bake_remaining_s);
+
+    oven_temperature(1470);
+    serial_cycles(1);
+    CHECK(app_get_status()->bake_warming_up);
+    oven_temperature(1490);
+    serial_cycles(1);
+    CHECK(!app_get_status()->bake_warming_up && app_get_status()->bake_remaining_s == 3U);
+    CHECK(output(HEAT_CTRL_Pin));
+    serial_cycles(11);
+    CHECK(app_get_status()->bake_remaining_s == 1U && output(HEAT_CTRL_Pin));
+    GPIOB->IDR &= ~OK_START_Pin; /* A press intended for STOP HOLD at countdown expiry. */
+    serial_cycles(1);
+    CHECK(!app_get_status()->control_enabled && !output(HEAT_CTRL_Pin));
+    CHECK(host_lcd[6][127] == 0xff); /* BACK on the idle MAN HOLD page. */
+    CHECK(control_hold_target() == saved.hold_target_c_x10);
+    serial_cycles(1);
+    CHECK(host_lcd[6][127] == 0xff);
+    serial_button(OK_START_Pin, false);
+
+    oven_temperature(750);
+    serial_cycles(2); /* The held OK also restarts the ordinary START guard. */
+    serial_tap(UP_Pin); /* BACK to START HOLD. */
+    serial_tap(OK_START_Pin);
+    serial_cycles(1);
+    CHECK(control_get_status()->target_c_x10 == saved.hold_target_c_x10);
+    CHECK(app_get_status()->bake_remaining_s == 120U);
+    run_command("stop\n", "# ok\n");
+
+    run_command("bake 150\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(!app_get_status()->bake_warming_up && !app_get_status()->bake_remaining_s);
+    CHECK(output(HEAT_CTRL_Pin));
+    host_adc_fail[0] = 1;
+    serial_cycles(1);
+    CHECK(!output(HEAT_CTRL_Pin) && control_get_status()->enabled);
+    serial_cycles(2);
+    CHECK(supervisor_stop()->cause == STOP_PROBE && !control_get_status()->enabled);
+    CHECK(control_hold_target() == saved.hold_target_c_x10);
+    CHECK_BYTES(settings_get(), &saved, sizeof saved);
+    CHECK_BYTES(host_flash, flash, sizeof flash);
+    CHECK(host_flash_programs == writes && host_flash_erases == erases);
+}
+
+static void serial_bake_limits(void)
+{
+    for (unsigned timed = 0; timed <= 1; ++timed) {
+        ready();
+        command("setting 1 2\n", "# ok\n");
+        oven_temperature(1700);
+        serial_cycles(1);
+        run_command(timed ? "bake 150 60\n" : "bake 150\n", "# ok\n");
+        uint32_t deadline = host_tick + 3600000U + timed * 60000U;
+        while (host_tick + 250U < deadline && supervisor_stop()->cause == STOP_NONE) {
+            serial_cycles(1);
+            CHECK(control_get_status()->enabled && !output(HEAT_CTRL_Pin));
+            CHECK(app_get_status()->bake_warming_up == timed);
+        }
+        CHECK(host_tick + 250U == deadline && supervisor_stop()->cause == STOP_NONE);
+        serial_cycles(1);
+        CHECK(supervisor_stop()->cause == STOP_TIME && !control_get_status()->enabled);
+    }
+
+    ready();
+    command("\nsetting 1 2\n", "# ok\n");
+    oven_temperature(250);
+    serial_cycles(1);
+    run_command("bake 30 1\n", "# ok\n");
+    oven_temperature(650);
+    serial_cycles(1);
+    /* A 75 C saved target must not raise this 30 C run's safety ceiling. */
+    CHECK(supervisor_stop()->cause == STOP_ABOVE_TARGET && !output(HEAT_CTRL_Pin));
+
+    ready();
+    oven_temperature(2600);
+    serial_cycles(1);
+    run_command("\nbake 260 43200\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(app_get_status()->bake_remaining_s == 43200U);
+}
+
+static void serial_bake_damaged(void)
+{
+    static const char bake[] = "bake 150 60\n";
+    const uint32_t faults[] = {USART_SR_PE, USART_SR_FE, USART_SR_NE, USART_SR_ORE};
+    ready();
+    command("quiet\n", "# quiet on\n# ok\n");
+    unsigned heat = host_heat_on_writes;
+    for (unsigned cut = 0; cut < sizeof bake - 1U; ++cut) {
+        for (unsigned finish = 0; finish < 2U; ++finish) {
+            if (!cut && finish)
+                continue; /* With zero bytes received there is no stale partial line. */
+            for (unsigned i = 0; i < cut; ++i)
+                rx(bake[i], USART_SR_RXNE);
+            passes(1);
+            serial_cycles(40);
+            CHECK(!app_get_status()->control_enabled && host_heat_on_writes == heat);
+            send(finish ? bake + cut : "\x18\n");
+            expect_reply(DAMAGED);
+            serial_cycles(1);
+            CHECK(!app_get_status()->control_enabled && host_heat_on_writes == heat);
+        }
+    }
+    for (unsigned f = 0; f < sizeof faults / sizeof faults[0]; ++f) {
+        for (unsigned pos = 0; pos < sizeof bake - 1U; ++pos) {
+            for (unsigned i = 0; i < sizeof bake - 1U; ++i)
+                rx(bake[i], USART_SR_RXNE | (i == pos ? faults[f] : 0));
+            if (pos == sizeof bake - 2U)
+                send("\n"); /* Resynchronize after a lost delimiter or ORE marker. */
+            expect_reply(faults[f] == USART_SR_ORE && pos == sizeof bake - 2U ?
+                         DAMAGED DAMAGED : DAMAGED);
+            serial_cycles(1);
+            CHECK(!app_get_status()->control_enabled && host_heat_on_writes == heat);
+        }
+    }
+
+    run_command(bake, "# ok\n");
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin) && app_get_status()->bake_warming_up);
+    serial_cycles(40); /* Simulated unplug with no RX events. */
+    CHECK(output(HEAT_CTRL_Pin) && app_get_status()->control_enabled);
+    run_command("stop\n", "# ok\n");
+    CHECK(!output(HEAT_CTRL_Pin) && !app_get_status()->control_enabled);
+}
+
+static void serial_stop_backpressure(void)
+{
+    ready();
+    command("quiet\n", "# quiet on\n# ok\n");
+    run_command("bake 150\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin));
+    host_usart_stall(true);
+    send("backup\n");
+    for (unsigned i = 0; i < 20U; ++i)
+        task_at(host_tick);
+    send("bake 30\nreflow\nstop\r\nbake 31\n");
+    unsigned heat = host_heat_on_writes;
+    task_at(host_tick + 250U);
+    CHECK(!output(HEAT_CTRL_Pin) && !app_get_status()->control_enabled);
+    CHECK(host_heat_on_writes == heat);
+    CHECK(serial_rx_pending() == sizeof "bake 30\nreflow\nstop\r\nbake 31\n" - 1U);
+    host_usart_stall(false);
+    passes(60);
+    CHECK(strstr(wire, "name profile 8 CUSTOM 8\n# ok\n"
+                       "# error: stopped\n# error: stopped\n# ok\n" HEADER "\n# ok\n"));
+    CHECK(control_get_status()->enabled && control_hold_target() == 310);
+    clear_wire();
+    run_command("stop\n", "# ok\n");
+
+    /* A late write is still pending when a local hold starts between passes. */
+    uint32_t cycle = host_tick + 250U;
+    task_at(cycle);
+    task_at(cycle + 90U);
+    drain();
+    clear_wire();
+    send("setting 1 5\n");
+    passes(2);
+    CHECK(!wire_len && settings_get()->bake_minutes != 5U);
+    app_toggle_heat_force(host_tick);
+    CHECK(control_get_status()->enabled);
+    send("stop\n");
+    passes(1);
+    CHECK(!strstr(wire, "# ok\n") && !control_get_status()->enabled && settings_get()->bake_minutes != 5U);
+    task_at(cycle + 250U);
+    drain();
+    passes(5);
+    CHECK(settings_get()->bake_minutes == 5U && strstr(wire, "# ok\n# ok\n"));
+}
+
+static void serial_stop_integrity(void)
+{
+    ready();
+    app_toggle_heat_force(host_tick);
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin));
+    run_command("stop\n", "# ok\n"); /* The first-line guard applies only to start. */
+    CHECK(!output(HEAT_CTRL_Pin) && !control_get_status()->enabled);
+    run_command("\nbake 150\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin));
+    unsigned heat = host_heat_on_writes;
+    send("sto");
+    passes(1);
+    CHECK(output(HEAT_CTRL_Pin) && !wire_len);
+    serial_cycles(40);
+    command("p\n", DAMAGED);
+    command("STOP\n stop\nstop \nstopx\nstop\x18\n", UNKNOWN UNKNOWN UNKNOWN UNKNOWN DAMAGED);
+    send("sto");
+    rx('p', USART_SR_RXNE | USART_SR_NE);
+    command("\n", DAMAGED);
+    CHECK(output(HEAT_CTRL_Pin) && host_heat_on_writes > heat);
+
+    /* Use all 508 ordinary slots before the final bytes of "stop". */
+    for (unsigned i = 0; i < 507U; ++i)
+        send("x");
+    send("\nstop\n");
+    CHECK(serial_rx_pending() == 512U);
+    expect_reply(LONG);
+    CHECK(output(HEAT_CTRL_Pin));
+    command("\n", DAMAGED);
+    CHECK(output(HEAT_CTRL_Pin));
+    run_command("stop\n", "# ok\n");
+    CHECK(!output(HEAT_CTRL_Pin));
+
+    /* The ordered copy of a previously scanned stop has no second effect. */
+    host_usart_stall(true);
+    send("backup\nstop\n");
+    task_at(host_tick);
+    CHECK(!control_get_status()->enabled);
+    app_toggle_heat_force(host_tick);
+    host_usart_stall(false);
+    passes(60);
+    CHECK(control_get_status()->enabled && strstr(wire, "# ok\n# ok\n"));
+}
+
+static void hold_service_chord(void)
+{
+    serial_button(UP_Pin | DOWN_Pin, true);
+    for (unsigned i = 0; i < 5U; ++i) {
+        task_at(host_tick + 250U);
+        drain();
+    }
+    serial_button(UP_Pin | DOWN_Pin, false);
+}
+
+static void check_run_page(bool reflow)
+{
+    if (reflow) {
+        /* The first pixel of ABORT on the live page, selected or plain. */
+        CHECK(host_lcd[6][96] == 0x7e || host_lcd[6][96] == 0x81);
+    } else {
+        CHECK(host_lcd[4][127] == 0xff && host_lcd[4][12] == (uint8_t)~0x46U);
+        CHECK(host_lcd[6][127] == 0); /* STOP HOLD is highlighted, BACK is absent. */
+    }
+}
+
+static void check_back_selected(bool reflow)
+{
+    CHECK(host_lcd[6][127] == 0xff);
+    CHECK(host_lcd[6][reflow ? 96 : 90] == (uint8_t)~0x7fU); /* BACK. */
+    if (reflow)
+        CHECK(host_lcd[6][0] == 0x46); /* START is unselected. */
+}
+
+static void page_setup(const char *path)
+{
+    ready();
+    command("select profile 0\n", "Selected profile 0: SN63PB37\n# ok\n");
+    serial_cycles(1);
+    for (; *path; ++path) {
+        switch (*path) {
+        case 'o': serial_tap(OK_START_Pin); break;
+        case 'd': serial_tap(DOWN_Pin); break;
+        case 'u': serial_tap(UP_Pin); break;
+        case 's': hold_service_chord(); break;
+        case 'c':
+            run_command("select profile 5\n", "# ok\n");
+            serial_cycles(1);
+            break;
+        case 'g':
+            run_command("import profile 1 1,1\n", "# ok\n");
+            run_command("reflow\n", "# ok\n");
+            serial_cycles(42);
+            CHECK(profiles_get_status()->completed && host_lcd[0][0] == 0x7f); /* PK */
+            break;
+        case 'r': run_command("reflow\n", "# ok\n"); break;
+        case 'b': run_command("bake 150\n", "# ok\n"); break;
+        case 'f': /* Acknowledgeable latched stop. */
+            oven_temperature(2850);
+            serial_cycles(1);
+            oven_temperature(250);
+            serial_cycles(1);
+            CHECK(supervisor_stop()->ready && host_lcd[0][0] == 0x46); /* STOP */
+            break;
+        default: CHECK(false);
+        }
+        clear_wire();
+    }
+}
+
+static void serial_start_pages(void)
+{
+    static const struct {
+        const char *route;
+        const char *refusal;
+    } pages[] = {
+        {"", NULL}, {"o", NULL}, {"oo", NULL}, /* Home, built-ins, profile preview */
+        {"co", NULL}, {"coo", NULL}, {"coodo", NULL}, /* Custom list, menu, editor */
+        {"coodoo", "# error: editing\n"}, {"coododo", "# error: editing\n"},
+        {"coododdo", "# error: editing\n"}, /* Editor POINT, TEMP and TIME edits */
+        {"uo", NULL}, {"uoo", "# error: editing\n"}, {"uodo", "# error: editing\n"},
+        {"cg", NULL}, {"cgd", NULL}, /* Actual and planned summary graphs */
+        {"r", "# error: running\n"}, {"b", "# error: running\n"},
+        {"f", "# error: stop OVERTEMP LEFT\n"},
+        {"s", NULL}, {"so", NULL}, /* Service and diagnostics */
+        {"sdo", NULL}, {"sdod", NULL}, {"sdodd", NULL}, {"sdoddd", NULL}, {"sdodddd", NULL},
+        {"sdodo", "# error: editing\n"}, {"sdoddo", "# error: editing\n"},
+        {"sdodddo", "# error: editing\n"}, {"sdoddddo", "# error: editing\n"},
+        {"sddo", NULL}, {"sddod", NULL}, /* Service control and fan */
+        {"sdddo", NULL}, {"sdddod", NULL}, {"sdddodd", NULL}, {"sdddoddd", NULL},
+        {"sdddodddd", NULL}, {"sdddoddddd", NULL}, {"sdddodddddd", NULL}, {"sdddoddddddd", NULL},
+        {"sdddoo", "# error: editing\n"}, {"sdddodo", "# error: editing\n"},
+        {"sdddoddo", "# error: editing\n"}, {"sdddodddo", "# error: editing\n"},
+        {"sdddoddddo", "# error: editing\n"}, {"sdddodddddo", "# error: editing\n"},
+        {"sdddoddddddo", "# error: editing\n"}, {"sdddodddddddo", "# error: editing\n"},
+        {"sddddo", NULL}, /* Factory reset confirmation */
+    };
+    const uint16_t buttons[] = {OK_START_Pin, UP_Pin, DOWN_Pin, UP_Pin | DOWN_Pin};
+    for (unsigned p = 0; p < sizeof pages / sizeof pages[0]; ++p) {
+        for (unsigned mode = 0; mode < 2U; ++mode) {
+            for (unsigned key = 0; key < sizeof buttons / sizeof buttons[0]; ++key) {
+                page_setup(pages[p].route);
+                bool editing = pages[p].refusal && !strcmp(pages[p].refusal, "# error: editing\n");
+                CHECK(ui_editing() == editing);
+                const char *input = mode ? "reflow\n" : "bake 150\n";
+                bool was_active = control_get_status()->enabled;
+                if (was_active)
+                    check_run_page(profiles_get_status()->active);
+                settings_data_t saved = *settings_get();
+                unsigned writes = host_flash_programs, erases = host_flash_erases;
+                GPIOB->IDR &= ~buttons[key];
+                task_at(host_tick + 10U); /* Key is already down, debounce is in flight. */
+                drain();
+                clear_wire();
+                if (pages[p].refusal) {
+                    command(input, pages[p].refusal);
+                    if (editing)
+                        command("stop\n", "# ok\n");
+                    CHECK(ui_editing() == editing);
+                    CHECK(control_get_status()->enabled == was_active);
+                    serial_button(buttons[key], false);
+                    if (editing) {
+                        serial_tap(OK_START_Pin);
+                        CHECK(!ui_editing());
+                    } else if (supervisor_stop()->cause != STOP_NONE) {
+                        serial_tap(OK_START_Pin);
+                        CHECK(supervisor_stop()->cause == STOP_NONE);
+                    } else {
+                        check_run_page(profiles_get_status()->active);
+                        serial_tap(OK_START_Pin);
+                        CHECK(!profiles_get_status()->active || profiles_get_status()->paused);
+                    }
+                    continue;
+                }
+
+                run_command(input, "# ok\n");
+                CHECK(control_get_status()->enabled && profiles_get_status()->active == !!mode);
+                check_run_page(mode);
+                uint8_t actions[128];
+                memcpy(actions, host_lcd[6], sizeof actions);
+                unsigned lcd = host_lcd_writes;
+                host_adc[0] = host_adc[2] = 60;
+                sensors_filter_reset();
+                for (unsigned pass = 0; pass < 145U; ++pass) {
+                    task_at(host_tick + 10U);
+                    drain();
+                    CHECK(control_get_status()->enabled && !profiles_get_status()->paused);
+                    CHECK_BYTES(host_lcd[6], actions, sizeof actions);
+                }
+                CHECK(host_lcd_writes > lcd);
+                CHECK_BYTES(settings_get(), &saved, sizeof saved);
+                CHECK(host_flash_programs == writes && host_flash_erases == erases);
+                serial_button(buttons[key], false);
+                CHECK(control_get_status()->enabled);
+                if (mode && host_lcd[6][127] == 0)
+                    serial_tap(DOWN_Pin); /* Select ABORT after release. */
+                serial_tap(OK_START_Pin);
+                CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
+                check_back_selected(mode);
+                if (*pages[p].route == 's') {
+                    hold_service_chord();
+                    CHECK(host_lcd[0][127] == 0xff); /* Diagnostics selected on service entry. */
+                }
+            }
+        }
+    }
+}
+
+static void serial_stop_buttons(void)
+{
+    for (unsigned mode = 0; mode < 3U; ++mode) {
+        page_setup(mode ? "r" : "b");
+        if (mode == 1) {
+            serial_tap(DOWN_Pin); /* Show ABORT. */
+            CHECK(host_lcd[6][127] == 0xff);
+        }
+        if (mode == 2) {
+            serial_button(OK_START_Pin, true); /* Hold the press that paused the run. */
+            CHECK(profiles_get_status()->paused);
+        } else {
+            GPIOB->IDR &= ~OK_START_Pin;
+            task_at(host_tick + 10U);
+            drain();
+        }
+        clear_wire();
+        send("stop\n");
+        task_at(host_tick + 30U); /* Same pass as the old press would have acted. */
+        drain();
+        CHECK(!profiles_get_status()->active && !control_get_status()->enabled && !output(HEAT_CTRL_Pin));
+        check_back_selected(mode);
+        unsigned heat = host_heat_on_writes;
+        for (unsigned i = 0; i < 30U; ++i)
+            serial_cycles(1);
+        CHECK(host_heat_on_writes == heat);
+        check_back_selected(mode);
+        serial_button(OK_START_Pin, false);
+        check_back_selected(mode);
+        serial_tap(OK_START_Pin);
+        CHECK(host_lcd[6][127] == 0); /* New OK may leave the page through BACK. */
+        CHECK(host_heat_on_writes == heat && !control_get_status()->enabled);
+    }
+
+    page_setup("r");
+    for (unsigned i = 0; i < 20U && !output(HEAT_CTRL_Pin); ++i)
+        serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin));
+    run_command("stop\n", "# ok\n");
+    CHECK(!output(HEAT_CTRL_Pin) && !profiles_get_status()->active);
+}
+
+static void serial_held_fault_screen(void)
+{
+    page_setup("");
+    GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
+    run_command("bake 150\n", "# ok\n");
+    check_run_page(false);
+    host_adc_fail[0] = 1;
+    serial_cycles(3);
+    CHECK(supervisor_stop()->cause == STOP_PROBE && host_lcd[0][0] == 0x46); /* STOP */
+    host_adc_fail[0] = 0;
+    serial_cycles(1);
+    CHECK(supervisor_stop()->ready && host_lcd[6][0] == 0x7f); /* PRESS OK */
+    serial_tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_PROBE);
+    serial_button(UP_Pin | DOWN_Pin, false);
+    serial_tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+}
+
 int main(void)
 {
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
@@ -1780,5 +2370,14 @@ int main(void)
     failed |= test_case("serial redraw, held keys, and edits preserve the replacement", write_editor_and_buttons);
     failed |= test_case("serial replacement retires the completed run graph", write_post_graph);
     failed |= test_case("latched STOP takes precedence over a queued serial redraw", write_stop_precedence);
+    failed |= test_case("serial heat grammar, first line, idle, sensors and latched stop", serial_start_guards);
+    failed |= test_case("serial bake target, countdown and override cleanup", serial_bake_target);
+    failed |= test_case("serial bake supervisor deadlines with and without seconds", serial_bake_limits);
+    failed |= test_case("serial bake cut, CAN, stale, error and unplug", serial_bake_damaged);
+    failed |= test_case("serial stop bypasses backup and pending save; fences older starts", serial_stop_backpressure);
+    failed |= test_case("serial stop grammar, damage, overflow and one execution", serial_stop_integrity);
+    failed |= test_case("serial starts and refusals from every oven page with each key held", serial_start_pages);
+    failed |= test_case("serial stop consumes existing STOP HOLD, ABORT and paused OK presses", serial_stop_buttons);
+    failed |= test_case("serial release gate leaves fault screen and readiness live", serial_held_fault_screen);
     return failed;
 }

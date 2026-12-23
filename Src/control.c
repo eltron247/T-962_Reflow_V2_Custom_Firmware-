@@ -12,12 +12,14 @@ static control_status_t g_control;
 static uint8_t g_profile_heat, g_profile_fan;
 static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
+static int16_t g_hold_override_c_x10;
 
 void control_init(void)
 {
     const settings_data_t *settings = settings_get();
 
     g_control.enabled = 0U;
+    g_hold_override_c_x10 = 0;
     g_control.target_c_x10 = settings->hold_target_c_x10;
     g_control.deadband_c_x10 = settings->control_deadband_c_x10;
     g_control.cool_margin_c_x10 = settings->control_cool_margin_c_x10;
@@ -48,6 +50,9 @@ void control_set_enabled(uint8_t enabled)
     g_control.enabled = (enabled != 0U) ? 1U : 0U;
     if (g_control.enabled == 0U)
     {
+        if (g_hold_override_c_x10)
+            g_control.target_c_x10 = settings_get()->hold_target_c_x10;
+        g_hold_override_c_x10 = 0;
         g_control.heat_request = 0U;
         g_control.fan_request = 0U;
         g_control.heat_duty_percent = 0U;
@@ -56,9 +61,16 @@ void control_set_enabled(uint8_t enabled)
     }
 }
 
-void control_toggle_enabled(void)
+void control_start_hold(int16_t target_override_c_x10)
 {
-    control_set_enabled((g_control.enabled == 0U) ? 1U : 0U);
+    g_hold_override_c_x10 = target_override_c_x10;
+    g_control.target_c_x10 = control_hold_target();
+    control_set_enabled(1U);
+}
+
+int16_t control_hold_target(void)
+{
+    return g_hold_override_c_x10 ? g_hold_override_c_x10 : settings_get()->hold_target_c_x10;
 }
 
 void control_update(int16_t left_c_x10,
@@ -72,7 +84,7 @@ void control_update(int16_t left_c_x10,
     uint8_t right_valid = ((fault_bits & FAULT_RIGHT_SENSOR) == 0U) ? 1U : 0U;
     int16_t control_temp = 0;
 
-    g_control.target_c_x10 = settings->hold_target_c_x10;
+    g_control.target_c_x10 = control_hold_target();
     g_control.deadband_c_x10 = settings->control_deadband_c_x10;
     g_control.cool_margin_c_x10 = settings->control_cool_margin_c_x10;
 
