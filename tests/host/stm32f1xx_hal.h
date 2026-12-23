@@ -38,26 +38,42 @@ typedef struct { uint32_t Channel, Rank, SamplingTime; } ADC_ChannelConfTypeDef;
 #define ADC_SAMPLETIME_239CYCLES_5 0
 #define I2C_MEMADD_SIZE_8BIT 1
 #define __NOP() ((void)0)
+#define __DMB() __asm__ volatile ("" ::: "memory")
 typedef struct { uint32_t APB1ENR, APB2ENR, CSR, CR; } RCC_TypeDef;
 typedef struct { uint32_t KR, PR, RLR, SR; } IWDG_TypeDef;
 typedef struct { uint32_t CR; } DBGMCU_TypeDef;
 typedef struct { uint32_t PSC, ARR, CCR4, CCMR2, CCER, EGR, CR1; } TIM_TypeDef;
+typedef struct { volatile uint32_t SR, DR, BRR, CR1, CR2, CR3; } USART_TypeDef;
 extern RCC_TypeDef host_rcc;
 extern IWDG_TypeDef host_iwdg;
 extern DBGMCU_TypeDef host_dbgmcu;
 extern TIM_TypeDef host_tim4;
+extern USART_TypeDef host_usart1;
 #define RCC (&host_rcc)
 #define IWDG (&host_iwdg)
 #define DBGMCU (&host_dbgmcu)
 #define TIM4 (&host_tim4)
+#define USART1 (&host_usart1)
+#define USART1_IRQn 37
+#define __NVIC_PRIO_BITS 4U
+#define USART_SR_TXE (1U << 7)
+#define USART_CR1_RE (1U << 2)
+#define USART_CR1_TE (1U << 3)
+#define USART_CR1_RXNEIE (1U << 5)
+#define USART_CR1_TXEIE (1U << 7)
+#define USART_CR1_UE (1U << 13)
+#define RCC_APB2ENR_USART1EN (1U << 14)
 #define RCC_APB2ENR_IOPCEN (1U << 4)
 #define RCC_APB1ENR_TIM4EN (1U << 2)
 #define RCC_CR_HSION 1U
 #define RCC_CR_HSIRDY (1U << 1)
 #define RCC_CSR_RMVF (1U << 24)
+#define RCC_CSR_PINRSTF (1U << 26)
+#define RCC_CSR_PORRSTF (1U << 27)
 #define RCC_CSR_SFTRSTF (1U << 28)
 #define RCC_CSR_IWDGRSTF (1U << 29)
 #define RCC_CSR_WWDGRSTF (1U << 30)
+#define RCC_CSR_LPWRRSTF (1U << 31)
 #define DBGMCU_CR_DBG_IWDG_STOP (1U << 8)
 #define TIM_CCMR2_OC4M_2 (1U << 14)
 #define TIM_CCMR2_OC4M_1 (1U << 13)
@@ -68,6 +84,16 @@ extern uint32_t host_tick;
 extern uint16_t host_adc[16];
 extern uint8_t host_adc_fail[16], host_eeprom[256];
 extern unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
+extern unsigned host_adc_polls, host_eeprom_timeout, host_eeprom_len;
+extern int host_eeprom_fail, host_eeprom_hang;
+extern unsigned host_usart_priority;
+extern int host_usart_irq_enabled;
+void host_usart_stall(int stalled);
+int host_usart_step(void);
+void NVIC_DisableIRQ(int irq);
+void NVIC_ClearPendingIRQ(int irq);
+void NVIC_SetPriority(int irq, unsigned priority);
+void NVIC_EnableIRQ(int irq);
 extern uint8_t host_lcd[8][128];
 
 #define HOST_FLASH_BASE 0x0800F000U

@@ -1,4 +1,5 @@
 #include "main.h"
+#include "serial_log.h"
 #include "storage.h"
 #include <string.h>
 
@@ -9,10 +10,46 @@ RCC_TypeDef host_rcc = {.CR = RCC_CR_HSION | RCC_CR_HSIRDY};
 IWDG_TypeDef host_iwdg;
 DBGMCU_TypeDef host_dbgmcu;
 TIM_TypeDef host_tim4;
+USART_TypeDef host_usart1;
 uint32_t host_tick;
 uint16_t host_adc[16];
 uint8_t host_adc_fail[16], host_eeprom[256];
 unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
+unsigned host_adc_polls, host_eeprom_timeout, host_eeprom_len;
+int host_eeprom_fail, host_eeprom_hang;
+unsigned host_usart_priority;
+int host_usart_irq_enabled;
+static int usart_stalled;
+
+void NVIC_DisableIRQ(int irq) { if (irq == USART1_IRQn) host_usart_irq_enabled = 0; }
+void NVIC_ClearPendingIRQ(int irq) {}
+void NVIC_SetPriority(int irq, unsigned priority)
+{
+    if (irq == USART1_IRQn)
+        host_usart_priority = priority;
+}
+void NVIC_EnableIRQ(int irq) { if (irq == USART1_IRQn) host_usart_irq_enabled = 1; }
+
+void host_usart_stall(int stalled)
+{
+    usart_stalled = stalled;
+    USART1->SR = stalled ? 0U : USART_SR_TXE;
+}
+
+int host_usart_step(void)
+{
+    if (usart_stalled)
+        return -1;
+    USART1->SR |= USART_SR_TXE;
+    if (!host_usart_irq_enabled || !(USART1->CR1 & USART_CR1_TXEIE))
+        return -1;
+    USART1->DR = 0x100U;
+    USART1_IRQHandler();
+    if (USART1->DR == 0x100U)
+        return -1;
+    USART1->SR &= ~USART_SR_TXE;
+    return (int)USART1->DR;
+}
 
 uint8_t host_lcd[8][128];
 static uint8_t lcd_page[2], lcd_column[2];
@@ -173,6 +210,7 @@ HAL_StatusTypeDef HAL_ADC_Start(ADC_HandleTypeDef *adc) { return HAL_OK; }
 HAL_StatusTypeDef HAL_ADC_Stop(ADC_HandleTypeDef *adc) { return HAL_OK; }
 HAL_StatusTypeDef HAL_ADC_PollForConversion(ADC_HandleTypeDef *adc, uint32_t timeout)
 {
+    ++host_adc_polls;
     return host_adc_fail[adc->channel] ? HAL_ERROR : HAL_OK;
 }
 uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *adc) { return host_adc[adc->channel]; }
@@ -184,7 +222,12 @@ HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *i2c, uint16_t addr, uint16
                                   uint16_t format, uint8_t *data, uint16_t len, uint32_t timeout)
 {
     ++host_eeprom_reads;
-    if (offset + len > sizeof host_eeprom)
+    host_eeprom_timeout = timeout;
+    host_eeprom_len = len;
+    if (host_eeprom_hang)
+        host_tick += timeout + 1U;
+    if (host_eeprom_fail || host_eeprom_hang || addr != (0x50U << 1) ||
+        format != I2C_MEMADD_SIZE_8BIT || offset + len > sizeof host_eeprom)
         return HAL_ERROR;
     memcpy(data, host_eeprom + offset, len);
     return HAL_OK;

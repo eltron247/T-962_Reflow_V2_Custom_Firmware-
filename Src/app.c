@@ -7,6 +7,8 @@
 #include "settings.h"
 #include "temps.h"
 #include "supervisor.h"
+#include "serial_log.h"
+#include "storage.h"
 #include "ui.h"
 #include <string.h>
 
@@ -580,6 +582,7 @@ static void app_update_temperature_snapshot(void)
 
     uint32_t now_ms = HAL_GetTick();
     app_apply_outputs(now_ms, &cycle);
+    serial_log_mode_update(now_ms);
     if (was_active && !g_app.profile_active && !g_app.fault_critical)
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, g_app.profile_completed);
 }
@@ -597,6 +600,7 @@ void app_init(void)
     sensors_analog_pins_init();
     sensors_filter_reset();
     g_last_temp_update_ms = HAL_GetTick();
+    serial_log_init(g_last_temp_update_ms);
     bool factory_reset = supervisor_init(g_last_temp_update_ms);
     settings_save_result_t reset_result = factory_reset ? app_factory_reset() : SETTINGS_SAVE_UNCHANGED;
     settings = settings_get();
@@ -614,6 +618,10 @@ void app_task(uint32_t now_ms)
     }
 
     ui_task(now_ms);
+
+    uint32_t now = HAL_GetTick();
+    /* Leave time for the EEPROM read and main's next 10 ms poll. */
+    serial_log_task(now, now - g_last_temp_update_ms < APP_TEMP_UPDATE_MS - STORAGE_DUMP_BUDGET_MS - 10U);
 }
 
 const app_status_t *app_get_status(void)
@@ -653,6 +661,7 @@ void app_toggle_heat_force(uint32_t now_ms)
             supervisor_begin_run(now_ms, settings_get()->hold_target_c_x10);
         else
             app_heat_off();
+        serial_log_mode_update(now_ms);
     }
 }
 
@@ -765,10 +774,12 @@ void app_toggle_profile(uint32_t now_ms)
             supervisor_begin_run(now_ms, profile->current_target_c_x10);
         }
         control_set_enabled(1U);
+        serial_log_profile_start(now_ms, profiles_get_profile()->name);
     }
     g_app.profile_active = profiles_get_status()->active;
     g_app.profile_paused = profiles_get_status()->paused;
     g_app.control_enabled = control_get_status()->enabled;
+    serial_log_mode_update(now_ms);
 }
 
 void app_toggle_profile_pause(uint32_t now_ms)
@@ -801,12 +812,14 @@ void app_abort_profile(void)
 
     app_heat_off();
     profiles_abort();
-    app_run_trace_finish(HAL_GetTick(), g_app.temps.oven_avg_c_x10, 0U);
+    uint32_t now = HAL_GetTick();
+    app_run_trace_finish(now, g_app.temps.oven_avg_c_x10, 0U);
     control_set_target_override(0U, 0);
     control_set_enabled(0U);
     g_app.profile_active = profiles_get_status()->active;
     g_app.profile_paused = profiles_get_status()->paused;
     g_app.control_enabled = control_get_status()->enabled;
+    serial_log_mode_update(now);
 }
 
 settings_save_result_t app_factory_reset(void)
@@ -827,5 +840,6 @@ settings_save_result_t app_factory_reset(void)
     sensors_filter_reset();
 
     g_app.display_units_f = settings_get()->display_units_f;
+    serial_log_mode_update(HAL_GetTick());
     return result;
 }

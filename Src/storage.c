@@ -65,6 +65,13 @@ static uint16_t storage_mem_addr_for_offset(uint16_t offset)
     return (uint16_t)(offset & 0x00FFU);
 }
 
+bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BYTES])
+{
+    return HAL_I2C_Mem_Read(&hi2c1, storage_device_addr_for_offset(offset),
+                            storage_mem_addr_for_offset(offset), I2C_MEMADD_SIZE_8BIT,
+                            data, STORAGE_DUMP_CHUNK_BYTES, 4U) == HAL_OK;
+}
+
 int storage_read_bytes(uint16_t base_addr, uint8_t *dst, uint32_t len)
 {
     uint32_t offset = 0U;

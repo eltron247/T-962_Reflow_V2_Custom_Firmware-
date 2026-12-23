@@ -1,5 +1,6 @@
 #include "supervisor.h"
 #include "board_heat_private.h"
+#include "serial_log.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +13,7 @@ static supervisor_stop_t stop;
 static supervisor_cycle_t last;
 static uint32_t last_cycle, run_start, last_rise, off_start, low_start[2];
 static uint32_t last_feed, flash_budget_used;
+static uint32_t reset_flags;
 static int16_t ceiling[2], low[2], heat_average;
 static unsigned bad[2], bad_cj, disagreement;
 static bool low_valid[2], watchdog_started, heat_on;
@@ -33,8 +35,10 @@ void safety_crash(stop_cause_t reason)
 
 static void latch(stop_cause_t cause, stop_side_t side)
 {
-    if (stop.cause == STOP_NONE || (cause == STOP_STUCK && stop.cause != STOP_STUCK))
+    if (stop.cause == STOP_NONE || (cause == STOP_STUCK && stop.cause != STOP_STUCK)) {
         stop = (supervisor_stop_t){cause, side, false};
+        serial_log_stop(cause, side, false);
+    }
 }
 
 void safety_factory_reset(void)
@@ -49,6 +53,7 @@ void safety_factory_reset(void)
 bool supervisor_init(uint32_t now)
 {
     uint32_t reset = RCC->CSR;
+    reset_flags = reset;
     uint32_t record = crash_record;
     crash_record = 0;
     RCC->CSR |= RCC_CSR_RMVF;
@@ -234,11 +239,13 @@ bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms)
 }
 
 const supervisor_stop_t *supervisor_stop(void) { return &stop; }
+uint32_t supervisor_reset_flags(void) { return reset_flags; }
 
 bool supervisor_acknowledge(void)
 {
     if (!stop.ready)
         return false;
+    serial_log_stop(stop.cause, stop.side, true);
     stop = (supervisor_stop_t){0};
     return true;
 }

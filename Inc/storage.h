@@ -2,9 +2,15 @@
 #define STORAGE_H
 
 #include "main.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 #define STORAGE_EEPROM_TOTAL_SIZE_BYTES 256U
+#define STORAGE_DUMP_CHUNK_BYTES 8U
+/* HAL's fixed BUSY timeout is 25 ms. Allow for tick granularity and overhead. */
+#define STORAGE_DUMP_BUDGET_MS 30U
+
+bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BYTES]);
 #define STORAGE_DIAG_TEST_LEN           8U
 
 #define SETTINGS_SLOT_A_ADDR 0x0800F000U

@@ -1,0 +1,268 @@
+#include "serial_log.h"
+#include "app.h"
+#include "control.h"
+#include "storage.h"
+#include <stdio.h>
+#include <string.h>
+
+#define TX_SIZE 256U
+#define TX_MASK (TX_SIZE - 1U)
+#define EVENT_COUNT 32U
+#define SAFETY_RESERVE 16U
+#define LOG_HEADER "# Time, Temp0, Temp1, Temp2, Temp3, Set, Actual, Heat, Fan, ColdJ, Mode\n"
+#define START_PREFIX "Starting reflow with profile: "
+
+typedef enum { STANDBY, BAKE, REFLOW } log_mode_t;
+typedef enum { HEADER, START, STOP, ACK } event_kind_t;
+
+typedef struct {
+    event_kind_t kind;
+    union {
+        char name[sizeof(((profile_t *)0)->name) + 1U];
+        struct { stop_cause_t cause; stop_side_t side; } safety;
+    };
+} log_event_t;
+
+static char tx[TX_SIZE];
+static volatile unsigned head, tail;
+static log_event_t events[EVENT_COUNT];
+static unsigned event_head, event_tail, event_used, boot_step;
+static bool event_overflow, dump_failed;
+static uint16_t dump_offset;
+static uint32_t mode_start, last_row;
+static log_mode_t mode;
+
+static unsigned tx_free(void)
+{
+    return (tail - head - 1U) & TX_MASK;
+}
+
+static bool enqueue(const char *line, size_t len)
+{
+    if (len > tx_free())
+        return false;
+
+    unsigned next = head;
+    for (size_t i = 0; i < len; ++i) {
+        tx[next] = line[i];
+        next = (next + 1U) & TX_MASK;
+    }
+    /* Only main writes head. Publish after copying the entire line. */
+    __DMB();
+    head = next;
+    USART1->CR1 |= USART_CR1_TXEIE;
+    return true;
+}
+
+static bool enqueue_text(const char *line)
+{
+    return enqueue(line, strlen(line));
+}
+
+void USART1_IRQHandler(void)
+{
+    if (tail != head && (USART1->CR1 & USART_CR1_TXEIE) && (USART1->SR & USART_SR_TXE)) {
+        USART1->DR = (uint8_t)tx[tail];
+        tail = (tail + 1U) & TX_MASK;
+    }
+    if (tail == head)
+        USART1->CR1 &= ~USART_CR1_TXEIE;
+}
+
+void serial_log_init(uint32_t now)
+{
+    RCC->APB2ENR |= RCC_APB2ENR_USART1EN;
+    (void)RCC->APB2ENR;
+    NVIC_DisableIRQ(USART1_IRQn);
+    USART1->CR1 = 0U;
+    USART1->CR2 = 0U;
+    USART1->CR3 = 0U;
+    USART1->BRR = (8000000U + 115200U / 2U) / 115200U;
+
+    head = tail = 0;
+    event_head = event_tail = event_used = boot_step = 0;
+    event_overflow = dump_failed = false;
+    dump_offset = 0;
+    mode_start = last_row = now;
+    mode = STANDBY;
+
+    USART1->CR1 = USART_CR1_UE | USART_CR1_TE;
+    NVIC_ClearPendingIRQ(USART1_IRQn);
+    NVIC_SetPriority(USART1_IRQn, (1U << __NVIC_PRIO_BITS) - 1U);
+    NVIC_EnableIRQ(USART1_IRQn);
+}
+
+static void record_event(log_event_t event)
+{
+    /* Keep room for stops and acknowledgements despite stalled mode traffic. */
+    unsigned limit = event.kind == STOP || event.kind == ACK
+        ? EVENT_COUNT : EVENT_COUNT - SAFETY_RESERVE;
+    if (event_used >= limit) {
+        event_overflow = true;
+        return;
+    }
+    events[event_head] = event;
+    event_head = (event_head + 1U) % EVENT_COUNT;
+    ++event_used;
+}
+
+void serial_log_stop(stop_cause_t cause, stop_side_t side, bool acknowledged)
+{
+    record_event((log_event_t){
+        .kind = acknowledged ? ACK : STOP,
+        .safety = {cause, side},
+    });
+}
+
+void serial_log_profile_start(uint32_t now, const char *name)
+{
+    log_event_t event = {.kind = START};
+    for (size_t i = 0; i < sizeof event.name - 1U && name[i]; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        event.name[i] = c >= ' ' && c <= '~' ? (char)c : '?';
+    }
+    mode = REFLOW;
+    mode_start = now;
+    record_event(event);
+}
+
+static bool send_events(void)
+{
+    static const char *const causes[] = {
+        [STOP_OVERTEMP] = "OVERTEMP", [STOP_ABOVE_TARGET] = "ABOVE_TARGET",
+        [STOP_NO_RISE] = "NO_RISE", [STOP_STUCK] = "STUCK", [STOP_DISAGREE] = "DISAGREE",
+        [STOP_PROBE] = "PROBE", [STOP_CJ] = "CJ", [STOP_TIME] = "TIME",
+        [STOP_WATCHDOG] = "WATCHDOG", [STOP_NMI] = "NMI", [STOP_HARDFAULT] = "HARDFAULT",
+        [STOP_MEMMANAGE] = "MEMMANAGE", [STOP_BUSFAULT] = "BUSFAULT",
+        [STOP_USAGEFAULT] = "USAGEFAULT", [STOP_ERROR] = "ERROR",
+    };
+    static const char *const sides[] = {
+        [SIDE_BOTH] = "BOTH", [SIDE_LEFT] = "LEFT", [SIDE_RIGHT] = "RIGHT", [SIDE_CJ] = "CJ",
+    };
+    char line[128];
+    while (boot_step < 3U) {
+        const char *message = boot_step == 0U ? LOG_HEADER : "# boot\n";
+        if (boot_step == 2U) {
+            uint32_t reset = supervisor_reset_flags();
+            snprintf(line, sizeof line, "# reset 0x%08lX%s%s%s%s%s%s\n", (unsigned long)reset,
+                     reset & RCC_CSR_PORRSTF ? " power-on" : "",
+                     reset & RCC_CSR_PINRSTF ? " pin" : "",
+                     reset & RCC_CSR_SFTRSTF ? " software" : "",
+                     reset & RCC_CSR_IWDGRSTF ? " independent-watchdog" : "",
+                     reset & RCC_CSR_WWDGRSTF ? " window-watchdog" : "",
+                     reset & RCC_CSR_LPWRRSTF ? " low-power" : "");
+            message = line;
+        }
+        if (!enqueue_text(message))
+            return false;
+        ++boot_step;
+    }
+
+    while (event_used) {
+        const log_event_t *event = &events[event_tail];
+        switch (event->kind) {
+        case HEADER:
+            if (!enqueue_text(LOG_HEADER))
+                return false;
+            break;
+        case START:
+            snprintf(line, sizeof line, LOG_HEADER START_PREFIX "%s\n", event->name);
+            if (!enqueue_text(line))
+                return false;
+            break;
+        case STOP:
+        case ACK:
+            snprintf(line, sizeof line, "# %s %s %s\n", event->kind == STOP ? "stop" : "ack",
+                     causes[event->safety.cause], sides[event->safety.side]);
+            if (!enqueue_text(line))
+                return false;
+            break;
+        }
+        event_tail = (event_tail + 1U) % EVENT_COUNT;
+        --event_used;
+    }
+    if (event_overflow) {
+        if (!enqueue_text("# log event overflow\n"))
+            return false;
+        event_overflow = false;
+    }
+    return true;
+}
+
+static void decimal(char out[8], int16_t value)
+{
+    unsigned magnitude = (unsigned)(value < 0 ? -value : value);
+    snprintf(out, 8, "%s%u.%u", value < 0 ? "-" : "", magnitude / 10U, magnitude % 10U);
+}
+
+static void send_row(uint32_t now, const profile_status_t *profile)
+{
+    static const char *const mode_names[] = {"STANDBY", "BAKE", "REFLOW"};
+    const app_temps_t *temps = &app_get_status()->temps;
+    char left[8], right[8], average[8], cj[8], line[80];
+    int sum = temps->left_c_x10 + temps->right_c_x10;
+    int target = mode == REFLOW ? profile->current_target_c_x10 :
+                 mode == BAKE ? settings_get()->hold_target_c_x10 : 0;
+    unsigned long elapsed = now - mode_start;
+    decimal(left, temps->left_c_x10);
+    decimal(right, temps->right_c_x10);
+    decimal(average, (sum + (sum < 0 ? -1 : 1)) / 2);
+    decimal(cj, temps->cj_c_x10);
+    snprintf(line, sizeof line, "%lu.%lu,%s,%s,0.0,0.0,%d,%s,%u,%u,%s,%s\n",
+             elapsed / 1000U, elapsed / 100U % 10U, left, right,
+             (target + (target < 0 ? -5 : 5)) / 10, average,
+             HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin ? 255U : 0U,
+             FAN_CTRL_GPIO_Port->ODR & FAN_CTRL_Pin ? 255U : 0U, cj, mode_names[mode]);
+    enqueue_text(line);
+}
+
+static void send_dump_chunk(void)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    static const char error[] = "# eeprom read failed\n";
+    uint8_t data[STORAGE_DUMP_CHUNK_BYTES];
+    char line[] = "# eeprom AA:" " xx xx xx xx xx xx xx xx\n";
+    if (dump_offset == STORAGE_EEPROM_TOTAL_SIZE_BYTES || tx_free() < sizeof line - 1U)
+        return;
+
+    /* The ISR can only free TX space. This chunk or its error will fit. */
+    if (!storage_read_dump_chunk(dump_offset, data)) {
+        enqueue_text(error);
+        dump_failed = true;
+        return;
+    }
+    line[9] = hex[dump_offset >> 4];
+    line[10] = hex[dump_offset & 15U];
+    for (unsigned i = 0; i < sizeof data; ++i) {
+        line[13U + 3U * i] = hex[data[i] >> 4];
+        line[14U + 3U * i] = hex[data[i] & 15U];
+    }
+    if (enqueue(line, sizeof line - 1U))
+        dump_offset += sizeof data;
+}
+
+void serial_log_mode_update(uint32_t now)
+{
+    const profile_status_t *profile = profiles_get_status();
+    log_mode_t current = profile->active ? REFLOW :
+                         control_get_status()->enabled ? BAKE : STANDBY;
+    if (current != mode) {
+        mode = current;
+        mode_start = now;
+        record_event((log_event_t){.kind = HEADER});
+    }
+}
+
+void serial_log_task(uint32_t now, bool eeprom_time)
+{
+    bool events_sent = send_events();
+    uint32_t row_periods = (now - last_row) / 1000U;
+    if (row_periods) {
+        last_row += row_periods * 1000U;
+        if (events_sent)
+            send_row(now, profiles_get_status());
+    }
+    if (events_sent && eeprom_time && mode == STANDBY &&
+        supervisor_stop()->cause == STOP_NONE && !dump_failed)
+        send_dump_chunk();
+}
