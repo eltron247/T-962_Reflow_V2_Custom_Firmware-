@@ -1,227 +1,54 @@
-🔥 T-962 V2 STM32 Reflow Oven Firmware (Stock Hardware)
-Overview
-I Flashed the Firmware in STM32CubeIDE with a stlinkv3minie debug pins are exposed on the 20 pin header there is a picture 
-of the header pinout in the media
+# T-962 V2 reflow oven firmware (fork)
 
-This project is a clean-room firmware implementation for the T-962 V2 reflow oven using the stock STM32 control board.
+**Not ready to flash.** Nothing in this fork has ever run on an oven or on any STM32 board. It has been built and
+tested only on a computer, with the hardware simulated. There are no flashing instructions on purpose.
 
-The goals of this firmware are:
+**No firmware can switch off a heater that is physically stuck on** (a shorted triac or output driver). The firmware
+can only notice and tell you to unplug the oven. Never leave a running oven unattended.
 
-Reliability and safety
-Clean modular architecture
-Usable, intuitive interface
-Accurate temperature control using stock hardware
-Community-friendly foundation for future improvements
-✅ Key Features
-Core Functionality
-Closed-loop temperature control with cold-junction compensation
-Support for left/right thermocouple channels
-Filtered sensor readings for stable control
-Profile-based reflow execution
-Manual temperature hold mode
-Control Behavior
-Full power heating until target is first reached
-Duty-based modulation after target for stable hold
-Deadband control to prevent oscillation
-Cooling fan activation above configurable threshold
-Heat and fan interlock (never fight each other)
-User Interface
-Menu-driven UI (no page scrolling confusion)
-Clear separation between:
-Normal operation
-Service / calibration
-Always-visible oven temperature
-Built-in and custom profiles
-Manual control mode
-Profiles
-Built-in profiles:
-SN63/Pb37 (Leaded)
-SN60/Pb40 (Leaded)
-SAC305 (Lead-Free)
-Low-temp Lead-Free
-One user-editable custom profile (stored in EEPROM)
-Safety Features
-Over-temperature cutoff
-Sensor fault detection
-No-temperature-rise timeout
-Run-screen lock during heating
-Deterministic behavior after power loss
-Storage
-EEPROM-backed settings and profiles
-CRC-protected data
-A/B redundancy for fault tolerance
-Safe defaults on corruption
-🧠 Architecture
+This is firmware for the STM32F103 controller board in the T-962 V2. It is a fork of KeithMcdorman's T-962 V2 custom
+firmware; see NOTICE and LICENSE.
 
-The firmware is modular and structured:
+## What works (on a computer, with simulated hardware)
 
-main.c         → boot + init + main loop
-app.c          → system coordination
-board.c        → hardware abstraction
-sensors.c      → ADC + filtering
-temps.c        → temperature math
-control.c      → heating/cooling logic
-profiles.c     → profile execution
-storage.c      → EEPROM handling
-ui.c           → display + input
-faults.c       → fault detection/handling
-Design Rules
-No temperature math in UI
-No control logic in UI
-Hardware isolated from application logic
-Deterministic behavior preferred over complexity
-🎛️ User Interface
-Main Menu
-Built-In Profiles
-Custom Profile
-Manual Target
-Built-In Profiles
-Select common solder profiles
-Automatically loads into working profile
-Custom Profile
-Run Custom Profile
-Edit Profile (steps, temps, durations)
-Manual Mode
-Set target temperature
-Hold temperature indefinitely
-In-place editing with accelerated input
-🔧 Service Menu (Hidden)
+- Built-in reflow profiles, one custom profile and a manual temperature hold, on three buttons and the LCD.
+- One safety supervisor is the only code that turns the heater on. It latches a stop, turns the heater off, runs the
+  fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above what was asked for; it
+  does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
+  sides disagree; a sensor or the cold junction fails; or a run lasts too long.
+- An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
+  oven starts idle and shows why.
+- Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
+  microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
+- A serial log: 115200 baud, 8N1, transmit only, one row a second plus lines starting `#` for boot, reset reason,
+  stops and acknowledgements. Once after each boot it also prints the 256 bytes of the EEPROM in hex, so the factory
+  data can be saved. Nothing sent to the oven is read.
 
-Access:
+## What does not work yet, or is not known
 
-Hold Up + Down
+- **The custom profile is kept only until power-off.** The screen says it is in RAM.
+- **The built-in profiles are not qualified.** The curve control that limits the peak is not written. Several built-ins
+  ask for 220 to 235 C at the sensors. Until that is done, only the leaded SN63PB37 profile (205 C) is meant to be
+  run, and only attended.
+- The temperature shown is at the air sensors, not on the board.
+- The serial output pin, PA9, comes from documents and has not been confirmed on a real T-962 V2 board. Measure the
+  connector's voltage and isolation before connecting anything to it.
+- Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
+  timing, the serial port, the sensors and calibration.
+- No serial commands, and no way to import or export profiles.
+- The files under docs/ describe the original firmware and have not been updated. Where they differ, this file and the
+  code are right.
 
-Contains:
+## Build and test
 
-Diagnostics
-Calibration
-Manual outputs
-Settings
-Factory Reset
-🧪 Diagnostics
+You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). Point CROSS at the toolchain's prefix:
 
-Displays:
+    make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin
+    make test                                     # host tests, no hardware needed
+    make clean
 
-Raw ADC values
-Filtered readings
-Computed temperatures
-Averaged oven temperature
-Fault status
+The program must stay under 60 KB; the last 4 KB of a 64 KB part are reserved for settings and profiles.
 
-Optimized for:
+## Factory firmware
 
-Debugging sensors
-Verifying control behavior
-Tuning profiles
-⚙️ Control Strategy
-Heating
-100% output until target reached
-After first target hit:
-duty-based modulation maintains temperature
-Cooling
-
-Fan activates above:
-
-target + cool_margin
-Profile Timing
-
-Timer starts when:
-
-temp ≥ (target - deadband)
-💾 EEPROM Layout
-Versioned blocks
-CRC validation
-A/B redundancy
-Safe fallback defaults
-
-Stores:
-
-Settings
-Calibration
-Custom profile
-🧰 Calibration
-
-Supports:
-
-Left probe offset/gain
-Right probe offset/gain
-Cold junction adjustment
-
-Calibration is:
-
-Stored in EEPROM
-Applied in temps.c
-Never handled in UI
-🔄 Factory Reset
-
-Available in Service menu.
-
-Resets:
-
-Settings
-Calibration
-Custom profile
-
-Also:
-
-Aborts active runs
-Resets control state
-Clears faults
-⚡ Hardware Compatibility
-Stock T-962 V2 hardware only (initial release)
-STM32F103-based board
-No hardware mods required
-📊 Resource Usage
-
-Typical build:
-
-Flash: ~23 KB / 128 KB
-RAM: ~4.5 KB / 20 KB
-
-Plenty of headroom for future features.
-
-🧪 Real-World Notes
-Center of oven is hotter than edges
-Best results:
-place boards under heating elements
-avoid edges for critical work
-Paste volume and board cleanliness affect results more than firmware at this stage
-🚀 Future Improvements
-
-Potential v2 features:
-
-Graph display (temperature vs time)
-SD card support
-Bluetooth / remote monitoring
-Multi-profile storage
-Enhanced control (PID or hybrid)
-⚠️ Disclaimer
-
-This firmware controls a device capable of:
-
-High temperatures
-Electrical hazards
-
-Use at your own risk.
-
-Always:
-
-Monitor initial runs
-Verify calibration
-Test with scrap boards first
-🤝 Contributing
-
-Contributions are welcome:
-
-Bug fixes
-Profile improvements
-UI enhancements
-Documentation
-📦 Release Notes (v1.0 RC)
-Stable control system
-Clean menu-driven UI
-Built-in + custom profiles
-Manual mode
-Diagnostics and calibration
-EEPROM reliability improvements
-Safety features implemented
+The oven's original firmware may not be readable or recoverable. Anything that erases the chip removes it for good.

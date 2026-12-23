@@ -1,0 +1,30 @@
+NOTICE
+
+This repository is a fork of the T-962 V2 custom firmware written by the GitHub user KeithMcdorman
+(see the git history up to commit 6a44a7d). The user interface, control, profile and hardware code
+started from that work.
+
+Licence of the original project
+  The file LICENSE is the original author's, unchanged. It is incomplete: it says "MIT License" and
+  "Copyright (c) 2026", names no copyright holder, and its permission text ends at
+  "Permission is hereby granted...". This notice does not complete or replace it. Anyone who wants to
+  reuse or redistribute the original author's code should ask the author first.
+
+Third-party components, each under its own terms
+  Drivers/STM32F1xx_HAL_Driver     STMicroelectronics, BSD-3-Clause
+                                   (Drivers/STM32F1xx_HAL_Driver/LICENSE.txt)
+  Drivers/CMSIS                    Arm, Apache-2.0 (Drivers/CMSIS/LICENSE.txt)
+  Drivers/CMSIS/Device/ST/STM32F1xx
+                                   STMicroelectronics, Apache-2.0
+                                   (Drivers/CMSIS/Device/ST/STM32F1xx/LICENSE.txt)
+  Startup code, linker script and STM32CubeIDE-generated files in Src/ and Inc/ carry
+  STMicroelectronics copyright headers; see the header of each file.
+
+What this fork changed
+  - A build from the command line (Makefile) and tests that run on a computer (tests/).
+  - One safety supervisor that alone can turn the heater on, with latched stops that need an
+    acknowledgement, an independent watchdog, crash reporting and cool-down fan control.
+  - Fixes to heater behaviour found in review: stop, pause and abort buttons, calibration limits,
+    cold-junction faults and the hold target limit.
+  - Settings kept in two copies in the microcontroller's flash. The EEPROM is no longer written.
+  - A transmit-only serial log.
