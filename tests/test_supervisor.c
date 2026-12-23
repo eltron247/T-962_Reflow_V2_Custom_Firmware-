@@ -169,6 +169,20 @@ static void profile_buttons(void)
     CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled && !heat());
 }
 
+static void hold_double_stop(void)
+{
+    readings(250, 250);
+    app_init();
+    start(false);
+    cycles(1);
+    CHECK(app_get_status()->control_enabled && heat());
+    tap(OK_START_Pin);
+    CHECK(!app_get_status()->control_enabled && !heat());
+    tap(OK_START_Pin);
+    cycles(3);
+    CHECK(!app_get_status()->control_enabled && !heat());
+}
+
 static void cj_noise(void)
 {
     readings(250, 250);
@@ -465,6 +479,7 @@ int main(void)
     profile_mode = true;
     failed |= test_case("stuck heater overrides over-temperature in profile", stuck_after_over_temperature);
     failed |= test_case("profile pause, abort, and double tap", profile_buttons);
+    failed |= test_case("double tap on stop hold", hold_double_stop);
     failed |= test_case("isolated cold junction failure", cj_noise);
     failed |= test_case("stuck heater overrides hot cold junction", stuck_after_hot_cj);
     failed |= test_case("slow idle warming", idle_warming);

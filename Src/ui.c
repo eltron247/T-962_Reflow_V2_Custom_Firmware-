@@ -2709,7 +2709,7 @@ void ui_task(uint32_t now_ms)
         else if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
         {
           app_toggle_heat_force(now_ms);
-          g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
+          g_ui.run_item = (uint8_t)UI_RUN_ITEM_BACK;
           SafeCopy3(g_ui.last_button, "STP");
           Buzzer_BeepCount(2U);
         }
