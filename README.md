@@ -122,8 +122,9 @@ requested inactive when opening.
 and reports the failing line and how many previous lines were accepted. Both check the full file before sending.
 `log` appends until Ctrl-C. `--plot` shows set and actual temperatures when matplotlib is available.
 
-Use one serial client at a time. The tool flushes a partial command with CAN and LF, then waits for each reply
-before continuing. The serial port has no checksum or reply IDs. Exit status is 0 for success, 1 for an oven
+Use one serial client at a time. The tool flushes a partial command with CAN and LF and waits for the flush reply
+before sending the command. `cmd stop` sends the flush and command together, then waits for both replies.
+The serial port has no checksum or reply IDs. Exit status is 0 for success, 1 for an oven
 refusal, missing reply or link failure, and 2 for usage, file, port selection or opening, or dependency errors.
 
 ### Serial run controls

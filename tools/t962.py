@@ -21,7 +21,8 @@ PROFILE_LINE = re.compile(
 )
 CURVE = re.compile(rb"[0-9]+(?:,[0-9]+)*")
 STEPS = re.compile(rb"[0-9]+(?:\.[0-9])?/[0-9]+(?:,[0-9]+(?:\.[0-9])?/[0-9]+)*")
-EVENTS = (b"# Time, ", b"# reset ", b"# stop ", b"# ack ", b"Starting reflow with profile: ")
+REFLOW_START = b"Starting reflow with profile: "
+EVENTS = (b"# Time, ", b"# reset ", b"# stop ", b"# ack ", REFLOW_START)
 
 
 class InputError(Exception):
@@ -134,7 +135,16 @@ class Oven:
             raise LinkError("incomplete serial write")
 
     def command(self, command):
-        self.write(b"\x18\n")
+        stop = command == b"stop"
+        self.write(b"\x18\nstop\n" if stop else b"\x18\n")
+        try:
+            return self._finish_command(command, stop)
+        except LinkError as exc:
+            if stop:
+                raise LinkError(f"stop was sent but not confirmed. Check the oven ({exc})") from exc
+            raise
+
+    def _finish_command(self, command, command_sent):
         deadline = time.monotonic() + REPLY_TIMEOUT
         try:
             while line_text(self.read_line(deadline)) != DAMAGED:
@@ -142,7 +152,8 @@ class Oven:
         except LinkError as exc:
             raise LinkError(f"serial flush: {exc}") from exc
 
-        self.write(command + b"\n")
+        if not command_sent:
+            self.write(command + b"\n")
         deadline = time.monotonic() + REPLY_TIMEOUT
         reply = []
         eeprom = deque(maxlen=32)
@@ -234,6 +245,8 @@ def log(oven, target, plot):
     while True:
         raw = oven.read_line()
         row = raw and ROW.fullmatch(line_text(raw))
+        if raw and raw.startswith(REFLOW_START):
+            raw = b"# " + raw
         if raw and (row or raw.startswith(b"#")):
             target.write(raw)
             target.flush()

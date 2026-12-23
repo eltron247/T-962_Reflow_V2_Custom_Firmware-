@@ -27,4 +27,4 @@ What this fork changed
   - Fixes to heater behaviour found in review: stop, pause and abort buttons, calibration limits,
     cold-junction faults and the hold target limit.
   - Settings kept in two copies in the microcontroller's flash. The EEPROM is no longer written.
-  - A transmit-only serial log.
+  - A serial log and commands.

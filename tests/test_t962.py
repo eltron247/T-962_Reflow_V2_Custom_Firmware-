@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the PC script against the host firmware over a PTY."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, redirect_stderr
 import importlib.util
+from io import StringIO
 import os
 from pathlib import Path
 import pty
@@ -14,6 +15,7 @@ import tempfile
 import time
 import tty
 from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "t962.py"
 HEADER = b"Time,Temp0,Temp1,Temp2,Temp3,Set,Actual,Heat,Fan,ColdJ,Mode\n"
@@ -154,7 +156,7 @@ def test_firmware(directory, executable):
 
         run(port, "cmd", "reflow")
         assert b"mode REFLOW" in run(port, "cmd", "values").stdout
-        run(port, "cmd", "stop")
+        assert run(port, "cmd", "stop").stdout == b"# ok\n"
         assert b"mode STANDBY" in run(port, "cmd", "values").stdout
 
         logfile = directory / "log"
@@ -234,7 +236,47 @@ def test_log_append_and_unplug(directory):
         logged = path.read_bytes()
         assert logged.startswith((original or HEADER) + event)
         assert logged.count(HEADER) == 1
-        assert b"Starting reflow" not in logged
+        assert logged.endswith(b"# Starting reflow with profile: Example\n" + row)
+
+
+def test_unconfirmed_stop():
+    tool = runpy.run_path(str(SCRIPT))
+
+    class Wire:
+        in_waiting = 0
+
+        def __init__(self, flush_reply):
+            self.reply = flush_reply
+            self.writes = []
+            self.now = 0
+
+        def write(self, data):
+            self.writes.append(data)
+            return len(data)
+
+        def read(self, _size):
+            assert self.writes == [FLUSH + b"stop\n"], self.writes
+            if self.reply:
+                reply, self.reply = self.reply, b""
+                return reply
+            self.now += tool["REPLY_TIMEOUT"]
+            return b""
+
+    main = tool["main"]
+    for flush_reply in (b"", DAMAGED):
+        wire = Wire(flush_reply)
+        fake = {
+            "open_port": lambda *_: nullcontext(wire),
+            "time": SimpleNamespace(monotonic=lambda: wire.now),
+        }
+        errors = StringIO()
+        with patch.dict(main.__globals__, fake), patch.object(
+            sys, "argv", [str(SCRIPT), "--port", "fake", "cmd", "stop"],
+        ), redirect_stderr(errors):
+            assert main() == 1
+        assert wire.writes == [FLUSH + b"stop\n"], wire.writes
+        assert "stop was sent but not confirmed" in errors.getvalue()
+        assert "Check the oven" in errors.getvalue()
 
 
 def test_port_and_ordering(serial):
@@ -293,7 +335,10 @@ def test_port_and_ordering(serial):
     try:
         tool["log"](SimpleNamespace(read_line=lambda: next(source)), target, False)
     except StopIteration:
-        assert written == [row, "flush", b"# boot\n", "flush"]
+        assert written == [
+            row, "flush", b"# boot\n", "flush",
+            b"# Starting reflow with profile: Example\n", "flush",
+        ]
 
 
 def watchdog(_signal, _frame):
@@ -316,7 +361,9 @@ def main():
             test_reply_and_files(directory)
             print("PASS serial reply framing and atomic export on success, refusal and interrupt")
             test_log_append_and_unplug(directory)
-            print("PASS existing log append and link failure")
+            print("PASS log append, profile start and link failure")
+            test_unconfirmed_stop()
+            print("PASS stop sent in one write without a reply and reported as unconfirmed")
             test_port_and_ordering(serial)
             print("PASS serial open settings, port discovery and one-line reply ordering")
     finally:
