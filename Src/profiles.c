@@ -3,9 +3,9 @@
 #include "settings.h"
 #include <string.h>
 
-#define PROFILE_VERSION            0x0001U
-#define PROFILE_SLOT_A_ADDR        0x0100U
-#define PROFILE_SLOT_B_ADDR        0x0180U
+#define PROFILE_VERSION            0x0003U
+#define PROFILE_SLOT_A_ADDR        0x00C0U
+#define PROFILE_SLOT_B_ADDR        0x00C0U
 #define PROFILE_DEFAULT_STEP_COUNT 4U
 #define PROFILE_MIN_STEP_COUNT     1U
 #define PROFILE_MAX_STEP_COUNT_UI  PROFILE_MAX_STEPS
@@ -76,6 +76,27 @@ static const profile_t g_lowtemp_profile =
         {    0,     0U }
     },
     .step_count = PROFILE_DEFAULT_STEP_COUNT
+};
+
+
+static const profile_t g_nc191ax50_profile =
+{
+    .name = "NC191AX50",
+    .steps =
+    {
+        /* Chip Quik NC191AX50 recommended Sn63/Pb37 curve points:
+         * 25C @ 0s, 100C @ 30s, 150C @ 120s, 183C @ 150s,
+         * 235C @ 210s, then 183C @ 240s. With the current 5-step
+         * profile engine, the ambient start point is implicit. Durations
+         * are the datasheet time deltas between plotted target points.
+         */
+        { 1000, 30000U },
+        { 1500, 90000U },
+        { 1830, 30000U },
+        { 2350, 60000U },
+        { 1830, 30000U }
+    },
+    .step_count = PROFILE_MAX_STEPS
 };
 
 static profile_t g_profile;
@@ -152,6 +173,9 @@ static const profile_t *profiles_get_builtin_profile(profile_builtin_id_t builti
 
         case PROFILE_BUILTIN_LOWTEMP:
             return &g_lowtemp_profile;
+
+        case PROFILE_BUILTIN_NC191AX50:
+            return &g_nc191ax50_profile;
 
         case PROFILE_BUILTIN_SAC305:
         default:
@@ -243,11 +267,15 @@ void profiles_init(void)
     }
     else
     {
+        /* Do not auto-write defaults during init. If EEPROM writes are broken,
+         * auto-saving here masks the real failure by overwriting the diagnostic
+         * status before the user intentionally runs a save/test. Defaults stay
+         * in RAM until the user explicitly saves/restores them.
+         */
         profiles_copy_defaults(&g_saved_profile);
         memcpy(&g_profile, &g_saved_profile, sizeof(g_profile));
         g_profile_seq = 0U;
         g_profile_active_slot_addr = PROFILE_SLOT_A_ADDR;
-        profiles_save();
     }
 
     if ((g_saved_profile.step_count < PROFILE_MIN_STEP_COUNT) || (g_saved_profile.step_count > PROFILE_MAX_STEP_COUNT_UI))
@@ -401,6 +429,76 @@ const profile_status_t *profiles_get_status(void)
 const profile_t *profiles_get_profile(void)
 {
     return &g_profile;
+}
+
+uint32_t profiles_get_total_duration_ms(const profile_t *profile)
+{
+    uint32_t total_ms = 0U;
+    uint8_t i;
+
+    if (profile == 0)
+    {
+        profile = &g_profile;
+    }
+
+    if ((profile->step_count < PROFILE_MIN_STEP_COUNT) ||
+        (profile->step_count > PROFILE_MAX_STEP_COUNT_UI))
+    {
+        return 0U;
+    }
+
+    for (i = 0U; i < profile->step_count; i++)
+    {
+        total_ms += profile->steps[i].duration_ms;
+    }
+
+    return total_ms;
+}
+
+int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms)
+{
+    uint32_t seg_start_ms = 0U;
+    uint32_t seg_end_ms;
+    int16_t start_c_x10 = 250; /* Ambient start point for graphing only. */
+    int16_t end_c_x10;
+    uint8_t i;
+
+    if (profile == 0)
+    {
+        profile = &g_profile;
+    }
+
+    if ((profile->step_count < PROFILE_MIN_STEP_COUNT) ||
+        (profile->step_count > PROFILE_MAX_STEP_COUNT_UI))
+    {
+        return start_c_x10;
+    }
+
+    for (i = 0U; i < profile->step_count; i++)
+    {
+        end_c_x10 = profile->steps[i].target_c_x10;
+        seg_end_ms = seg_start_ms + profile->steps[i].duration_ms;
+
+        if (elapsed_ms <= seg_end_ms)
+        {
+            int32_t delta_c_x10;
+            uint32_t seg_dur_ms = profile->steps[i].duration_ms;
+            uint32_t seg_elapsed_ms = elapsed_ms - seg_start_ms;
+
+            if (seg_dur_ms == 0U)
+            {
+                return end_c_x10;
+            }
+
+            delta_c_x10 = (int32_t)end_c_x10 - (int32_t)start_c_x10;
+            return (int16_t)((int32_t)start_c_x10 + ((delta_c_x10 * (int32_t)seg_elapsed_ms) / (int32_t)seg_dur_ms));
+        }
+
+        seg_start_ms = seg_end_ms;
+        start_c_x10 = end_c_x10;
+    }
+
+    return profile->steps[profile->step_count - 1U].target_c_x10;
 }
 
 void profiles_set_edit_step(uint8_t step_index)

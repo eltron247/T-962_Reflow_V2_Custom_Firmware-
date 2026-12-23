@@ -12,6 +12,7 @@ static control_status_t g_control;
 static uint8_t g_target_override_enabled;
 static int16_t g_target_override_c_x10;
 static uint8_t g_target_reached_latch;
+static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
 
 void control_init(void)
@@ -29,6 +30,7 @@ void control_init(void)
     g_target_override_enabled = 0U;
     g_target_override_c_x10 = 0;
     g_target_reached_latch = 0U;
+    g_fan_overshoot_latch = 0U;
     g_last_target_c_x10 = g_control.target_c_x10;
 
     if (g_control.target_c_x10 <= 0)
@@ -54,6 +56,7 @@ void control_set_enabled(uint8_t enabled)
         g_control.fan_request = 0U;
         g_control.heat_duty_percent = 0U;
         g_target_reached_latch = 0U;
+        g_fan_overshoot_latch = 0U;
     }
 }
 
@@ -102,6 +105,7 @@ void control_update(int16_t left_c_x10,
     if (g_control.target_c_x10 != g_last_target_c_x10)
     {
         g_target_reached_latch = 0U;
+        g_fan_overshoot_latch = 0U;
         g_last_target_c_x10 = g_control.target_c_x10;
     }
 
@@ -111,7 +115,14 @@ void control_update(int16_t left_c_x10,
 
     if (left_valid != 0U && right_valid != 0U)
     {
-        control_temp = (left_c_x10 > right_c_x10) ? left_c_x10 : right_c_x10;
+        /* Use the chamber average for profile tracking control.
+         *
+         * Earlier builds used the hotter probe as the control temperature. That
+         * was conservative for overshoot detection, but it let the fan keep
+         * pulsing while the displayed/profile chamber temperature had already
+         * fallen into or below the heating deadband.
+         */
+        control_temp = (int16_t)((left_c_x10 + right_c_x10) / 2);
     }
     else if (left_valid != 0U)
     {
@@ -131,6 +142,7 @@ void control_update(int16_t left_c_x10,
 
     if ((g_control.enabled == 0U) || (fault_critical != 0U))
     {
+        g_fan_overshoot_latch = 0U;
         return;
     }
 
@@ -139,52 +151,57 @@ void control_update(int16_t left_c_x10,
         g_target_reached_latch = 1U;
     }
 
-    if (control_temp < g_control.target_c_x10)
     {
-        uint8_t duty_pct = 100U;
+        int16_t fan_on_threshold_c_x10 = (int16_t)(g_control.target_c_x10 + (2 * g_control.deadband_c_x10));
+        int16_t fan_off_threshold_c_x10 = (int16_t)(g_control.target_c_x10 + g_control.deadband_c_x10);
 
-        g_control.heat_request = 1U;
-        g_control.fan_request = 0U;
-
-        if (g_target_reached_latch != 0U)
+        if (g_fan_overshoot_latch != 0U)
         {
-            int16_t error_c_x10 = (int16_t)(g_control.target_c_x10 - control_temp);
-
-            if (error_c_x10 <= g_control.deadband_c_x10)
+            if (control_temp <= fan_off_threshold_c_x10)
             {
-                duty_pct = 0U;
-            }
-            else if (error_c_x10 < CONTROL_HEAT_RAMP_FULL_C_X10)
-            {
-                int32_t ramp_span = (int32_t)CONTROL_HEAT_RAMP_FULL_C_X10 - (int32_t)g_control.deadband_c_x10;
-
-                if (ramp_span > 0)
-                {
-                    int32_t scaled = ((int32_t)(error_c_x10 - g_control.deadband_c_x10)
-                                      * (100 - CONTROL_HEAT_RAMP_MIN_DUTY_PCT)) / ramp_span;
-                    duty_pct = (uint8_t)(CONTROL_HEAT_RAMP_MIN_DUTY_PCT + scaled);
-                }
+                g_fan_overshoot_latch = 0U;
             }
         }
-
-        if (duty_pct > 100U)
+        else if (control_temp >= fan_on_threshold_c_x10)
         {
-            duty_pct = 100U;
+            g_fan_overshoot_latch = 1U;
         }
 
-        g_control.heat_duty_percent = duty_pct;
-    }
-    else if (control_temp >= (g_control.target_c_x10 + g_control.cool_margin_c_x10))
-    {
-        g_control.heat_request = 0U;
-        g_control.fan_request = 1U;
-        g_control.heat_duty_percent = 0U;
-    }
-    else
-    {
-        g_control.heat_request = 0U;
-        g_control.fan_request = 0U;
-        g_control.heat_duty_percent = 0U;
+        if (control_temp < g_control.target_c_x10)
+        {
+            /* Below target, heat must be in charge. Do not let the target-reached
+             * latch create a below-target coast zone during a profile.
+             */
+            g_control.heat_request = 1U;
+            g_control.fan_request = 0U;
+            g_control.heat_duty_percent = 100U;
+            g_fan_overshoot_latch = 0U;
+        }
+        else if (control_temp <= fan_off_threshold_c_x10)
+        {
+            /* Heating deadband / coast zone: target through target + deadband.
+             * Fan is never allowed here.
+             */
+            g_control.heat_request = 0U;
+            g_control.fan_request = 0U;
+            g_control.heat_duty_percent = 0U;
+            g_fan_overshoot_latch = 0U;
+        }
+        else if (g_fan_overshoot_latch != 0U)
+        {
+            /* Overshoot control only: fan starts at target + 2x deadband and
+             * remains requested only until it falls to target + 1x deadband.
+             */
+            g_control.heat_request = 0U;
+            g_control.fan_request = 1U;
+            g_control.heat_duty_percent = 0U;
+        }
+        else
+        {
+            g_control.heat_request = 0U;
+            g_control.fan_request = 0U;
+            g_control.heat_duty_percent = 0U;
+        }
     }
 }
 

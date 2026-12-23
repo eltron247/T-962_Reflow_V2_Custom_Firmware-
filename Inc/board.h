@@ -6,6 +6,7 @@
 
 void board_heat_set(bool on);
 void board_fan_set(bool on);
+void board_case_fan_set(bool on);
 void board_buzzer_set(bool on);
 void board_all_outputs_off(void);
 

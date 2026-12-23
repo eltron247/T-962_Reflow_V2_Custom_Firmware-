@@ -24,6 +24,7 @@ typedef enum
     PROFILE_BUILTIN_SN60PB40,
     PROFILE_BUILTIN_SAC305,
     PROFILE_BUILTIN_LOWTEMP,
+    PROFILE_BUILTIN_NC191AX50,
     PROFILE_BUILTIN_COUNT
 } profile_builtin_id_t;
 
@@ -48,6 +49,8 @@ void profiles_toggle_pause(uint32_t now_ms);
 void profiles_update(uint32_t now_ms, uint8_t fault_critical, int16_t current_temp_c_x10);
 const profile_status_t *profiles_get_status(void);
 const profile_t *profiles_get_profile(void);
+uint32_t profiles_get_total_duration_ms(const profile_t *profile);
+int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms);
 
 void profiles_set_edit_step(uint8_t step_index);
 uint8_t profiles_get_edit_step(void);

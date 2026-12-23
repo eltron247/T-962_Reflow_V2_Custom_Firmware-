@@ -1,8 +1,9 @@
 #include "board.h"
 
 #define HEAT_ACTIVE_LEVEL   GPIO_PIN_SET
-#define FAN_ACTIVE_LEVEL    GPIO_PIN_SET
-#define BUZZER_ACTIVE_LEVEL GPIO_PIN_SET
+#define FAN_ACTIVE_LEVEL      GPIO_PIN_SET
+#define CASE_FAN_ACTIVE_LEVEL GPIO_PIN_SET
+#define BUZZER_ACTIVE_LEVEL   GPIO_PIN_SET
 
 static inline GPIO_PinState board_pin_inactive(GPIO_PinState active)
 {
@@ -21,6 +22,12 @@ void board_fan_set(bool on)
                     on ? FAN_ACTIVE_LEVEL : board_pin_inactive(FAN_ACTIVE_LEVEL));
 }
 
+void board_case_fan_set(bool on)
+{
+  HAL_GPIO_WritePin(OPT_CH3_OUT_GPIO_Port, OPT_CH3_OUT_Pin,
+                    on ? CASE_FAN_ACTIVE_LEVEL : board_pin_inactive(CASE_FAN_ACTIVE_LEVEL));
+}
+
 void board_buzzer_set(bool on)
 {
   HAL_GPIO_WritePin(Buzzer_GPIO_Port, Buzzer_Pin,
@@ -31,5 +38,6 @@ void board_all_outputs_off(void)
 {
   board_heat_set(false);
   board_fan_set(false);
+  board_case_fan_set(false);
   board_buzzer_set(false);
 }

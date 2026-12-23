@@ -5,6 +5,8 @@
 #include "profiles.h"
 #include <stdint.h>
 
+#define APP_RUN_TRACE_MAX_SAMPLES 160U
+
 typedef struct
 {
     uint16_t left_raw;
@@ -30,11 +32,27 @@ typedef struct
     uint8_t oven_avg_valid;
 } app_temps_t;
 
+
+typedef struct
+{
+    uint8_t valid;
+    uint8_t completed;
+    uint16_t sample_count;
+    uint32_t nominal_duration_ms;
+    uint32_t total_elapsed_ms;
+    uint8_t target_hit_valid[PROFILE_MAX_STEPS];
+    uint32_t target_hit_elapsed_ms[PROFILE_MAX_STEPS];
+    int16_t target_hit_c_x10[PROFILE_MAX_STEPS];
+    uint16_t elapsed_s[APP_RUN_TRACE_MAX_SAMPLES];
+    int16_t temp_c_x10[APP_RUN_TRACE_MAX_SAMPLES];
+} app_run_trace_t;
+
 typedef struct
 {
     app_temps_t temps;
     uint8_t fan_forced_on;
     uint8_t heat_output_on;
+    uint8_t case_fan_output_on;
     uint8_t display_units_f;
     uint32_t fault_bits;
     uint8_t fault_critical;
@@ -45,6 +63,8 @@ typedef struct
     int16_t control_temp_display_x10;
     int16_t control_deadband_display_x10;
     int16_t control_cool_margin_display_x10;
+    uint8_t profile_fan_duty_percent;
+    int16_t case_fan_cj_setpoint_display_x10;
     uint8_t profile_active;
     uint8_t profile_paused;
     uint8_t profile_completed;
@@ -60,12 +80,15 @@ void app_init(void);
 void app_task(uint32_t now_ms);
 
 const app_status_t *app_get_status(void);
+const app_run_trace_t *app_get_run_trace(void);
 void app_toggle_fan_force(void);
 void app_toggle_display_units(void);
 void app_toggle_heat_force(uint32_t now_ms);
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10);
 void app_adjust_deadband_c_x10(int16_t delta_c_x10);
 void app_adjust_cool_margin_c_x10(int16_t delta_c_x10);
+void app_adjust_profile_fan_duty_percent(int16_t delta_percent);
+void app_adjust_case_fan_cj_setpoint_c_x10(int16_t delta_c_x10);
 void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10);
 void app_adjust_left_cal_gain_x1000(int16_t delta_x1000);
 void app_adjust_right_cal_offset_c_x10(int16_t delta_c_x10);

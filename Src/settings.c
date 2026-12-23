@@ -1,10 +1,19 @@
 #include "settings.h"
+#include "profiles.h"
 #include "storage.h"
 #include <string.h>
 
 #define SETTINGS_DEFAULT_HOLD_TARGET_C_X10       750
 #define SETTINGS_DEFAULT_DEADBAND_C_X10           50
 #define SETTINGS_DEFAULT_COOL_MARGIN_C_X10       100
+#define SETTINGS_DEFAULT_PROFILE_FAN_DUTY_PCT     33U
+#define SETTINGS_DEFAULT_CASE_FAN_CJ_C_X10        378  /* 100F */
+#define SETTINGS_MIN_CASE_FAN_CJ_C_X10            200  /* 68F */
+#define SETTINGS_MAX_CASE_FAN_CJ_C_X10            700  /* 158F */
+#define SETTINGS_DEFAULT_GRAPH_TEMP_SCALE_EXTRA_PCT 10U
+#define SETTINGS_MIN_GRAPH_SCALE_EXTRA_PCT          0U
+#define SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT        100U
+#define SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT 10U
 
 static settings_data_t g_settings;
 static uint32_t g_settings_seq = 0U;
@@ -69,6 +78,42 @@ void settings_set_defaults(void)
     g_settings.control_deadband_c_x10 = SETTINGS_DEFAULT_DEADBAND_C_X10;
     g_settings.control_cool_margin_c_x10 = SETTINGS_DEFAULT_COOL_MARGIN_C_X10;
     g_settings.display_units_f = 0U;
+    g_settings.profile_fan_duty_percent = SETTINGS_DEFAULT_PROFILE_FAN_DUTY_PCT;
+    g_settings.case_fan_cj_setpoint_c_x10 = SETTINGS_DEFAULT_CASE_FAN_CJ_C_X10;
+    g_settings.graph_temp_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TEMP_SCALE_EXTRA_PCT;
+    g_settings.graph_time_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT;
+    g_settings.last_builtin_profile_plus1 = (uint8_t)PROFILE_BUILTIN_SAC305 + 1U;
+}
+
+
+static void settings_sanitize(void)
+{
+    if (g_settings.profile_fan_duty_percent > 100U)
+    {
+        g_settings.profile_fan_duty_percent = SETTINGS_DEFAULT_PROFILE_FAN_DUTY_PCT;
+    }
+
+    if ((g_settings.case_fan_cj_setpoint_c_x10 < SETTINGS_MIN_CASE_FAN_CJ_C_X10) ||
+        (g_settings.case_fan_cj_setpoint_c_x10 > SETTINGS_MAX_CASE_FAN_CJ_C_X10))
+    {
+        g_settings.case_fan_cj_setpoint_c_x10 = SETTINGS_DEFAULT_CASE_FAN_CJ_C_X10;
+    }
+
+    if (g_settings.graph_temp_scale_extra_percent > SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT)
+    {
+        g_settings.graph_temp_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TEMP_SCALE_EXTRA_PCT;
+    }
+
+    if (g_settings.graph_time_scale_extra_percent > SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT)
+    {
+        g_settings.graph_time_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT;
+    }
+
+    if ((g_settings.last_builtin_profile_plus1 == 0U) ||
+        (g_settings.last_builtin_profile_plus1 > (uint8_t)PROFILE_BUILTIN_COUNT))
+    {
+        g_settings.last_builtin_profile_plus1 = (uint8_t)PROFILE_BUILTIN_SAC305 + 1U;
+    }
 }
 
 const settings_data_t *settings_get(void)
@@ -108,6 +153,87 @@ void settings_set_control_cool_margin_c_x10(int16_t cool_margin_c_x10)
     g_settings.control_cool_margin_c_x10 = cool_margin_c_x10;
 }
 
+void settings_set_profile_fan_duty_percent(uint8_t duty_percent)
+{
+    if (duty_percent > 100U)
+    {
+        duty_percent = 100U;
+    }
+    g_settings.profile_fan_duty_percent = duty_percent;
+}
+
+void settings_set_case_fan_cj_setpoint_c_x10(int16_t setpoint_c_x10)
+{
+    if (setpoint_c_x10 < SETTINGS_MIN_CASE_FAN_CJ_C_X10)
+    {
+        setpoint_c_x10 = SETTINGS_MIN_CASE_FAN_CJ_C_X10;
+    }
+    if (setpoint_c_x10 > SETTINGS_MAX_CASE_FAN_CJ_C_X10)
+    {
+        setpoint_c_x10 = SETTINGS_MAX_CASE_FAN_CJ_C_X10;
+    }
+
+    g_settings.case_fan_cj_setpoint_c_x10 = setpoint_c_x10;
+}
+
+
+void settings_set_graph_temp_scale_extra_percent(uint8_t extra_percent)
+{
+    if (extra_percent < SETTINGS_MIN_GRAPH_SCALE_EXTRA_PCT)
+    {
+        extra_percent = SETTINGS_MIN_GRAPH_SCALE_EXTRA_PCT;
+    }
+    if (extra_percent > SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT)
+    {
+        extra_percent = SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT;
+    }
+
+    g_settings.graph_temp_scale_extra_percent = extra_percent;
+}
+
+void settings_set_graph_time_scale_extra_percent(uint8_t extra_percent)
+{
+    if (extra_percent < SETTINGS_MIN_GRAPH_SCALE_EXTRA_PCT)
+    {
+        extra_percent = SETTINGS_MIN_GRAPH_SCALE_EXTRA_PCT;
+    }
+    if (extra_percent > SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT)
+    {
+        extra_percent = SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT;
+    }
+
+    g_settings.graph_time_scale_extra_percent = extra_percent;
+}
+
+uint8_t settings_get_graph_temp_scale_extra_percent(void)
+{
+    settings_sanitize();
+    return g_settings.graph_temp_scale_extra_percent;
+}
+
+uint8_t settings_get_graph_time_scale_extra_percent(void)
+{
+    settings_sanitize();
+    return g_settings.graph_time_scale_extra_percent;
+}
+
+uint8_t settings_get_last_builtin_profile_id(void)
+{
+    settings_sanitize();
+    return (uint8_t)(g_settings.last_builtin_profile_plus1 - 1U);
+}
+
+void settings_set_last_builtin_profile_id(uint8_t builtin_id)
+{
+    if (builtin_id >= (uint8_t)PROFILE_BUILTIN_COUNT)
+    {
+        builtin_id = (uint8_t)PROFILE_BUILTIN_SAC305;
+    }
+
+    g_settings.last_builtin_profile_plus1 = (uint8_t)(builtin_id + 1U);
+}
+
+
 void settings_init(void)
 {
     settings_block_t block_a;
@@ -138,6 +264,7 @@ void settings_init(void)
             g_settings_seq = block_a.sequence;
             g_active_slot_addr = SETTINGS_SLOT_A_ADDR;
         }
+        settings_sanitize();
         return;
     }
 
@@ -146,6 +273,7 @@ void settings_init(void)
         memcpy(&g_settings, &block_a.data, sizeof(g_settings));
         g_settings_seq = block_a.sequence;
         g_active_slot_addr = SETTINGS_SLOT_A_ADDR;
+        settings_sanitize();
         return;
     }
 
@@ -154,6 +282,7 @@ void settings_init(void)
         memcpy(&g_settings, &block_b.data, sizeof(g_settings));
         g_settings_seq = block_b.sequence;
         g_active_slot_addr = SETTINGS_SLOT_B_ADDR;
+        settings_sanitize();
         return;
     }
 
