@@ -32,7 +32,7 @@ void safety_crash(stop_cause_t reason)
 
 static void latch(stop_cause_t cause, stop_side_t side)
 {
-    if (stop.cause == STOP_NONE)
+    if (stop.cause == STOP_NONE || (cause == STOP_STUCK && stop.cause != STOP_STUCK))
         stop = (supervisor_stop_t){cause, side, false};
 }
 
@@ -75,6 +75,7 @@ bool supervisor_init(uint32_t now)
     while (IWDG->SR != 0U) {
         /* The running watchdog bounds this wait. */
     }
+    IWDG->KR = 0xaaaa;
     watchdog_started = true;
     return stop.cause == STOP_NONE && (reset & RCC_CSR_SFTRSTF) &&
            record == FACTORY_RECORD;

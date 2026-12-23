@@ -455,12 +455,8 @@ static void app_update_temperature_snapshot(void)
         temps_probe_mv_to_temp_c_x10_raw(right_sample.filtered_mv, g_app.temps.cj_c_x10);
     cycle.uncalibrated[0] = g_app.temps.left_uncalibrated_c_x10;
     cycle.uncalibrated[1] = g_app.temps.right_uncalibrated_c_x10;
-    cycle.peak[0] = max_temp(max_temp(cycle.calibrated[0], cycle.uncalibrated[0]),
-        max_temp(temps_left_probe_mv_to_temp_c_x10(left_sample.raw_mv, raw_cj),
-                 temps_probe_mv_to_temp_c_x10_raw(left_sample.raw_mv, raw_cj)));
-    cycle.peak[1] = max_temp(max_temp(cycle.calibrated[1], cycle.uncalibrated[1]),
-        max_temp(temps_right_probe_mv_to_temp_c_x10(right_sample.raw_mv, raw_cj),
-                 temps_probe_mv_to_temp_c_x10_raw(right_sample.raw_mv, raw_cj)));
+    cycle.peak[0] = max_temp(cycle.calibrated[0], cycle.uncalibrated[0]);
+    cycle.peak[1] = max_temp(cycle.calibrated[1], cycle.uncalibrated[1]);
 
     left_valid = cycle.valid[0];
     right_valid = cycle.valid[1];
@@ -647,8 +643,11 @@ void app_toggle_heat_force(uint32_t now_ms)
     if (!profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE)
     {
         control_toggle_enabled();
-        if (control_get_status()->enabled)
+        g_app.control_enabled = control_get_status()->enabled;
+        if (g_app.control_enabled)
             supervisor_begin_run(now_ms, settings_get()->hold_target_c_x10);
+        else
+            board_heat_off();
     }
 }
 
@@ -752,6 +751,7 @@ void app_toggle_profile(uint32_t now_ms)
         return;
     if (profiles_get_status()->active)
     {
+        board_heat_off();
         profiles_abort();
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
         control_set_target_override(0U, 0);
@@ -768,6 +768,9 @@ void app_toggle_profile(uint32_t now_ms)
         }
         control_set_enabled(1U);
     }
+    g_app.profile_active = profiles_get_status()->active;
+    g_app.profile_paused = profiles_get_status()->paused;
+    g_app.control_enabled = control_get_status()->enabled;
 }
 
 void app_toggle_profile_pause(uint32_t now_ms)
@@ -778,14 +781,17 @@ void app_toggle_profile_pause(uint32_t now_ms)
     }
 
     profiles_toggle_pause(now_ms);
-    if (profiles_get_status()->paused != 0U)
+    g_app.profile_paused = profiles_get_status()->paused;
+    if (g_app.profile_paused != 0U)
     {
+        board_heat_off();
         control_set_enabled(0U);
     }
     else
     {
         control_set_enabled(1U);
     }
+    g_app.control_enabled = control_get_status()->enabled;
 }
 
 void app_abort_profile(void)
@@ -795,10 +801,14 @@ void app_abort_profile(void)
         return;
     }
 
+    board_heat_off();
     profiles_abort();
     app_run_trace_finish(HAL_GetTick(), g_app.temps.oven_avg_c_x10, 0U);
     control_set_target_override(0U, 0);
     control_set_enabled(0U);
+    g_app.profile_active = profiles_get_status()->active;
+    g_app.profile_paused = profiles_get_status()->paused;
+    g_app.control_enabled = control_get_status()->enabled;
 }
 
 void app_factory_reset(void)

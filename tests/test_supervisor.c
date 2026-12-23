@@ -60,7 +60,7 @@ static const struct {
     int initial, left, right;
     unsigned count;
 } stops[] = {
-    {"over-temperature", STOP_OVERTEMP, SIDE_RIGHT, 250, 250, 2850, 1},
+    {"over-temperature", STOP_OVERTEMP, SIDE_RIGHT, 2750, 2750, 2850, 40},
     {"above setpoint", STOP_ABOVE_TARGET, SIDE_LEFT, 250, 1580, 1580, 48},
     {"no rise", STOP_NO_RISE, SIDE_BOTH, 250, 250, 250, 241},
     {"stuck heater", STOP_STUCK, SIDE_LEFT, 1350, 1580, 1350, 48},
@@ -112,17 +112,51 @@ static void stop_case(void)
     CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled);
 }
 
+static void stuck_after_over_temperature(void)
+{
+    readings(2750, 2750);
+    app_init();
+    start(profile_mode);
+    readings(1000, 1000);
+    cycles(40);
+    CHECK(heat());
+
+    readings(2900, 2900);
+    cycles(40);
+    CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
+    CHECK(!heat());
+    cycles(181);
+    CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
+
+    readings(2900, 3200);
+    cycles(40);
+    CHECK(supervisor_stop()->cause == STOP_STUCK);
+    CHECK(supervisor_stop()->side == SIDE_RIGHT);
+    CHECK(!supervisor_stop()->ready);
+    ok(false);
+    ok(true);
+    CHECK(supervisor_stop()->cause == STOP_STUCK);
+    CHECK(!heat() && fan());
+}
+
 static void acknowledge(void)
 {
-    readings(1000, 1000);
+    readings(2750, 2750);
     app_init();
     start(false);
-    cycles(1);
+    readings(1000, 1000);
+    cycles(40);
     CHECK(heat());
 
     GPIOB->IDR &= ~OK_START_Pin;
     readings(3100, 3100);
-    cycles(2);
+    cycles(1);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    readings(1000, 1000);
+    cycles(1);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    readings(3100, 3100);
+    cycles(40);
     CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
     CHECK(!supervisor_stop()->ready);
     ok(false);
@@ -219,6 +253,7 @@ static void watchdog(void)
     readings(250, 250);
     app_init();
     CHECK(IWDG->PR == 4 && IWDG->RLR == 1249);
+    CHECK(IWDG->KR == 0xaaaa);
     host_adc_fail[0] = 1;
     IWDG->KR = 0;
     DBGMCU->CR = DBGMCU_CR_DBG_IWDG_STOP;
@@ -288,6 +323,10 @@ int main(void)
         snprintf(name, sizeof name, "%s in profile", stops[stop_index].name);
         failed |= test_case(name, stop_case);
     }
+    profile_mode = false;
+    failed |= test_case("stuck heater overrides over-temperature in hold", stuck_after_over_temperature);
+    profile_mode = true;
+    failed |= test_case("stuck heater overrides over-temperature in profile", stuck_after_over_temperature);
     failed |= test_case("fresh OK, clear cause, and deliberate restart", acknowledge);
     failed |= test_case("normal hold", normal_hold);
     failed |= test_case("normal profile", normal_profile);

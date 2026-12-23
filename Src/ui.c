@@ -194,7 +194,9 @@ static void SafeCopy3(char *dst, const char *src);
 
 static uint8_t buzzer_count;
 static uint32_t buzzer_start;
-static bool stop_screen, stop_ok_armed, stop_ready;
+static stop_cause_t displayed_stop;
+static bool stop_ok_armed, stop_ready;
+static uint32_t stop_beep_ms;
 
 static void Buzzer_BeepCount(uint8_t count)
 {
@@ -1119,7 +1121,7 @@ void ui_init(void)
   SafeCopy3(g_ui.last_button, "---");
   LCD_Init();
   board_buzzer_init();
-  stop_screen = false;
+  displayed_stop = STOP_NONE;
   Buzzer_BeepCount(2U);
 }
 
@@ -2057,13 +2059,17 @@ void ui_task(uint32_t now_ms)
   const supervisor_stop_t *stop = supervisor_stop();
   if (stop->cause != STOP_NONE)
   {
-    bool first = !stop_screen;
-    if (first)
+    bool changed = displayed_stop != stop->cause;
+    if (changed)
     {
-      stop_screen = true;
+      displayed_stop = stop->cause;
       stop_ok_armed = false;
       g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
                                     .last_change_ms = now_ms};
+    }
+    if (changed || (stop->cause == STOP_STUCK && now_ms - stop_beep_ms >= 3000U))
+    {
+      stop_beep_ms = now_ms;
       Buzzer_BeepCount(3U);
     }
 
@@ -2072,7 +2078,7 @@ void ui_task(uint32_t now_ms)
       stop_ok_armed = true;
     if (pressed && stop_ok_armed && supervisor_acknowledge())
     {
-      stop_screen = false;
+      displayed_stop = STOP_NONE;
       g_ui.page = (uint8_t)UI_PAGE_HOME;
       g_ui.edit_mode = 0U;
       g_ui.combo_armed = 0U;
@@ -2081,7 +2087,7 @@ void ui_task(uint32_t now_ms)
       memset(&g_ui.up, 0, sizeof g_ui.up);
       UI_Render();
     }
-    else if (first || stop_ready != stop->ready)
+    else if (changed || stop_ready != stop->ready)
     {
       stop_ready = stop->ready;
       UI_RenderStop(stop);
