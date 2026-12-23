@@ -94,10 +94,41 @@ static void no_automatic_restart(void)
     }
 }
 
+static void custom_profile_boot_defaults(void)
+{
+    /* Version 3, CRC-16 0x020e over the 56-byte payload, sequence 1. */
+    static const uint8_t legacy_record[64] = {
+        0x03, 0x00, 0x0e, 0x02, 0x01, 0x00, 0x00, 0x00,
+        [8] = 'L', 'E', 'G', 'A', 'C', 'Y',
+        [20] = 0xd6, 0x06,             /* Step 1 target: 175.0 C. */
+        [24] = 0x30, 0x75,             /* Step 1 duration: 30,000 ms. */
+        [60] = 1                       /* Step count. */
+    };
+    static const profile_step_t default_steps[] = {
+        {1200, 90000U}, {1500, 90000U}, {2200, 45000U}, {1800, 60000U}
+    };
+
+    memcpy(host_eeprom + 0x00c0U, legacy_record, sizeof legacy_record);
+    readings(250, 250);
+    app_init();
+    profiles_select_saved();
+
+    const profile_t *profile = profiles_get_profile();
+    CHECK(!strcmp(profile->name, "SAC305"));
+    CHECK(profile->step_count == sizeof default_steps / sizeof default_steps[0]);
+    for (unsigned i = 0; i < profile->step_count; ++i) {
+        CHECK(profile->steps[i].target_c_x10 == default_steps[i].target_c_x10);
+        CHECK(profile->steps[i].duration_ms == default_steps[i].duration_ms);
+    }
+    CHECK(host_eeprom_reads == 0);
+}
+
 int main(void)
 {
     int failed = test_case("calibration cannot mask 320 C", masked_overtemp);
     failed |= test_case("disconnected probe in hold and profile", disconnected_probe);
     failed |= test_case("no automatic restart after over-temperature", no_automatic_restart);
+    failed |= test_case("custom profile boots with defaults despite valid legacy EEPROM record",
+                        custom_profile_boot_defaults);
     return failed;
 }

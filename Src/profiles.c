@@ -1,11 +1,7 @@
 #include "profiles.h"
-#include "storage.h"
 #include "settings.h"
 #include <string.h>
 
-#define PROFILE_VERSION            0x0003U
-#define PROFILE_SLOT_A_ADDR        0x00C0U
-#define PROFILE_SLOT_B_ADDR        0x00C0U
 #define PROFILE_DEFAULT_STEP_COUNT 4U
 #define PROFILE_MIN_STEP_COUNT     1U
 #define PROFILE_MAX_STEP_COUNT_UI  PROFILE_MAX_STEPS
@@ -13,14 +9,6 @@
 #define PROFILE_TARGET_MAX_C_X10   2600
 #define PROFILE_DURATION_MIN_S     5
 #define PROFILE_DURATION_MAX_S     600
-
-typedef struct
-{
-    uint16_t version;
-    uint16_t crc;
-    uint32_t sequence;
-    profile_t profile;
-} profile_block_t;
 
 static const profile_t g_default_profile =
 {
@@ -108,52 +96,6 @@ static uint32_t g_pause_start_ms;
 static uint8_t g_step_timer_started;
 static uint8_t g_edit_step;
 
-static uint16_t profiles_crc(const uint8_t *data, uint32_t len)
-{
-    uint16_t crc = 0xFFFFU;
-    uint32_t i;
-    uint8_t j;
-
-    for (i = 0U; i < len; i++)
-    {
-        crc ^= data[i];
-        for (j = 0U; j < 8U; j++)
-        {
-            if ((crc & 1U) != 0U)
-            {
-                crc = (uint16_t)((crc >> 1) ^ 0xA001U);
-            }
-            else
-            {
-                crc >>= 1;
-            }
-        }
-    }
-
-    return crc;
-}
-
-static int profiles_block_is_valid(const profile_block_t *block)
-{
-    if (block->version != PROFILE_VERSION)
-    {
-        return 0;
-    }
-
-    if ((block->profile.step_count < PROFILE_MIN_STEP_COUNT) ||
-        (block->profile.step_count > PROFILE_MAX_STEP_COUNT_UI))
-    {
-        return 0;
-    }
-
-    if (profiles_crc((const uint8_t *)&block->profile, sizeof(block->profile)) != block->crc)
-    {
-        return 0;
-    }
-
-    return 1;
-}
-
 static void profiles_copy_defaults(profile_t *dst)
 {
     memcpy(dst, &g_default_profile, sizeof(*dst));
@@ -222,51 +164,8 @@ static int16_t clamp_i16(int16_t value, int16_t min_v, int16_t max_v)
 
 void profiles_init(void)
 {
-    profile_block_t block_a;
-    profile_block_t block_b;
-    int valid_a;
-    int valid_b;
-
     memset(&g_status, 0, sizeof(g_status));
-    memset(&block_a, 0, sizeof(block_a));
-    memset(&block_b, 0, sizeof(block_b));
-
-    valid_a = (storage_read_bytes(PROFILE_SLOT_A_ADDR, (uint8_t *)&block_a, sizeof(block_a)) == 0)
-              && profiles_block_is_valid(&block_a);
-    valid_b = (storage_read_bytes(PROFILE_SLOT_B_ADDR, (uint8_t *)&block_b, sizeof(block_b)) == 0)
-              && profiles_block_is_valid(&block_b);
-
-    if (valid_a && valid_b)
-    {
-        if (block_b.sequence >= block_a.sequence)
-        {
-            memcpy(&g_saved_profile, &block_b.profile, sizeof(g_saved_profile));
-        }
-        else
-        {
-            memcpy(&g_saved_profile, &block_a.profile, sizeof(g_saved_profile));
-        }
-    }
-    else if (valid_a)
-    {
-        memcpy(&g_saved_profile, &block_a.profile, sizeof(g_saved_profile));
-    }
-    else if (valid_b)
-    {
-        memcpy(&g_saved_profile, &block_b.profile, sizeof(g_saved_profile));
-    }
-    else
-    {
-        /* Use the built-in defaults when neither EEPROM slot is valid. */
-        profiles_copy_defaults(&g_saved_profile);
-        memcpy(&g_profile, &g_saved_profile, sizeof(g_profile));
-    }
-
-    if ((g_saved_profile.step_count < PROFILE_MIN_STEP_COUNT) || (g_saved_profile.step_count > PROFILE_MAX_STEP_COUNT_UI))
-    {
-        profiles_copy_defaults(&g_saved_profile);
-    }
-
+    profiles_copy_defaults(&g_saved_profile);
     g_edit_step = 0U;
     profiles_select_working_profile(&g_saved_profile);
 }

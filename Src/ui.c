@@ -1945,7 +1945,7 @@ static void UI_Render(void)
       FormatProfileEditStepLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, g_ui.edit_mode ? "UPDN SELECT" : "OK EDIT");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "MENU PSTEP");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "MENU PSTEP");
       break;
 
     case UI_PAGE_PROFILE_TARGET:
@@ -1954,7 +1954,8 @@ static void UI_Render(void)
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       FormatProfileEditStepLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "UPDN ADJ OK" : "OK EDIT");
+      if (g_ui.edit_mode) LCD_BufferWriteString(g_ui.lcd_back, 72U, 4U, "UPDN ADJ");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "OK EDIT");
       break;
 
     case UI_PAGE_PROFILE_DURATION:
@@ -1963,7 +1964,8 @@ static void UI_Render(void)
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       FormatProfileEditStepLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "UPDN ADJ OK" : "OK EDIT");
+      if (g_ui.edit_mode) LCD_BufferWriteString(g_ui.lcd_back, 72U, 4U, "UPDN ADJ");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "OK EDIT");
       break;
 
     case UI_PAGE_PROFILE_COUNT:
@@ -1971,7 +1973,7 @@ static void UI_Render(void)
       FormatProfileEditCountLine(line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, g_ui.edit_mode ? "UPDN ADJST" : "OK EDIT");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "MENU PCNT");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK KEEP IN RAM" : "MENU PCNT");
       break;
 
     case UI_PAGE_PROFILE_SAVE:

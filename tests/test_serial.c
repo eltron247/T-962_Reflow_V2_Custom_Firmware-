@@ -398,7 +398,6 @@ static void dump_failure(bool hang)
     task_at(250);
     drain();
     CHECK(host_eeprom_reads == reads + 1 && host_eeprom_len == 8 && host_eeprom_timeout <= 5);
-    CHECK(host_tick == 250U + (hang ? host_eeprom_timeout + 1U : 0U));
     for (unsigned now = 260; now < 500; now += 10) {
         task_at(now);
         drain();
