@@ -164,12 +164,12 @@ typedef struct
   uint8_t force_full_redraw;
   uint8_t combo_armed;
   uint32_t combo_start_ms;
-  uint32_t pause_press_ms;
+  uint32_t ok_press_ms;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
 #define UI_DEBOUNCE_MS   20U
-#define UI_RESUME_GUARD_MS 1000U
+#define UI_OK_GUARD_MS 1000U
 #define UI_SERVICE_HOLD_MS 1200U
 #define UI_REPEAT_START_MS 500U
 #define UI_REPEAT_RATE_MS  100U
@@ -316,6 +316,16 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
   }
 
   return false;
+}
+
+static bool UI_UpdateOkButton(bool sample_pressed, uint32_t now_ms)
+{
+  bool pressed = ButtonUpdate(&g_ui.ok, sample_pressed, now_ms);
+  if (g_ui.ok.stable_pressed != 0U)
+  {
+    g_ui.ok_press_ms = now_ms; /* The guard starts when OK is let go. */
+  }
+  return pressed;
 }
 
 static bool ButtonRepeat(button_debounce_t *btn, uint32_t now_ms)
@@ -2089,6 +2099,24 @@ static void UI_SetServiceMode(bool enabled)
   }
 }
 
+static bool UI_IsGuardedOkAction(const app_status_t *status)
+{
+  switch ((ui_page_t)g_ui.page)
+  {
+    case UI_PAGE_PROFILE:
+      return g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START && status->profile_active == 0U;
+    case UI_PAGE_PROFILE_STATUS:
+      return g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START && status->profile_paused != 0U;
+    case UI_PAGE_CONTROL:
+      return status->control_enabled == 0U && status->heat_output_on == 0U;
+    case UI_PAGE_RUN:
+      return g_ui.run_item == (uint8_t)UI_RUN_ITEM_START && g_ui.edit_mode == 0U &&
+             status->control_enabled == 0U && status->heat_output_on == 0U;
+    default:
+      return false;
+  }
+}
+
 void ui_task(uint32_t now_ms)
 {
   Buzzer_Update(now_ms);
@@ -2109,7 +2137,7 @@ void ui_task(uint32_t now_ms)
       Buzzer_BeepCount(3U);
     }
 
-    bool pressed = ButtonUpdate(&g_ui.ok, ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms);
+    bool pressed = UI_UpdateOkButton(ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), now_ms);
     if (!g_ui.ok.stable_pressed)
       stop_ok_armed = true;
     if (pressed && stop_ok_armed && supervisor_acknowledge())
@@ -2183,7 +2211,7 @@ void ui_task(uint32_t now_ms)
       UI_Render();
     }
 
-    if (ButtonUpdate(&g_ui.ok, ok_pressed, now_ms))
+    if (UI_UpdateOkButton(ok_pressed, now_ms))
     {
       g_ui.page = (uint8_t)UI_PAGE_HOME;
       g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
@@ -2529,7 +2557,8 @@ void ui_task(uint32_t now_ms)
     }
   }
 
-  if (ButtonUpdate(&g_ui.ok, ok_pressed, now_ms))
+  bool ok_guard_active = (now_ms - g_ui.ok_press_ms) < UI_OK_GUARD_MS;
+  if (UI_UpdateOkButton(ok_pressed, now_ms) && (!ok_guard_active || !UI_IsGuardedOkAction(status)))
   {
     g_ui.save_message = NULL;
     switch ((ui_page_t)g_ui.page)
@@ -2787,15 +2816,8 @@ void ui_task(uint32_t now_ms)
       {
         if (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS)
         {
-          if ((g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START) && (status->profile_paused != 0U) &&
-              ((now_ms - g_ui.pause_press_ms) < UI_RESUME_GUARD_MS))
+          if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START)
           {
-            /* A repeated press on PAUSE must not bring the heat back. */
-            g_ui.pause_press_ms = now_ms;
-          }
-          else if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START)
-          {
-            g_ui.pause_press_ms = now_ms;
             app_toggle_profile_pause(now_ms);
             SafeCopy3(g_ui.last_button, status->profile_paused ? "RES" : "PAU");
             Buzzer_BeepCount(2U);
@@ -2863,11 +2885,6 @@ void ui_task(uint32_t now_ms)
         UI_Render();
         break;
     }
-  }
-
-  if (g_ui.ok.stable_pressed != 0U)
-  {
-    g_ui.pause_press_ms = now_ms; /* the guard starts when OK is let go */
   }
 
   if ((g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS) && (status->profile_active == 0U) && (nav_locked == 0U))

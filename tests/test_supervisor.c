@@ -135,12 +135,72 @@ static void stop_case(void)
     }
 }
 
+static void profile_start_guard(void)
+{
+    readings(250, 250);
+    app_init();
+    tap(OK_START_Pin); /* Open the built-in menu. */
+    tap(OK_START_Pin); /* Select the profile. */
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled && !heat());
+
+    step(1000);
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(profiles_get_status()->active && heat());
+}
+
+static void hold_start_guard(void)
+{
+    readings(250, 250);
+    app_init();
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Open Manual. */
+    tap(DOWN_Pin); /* Highlight START HOLD. */
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(!app_get_status()->control_enabled && !heat());
+
+    step(1000);
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(app_get_status()->control_enabled && heat());
+    tap(OK_START_Pin); /* STOP HOLD is available inside the guard interval. */
+    CHECK(!app_get_status()->control_enabled && !heat());
+}
+
+static void service_manual_start_guard(void)
+{
+    readings(250, 250);
+    app_init();
+    button(UP_Pin | DOWN_Pin, true);
+    step(1200);
+    button(UP_Pin | DOWN_Pin, false);
+    tap(DOWN_Pin); /* CAL */
+    tap(DOWN_Pin); /* MANUAL */
+    tap(OK_START_Pin); /* Open MANUAL. */
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(!app_get_status()->control_enabled && !heat());
+
+    step(1000);
+    tap(OK_START_Pin);
+    cycles(1);
+    CHECK(app_get_status()->control_enabled && heat());
+
+    ok(true); /* Stop on the debounced press, within the guard interval. */
+    CHECK(!app_get_status()->control_enabled && !heat());
+    ok(false);
+}
+
 static void profile_buttons(void)
 {
     readings(250, 250);
     app_init();
     tap(OK_START_Pin);
     tap(OK_START_Pin);
+    step(1000);
     tap(OK_START_Pin);
     cycles(1);
     CHECK(profiles_get_status()->active && heat());
@@ -168,7 +228,7 @@ static void profile_buttons(void)
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     CHECK(!profiles_get_status()->active && !heat());
-    cycles(3);
+    step(1000);
     CHECK(!app_get_status()->control_enabled && !heat());
     tap(DOWN_Pin);
     tap(OK_START_Pin);
@@ -541,6 +601,9 @@ int main(void)
     failed |= test_case("stuck heater overrides over-temperature in hold", stuck_after_over_temperature);
     profile_mode = true;
     failed |= test_case("stuck heater overrides over-temperature in profile", stuck_after_over_temperature);
+    failed |= test_case("built-in profile start guard", profile_start_guard);
+    failed |= test_case("manual start guard and immediate stop", hold_start_guard);
+    failed |= test_case("service manual start guard and immediate stop", service_manual_start_guard);
     failed |= test_case("profile pause, abort, and double tap", profile_buttons);
     failed |= test_case("double tap on stop hold", hold_double_stop);
     failed |= test_case("isolated cold junction failure", cj_noise);

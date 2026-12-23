@@ -467,6 +467,8 @@ static void stop_clears_save_feedback(void)
     tap(OK_START_Pin);
     host_flash_fail_erase = 1;
     tap(OK_START_Pin);
+    tap(OK_START_Pin); /* A rapid START after NOT SAVED is ignored. */
+    idle_heat();
     CHECK_BYTES(host_lcd[7], not_saved, sizeof not_saved);
 
     host_adc_fail[6] = 1;
@@ -578,9 +580,9 @@ int main(void)
     failed |= test_case("flash error and read-back paths relock and preserve the old record", failed_writes);
     failed |= test_case("each invalid loaded field falls back independently", range_checks);
     failed |= test_case("flash budget accounts for stalls without feeding the watchdog", flash_feed_budget);
-    failed |= test_case("built-in selection feedback and immediate START", builtin_feedback);
+    failed |= test_case("built-in selection feedback and guarded START", builtin_feedback);
     failed |= test_case("manual save feedback and safe next OK", manual_feedback);
-    failed |= test_case("stop screen clears save feedback", stop_clears_save_feedback);
+    failed |= test_case("failed save guards START and stop screen clears feedback", stop_clears_save_feedback);
     failed |= test_case("holding UP in UNITS saves only on OK", units_hold_saves_on_confirm);
     failed |= test_case("factory reset boot feedback and safe next OK", factory_reset_feedback);
     return failed;
