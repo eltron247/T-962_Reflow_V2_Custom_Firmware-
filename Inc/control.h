@@ -1,6 +1,7 @@
 #ifndef CONTROL_H
 #define CONTROL_H
 
+#include "profiles.h"
 #include <stdint.h>
 
 typedef struct
@@ -18,11 +19,11 @@ typedef struct
 void control_init(void);
 void control_toggle_enabled(void);
 void control_set_enabled(uint8_t enabled);
-void control_set_target_override(uint8_t enabled, int16_t target_c_x10);
 void control_update(int16_t left_c_x10,
                     int16_t right_c_x10,
                     uint32_t fault_bits,
-                    uint8_t fault_critical);
+                    uint8_t fault_critical,
+                    const profile_status_t *profile);
 const control_status_t *control_get_status(void);
 
 #endif /* CONTROL_H */

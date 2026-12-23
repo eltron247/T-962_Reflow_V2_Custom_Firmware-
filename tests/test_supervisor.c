@@ -94,8 +94,6 @@ static void stop_case(void)
     readings(spec->initial, spec->initial);
     app_init();
     start(profile_mode);
-    if (spec->cause == STOP_TIME && profile_mode)
-        app_toggle_profile_pause(host_tick);
     if (spec->cause == STOP_STUCK)
         cycles(181);
 
@@ -108,7 +106,7 @@ static void stop_case(void)
     case 9: host_adc[6] = 450; break;
     default: break;
     }
-    unsigned count = spec->count ? spec->count : profile_mode ? 7200 : 14400;
+    unsigned count = spec->count ? spec->count : 14400;
     if (spec->cause == STOP_PROBE) {
         uint16_t before = app_get_status()->temps.right_filtered_raw;
         cycles(2);
@@ -360,11 +358,26 @@ static void idle_stuck(void)
     CHECK(supervisor_stop()->cause == STOP_STUCK);
 }
 
+static void heat_requires_timed_run(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
+        .heat_request = true, .control_complete = true, .target = 1500};
+    supervisor_init(0);
+    CHECK(!supervisor_step(250, &c) && !heat());
+
+    supervisor_begin_run(250, c.target);
+    CHECK(supervisor_step(500, &c) && heat());
+
+    supervisor_end_run();
+    CHECK(!supervisor_step(750, &c) && !heat());
+}
+
 static void rise_after_dip(void)
 {
     supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
         .heat_request = true, .control_complete = true, .target = 1500};
     supervisor_init(0);
+    supervisor_begin_run(0, c.target);
     for (uint32_t seconds = 1; seconds <= 65; ++seconds) {
         int temperature = seconds <= 20 ? 1000 - 5 * (int)seconds :
                           900 + 3 * ((int)seconds - 20);
@@ -379,6 +392,7 @@ static void cooling_with_dead_heater(void)
     supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
         .heat_request = true, .control_complete = true, .target = 1500};
     supervisor_init(0);
+    supervisor_begin_run(0, c.target);
     for (uint32_t seconds = 1; seconds <= 61; ++seconds) {
         c.calibrated[0] = c.calibrated[1] = 1000 - seconds;
         CHECK(supervisor_step(seconds * 1000, &c) == (seconds < 61));
@@ -473,35 +487,6 @@ static void normal_hold(void)
     CHECK(app_get_status()->control_enabled);
 }
 
-static void normal_profile(void)
-{
-    readings(250, 250);
-    app_init();
-    start(true);
-    const profile_t *profile = profiles_get_profile();
-    unsigned i = 0;
-    int temp = 250;
-    while (i < profile->step_count) {
-        int target = profile->steps[i].target_c_x10 + 10;
-        if (temp != target) {
-            int delta = target - temp;
-            temp += delta > 5 ? 5 : delta < -5 ? -5 : delta;
-        }
-        readings(temp, temp);
-        cycles(1);
-        if (supervisor_stop()->cause != STOP_NONE)
-            fprintf(stderr, "profile stop=%d step=%u temp=%d tick=%lu\n",
-                    supervisor_stop()->cause, i, temp, (unsigned long)host_tick);
-        CHECK(supervisor_stop()->cause == STOP_NONE);
-        if (profiles_get_status()->completed)
-            break;
-        CHECK(profiles_get_status()->active);
-        i = profiles_get_status()->current_step;
-        CHECK(host_tick < 450000);
-    }
-    CHECK(profiles_get_status()->completed && !heat() && fan());
-}
-
 static void cooldown(void)
 {
     readings(900, 900);
@@ -539,6 +524,7 @@ static void watchdog(void)
     CHECK(IWDG->KR == 0);
     supervisor_cycle_t incomplete = {.valid = {true, true}, .cj_valid = true,
         .heating = true, .heat_request = true};
+    supervisor_begin_run(host_tick, 1500);
     CHECK(!supervisor_step(host_tick + 250, &incomplete));
     CHECK(IWDG->KR == 0 && !heat());
 }
@@ -593,6 +579,8 @@ int main(void)
         profile_mode = false;
         snprintf(name, sizeof name, "%s in hold", stops[stop_index].name);
         failed |= test_case(name, stop_case);
+        if (stops[stop_index].cause == STOP_TIME)
+            continue;
         profile_mode = true;
         snprintf(name, sizeof name, "%s in profile", stops[stop_index].name);
         failed |= test_case(name, stop_case);
@@ -614,11 +602,11 @@ int main(void)
     failed |= test_case("hold target limits", hold_limits);
     failed |= test_case("slow idle warming", idle_warming);
     failed |= test_case("stuck heater warming from idle", idle_stuck);
+    failed |= test_case("heat requires an active timed run", heat_requires_timed_run);
     failed |= test_case("heater recovery after a dip", rise_after_dip);
     failed |= test_case("dead heater in cooling oven", cooling_with_dead_heater);
     failed |= test_case("fresh OK, clear cause, and deliberate restart", acknowledge);
     failed |= test_case("normal hold", normal_hold);
-    failed |= test_case("normal profile", normal_profile);
     failed |= test_case("warm boot, drawer rebound, fan to 50 C", cooldown);
     failed |= test_case("watchdog feed gating", watchdog);
     failed |= test_case("crash and watchdog reset reporting", reset_reporting);

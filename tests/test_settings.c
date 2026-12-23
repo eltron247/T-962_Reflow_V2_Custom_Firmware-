@@ -211,7 +211,7 @@ static void storage_guards(void)
 
     idle();
     profiles_select_builtin(PROFILE_BUILTIN_SAC305);
-    profiles_start(host_tick);
+    profiles_start(host_tick, app_get_status()->temps.oven_avg_c_x10);
     CHECK(profiles_get_status()->active && !control_get_status()->enabled);
     check_refusal(SETTINGS_SLOT_A_ADDR);
 

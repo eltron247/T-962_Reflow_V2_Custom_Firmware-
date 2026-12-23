@@ -155,6 +155,7 @@ typedef struct
   uint8_t custom_edit_item;
   uint8_t run_item;
   uint8_t profile_item;
+  bool profile_pause_visible;
   uint8_t service_item;
   uint8_t factory_reset_item;
   uint8_t profile_kind;
@@ -250,7 +251,7 @@ static void LCD_BufferSetPixel(uint8_t buffer[8][128], uint8_t x, uint8_t y);
 static void LCD_BufferDrawDot(uint8_t buffer[8][128], uint8_t x, uint8_t y);
 static void LCD_BufferDrawLine(uint8_t buffer[8][128], uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1);
 static void LCD_FlushFull(void);
-static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_ms);
+static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_ms, int16_t start_c_x10);
 static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom);
 static void LCD_FlushDiff(void);
 
@@ -587,7 +588,7 @@ static void LCD_BufferDrawLine(uint8_t buffer[8][128], uint8_t x0, uint8_t y0, u
   }
 }
 
-static void UI_GetGraphScale(const profile_t *profile, int16_t *min_c_x10, int16_t *max_c_x10)
+static void UI_GetGraphScale(const profile_t *profile, int16_t start_c_x10, int16_t *min_c_x10, int16_t *max_c_x10)
 {
   int16_t profile_max_c_x10 = UI_GRAPH_MIN_MAX_C_X10;
   uint8_t step;
@@ -595,7 +596,9 @@ static void UI_GetGraphScale(const profile_t *profile, int16_t *min_c_x10, int16
   uint8_t extra_pct = settings_get_graph_temp_scale_extra_percent();
   int32_t scaled_max;
 
-  *min_c_x10 = UI_GRAPH_MIN_C_X10;
+  *min_c_x10 = start_c_x10 < UI_GRAPH_MIN_C_X10 ? start_c_x10 : UI_GRAPH_MIN_C_X10;
+  if (start_c_x10 > profile_max_c_x10)
+    profile_max_c_x10 = start_c_x10;
 
   if (profile != 0)
   {
@@ -672,7 +675,7 @@ static uint32_t UI_PostRunGraphTotalMs(void)
   return total_ms;
 }
 
-static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_ms)
+static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_ms, int16_t start_c_x10)
 {
   const profile_t *profile = profiles_get_profile();
   int16_t min_c_x10;
@@ -691,12 +694,12 @@ static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_
     total_ms = 1U;
   }
 
-  UI_GetGraphScale(profile, &min_c_x10, &max_c_x10);
+  UI_GetGraphScale(profile, start_c_x10, &min_c_x10, &max_c_x10);
 
   for (x = 0U; x < 128U; x++)
   {
     uint32_t elapsed_ms = ((uint32_t)x * total_ms) / 127U;
-    int16_t target_c_x10 = profiles_get_curve_target_c_x10(profile, elapsed_ms);
+    int16_t target_c_x10 = profiles_get_curve_target_c_x10(profile, elapsed_ms, start_c_x10);
     uint8_t y = UI_GraphY(target_c_x10, min_c_x10, max_c_x10, y_top, y_bottom);
 
     if (have_last != 0U)
@@ -771,7 +774,7 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
   uint8_t have_last = 0U;
   uint16_t i;
 
-  UI_GetGraphScale(profile, &min_c_x10, &max_c_x10);
+  UI_GetGraphScale(profile, profiles_get_status()->start_c_x10, &min_c_x10, &max_c_x10);
 
   for (i = 0U; i < trace->sample_count; i++)
   {
@@ -1178,7 +1181,7 @@ static void FormatProfileLine(char *dst, const app_status_t *status)
     snprintf(dst, 20U, "S%u/%u T%u%c %02lu:%02lu",
              (unsigned int)(status->profile_step_index + 1U),
              (unsigned int)status->profile_step_count,
-             (unsigned int)(target_abs / 10U),
+             (unsigned int)((target_abs + 5U) / 10U),
              status->display_units_f ? 'F' : 'C',
              (unsigned long)(rem_s / 60U),
              (unsigned long)(rem_s % 60U));
@@ -1513,7 +1516,7 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
     [STOP_WATCHDOG] = "WATCHDOG RESET", [STOP_NMI] = "NMI RESET",
     [STOP_HARDFAULT] = "HARD FAULT RESET", [STOP_MEMMANAGE] = "MEM FAULT RESET",
     [STOP_BUSFAULT] = "BUS FAULT RESET", [STOP_USAGEFAULT] = "USAGE FAULT RESET",
-    [STOP_ERROR] = "ERROR HANDLER RESET",
+    [STOP_ERROR] = "ERROR HANDLER RESET", [STOP_CANNOT_FOLLOW] = "CANNOT FOLLOW",
   };
   static const char *const sides[] = {
     [SIDE_BOTH] = "BOTH", [SIDE_LEFT] = "LEFT", [SIDE_RIGHT] = "RIGHT", [SIDE_CJ] = "CJ",
@@ -1524,7 +1527,8 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U,
                         stop->cause == STOP_STUCK ? "STOP - UNPLUG" : "STOP");
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, causes[stop->cause]);
-  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, stop->cause < STOP_WATCHDOG ? sides[stop->side] : "");
+  bool run_stop = stop->cause < STOP_WATCHDOG || stop->cause == STOP_CANNOT_FOLLOW;
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, run_stop ? sides[stop->side] : "");
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, stop->ready ? "PRESS OK" : "CAUSE STILL PRESENT");
   LCD_FlushDiff();
 }
@@ -1911,7 +1915,9 @@ static void UI_Render(void)
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "CUSTOM");
       }
 
-      UI_DrawProfileGraph(UI_GRAPH_PREVIEW_TOP_Y, UI_GRAPH_PREVIEW_BOTTOM_Y, total_ms);
+      int16_t start_c_x10 = status->profile_active ? profiles_get_status()->start_c_x10 :
+                            status->temps.oven_avg_valid ? status->temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
+      UI_DrawProfileGraph(UI_GRAPH_PREVIEW_TOP_Y, UI_GRAPH_PREVIEW_BOTTOM_Y, total_ms, start_c_x10);
 
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, status->profile_active ? "ABORT" : "START");
       LCD_BufferWriteString(g_ui.lcd_back, 96U, 6U, "BACK");
@@ -1936,7 +1942,8 @@ static void UI_Render(void)
       else
       {
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE");
-        UI_DrawProfileGraph(UI_GRAPH_POST_TOP_Y, UI_GRAPH_BOTTOM_Y, UI_PostRunGraphTotalMs());
+        UI_DrawProfileGraph(UI_GRAPH_POST_TOP_Y, UI_GRAPH_BOTTOM_Y, UI_PostRunGraphTotalMs(),
+                            profiles_get_status()->start_c_x10);
       }
       break;
 
@@ -1945,9 +1952,17 @@ static void UI_Render(void)
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
       FormatProfileLine(line, status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      FormatActionLine(line, status->profile_paused ? "RESUME" : "PAUSE", (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
+      g_ui.profile_pause_visible = status->profile_paused || profiles_can_pause(HAL_GetTick());
+      if (g_ui.profile_pause_visible)
+      {
+        FormatActionLine(line, status->profile_paused ? "RESUME" : "PAUSE", g_ui.profile_item == UI_PROFILE_ITEM_START);
+        LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
+        if (g_ui.profile_item == UI_PROFILE_ITEM_START) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
+      }
+      else
+      {
+        g_ui.profile_item = UI_PROFILE_ITEM_BACK;
+      }
       FormatActionLine(line, "ABORT", (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) ? 1U : 0U);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
       if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
@@ -2176,6 +2191,12 @@ void ui_task(uint32_t now_ms)
     UI_Render();
   }
 
+  if (g_ui.page == UI_PAGE_PROFILE_STATUS && status->profile_active &&
+      g_ui.profile_pause_visible != (status->profile_paused || profiles_can_pause(now_ms)))
+  {
+    UI_Render();
+  }
+
   if (combo_pressed && (nav_locked == 0U))
   {
     if (g_ui.combo_start_ms == 0U)
@@ -2317,7 +2338,8 @@ void ui_task(uint32_t now_ms)
     }
     else if ((nav_locked != 0U) && (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS))
     {
-      g_ui.profile_item = (uint8_t)((g_ui.profile_item + 1U) % UI_PROFILE_ITEM_COUNT);
+      if (g_ui.profile_pause_visible)
+        g_ui.profile_item = (uint8_t)((g_ui.profile_item + 1U) % UI_PROFILE_ITEM_COUNT);
       SafeCopy3(g_ui.last_button, "NXT");
       UI_Render();
     }
@@ -2474,7 +2496,8 @@ void ui_task(uint32_t now_ms)
     }
     else if ((nav_locked != 0U) && (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS))
     {
-      if (g_ui.profile_item > 0U) g_ui.profile_item--; else g_ui.profile_item = (uint8_t)(UI_PROFILE_ITEM_COUNT - 1U);
+      if (g_ui.profile_pause_visible)
+        g_ui.profile_item = (uint8_t)((g_ui.profile_item + 1U) % UI_PROFILE_ITEM_COUNT);
       SafeCopy3(g_ui.last_button, "PRV");
       UI_Render();
     }
@@ -2820,10 +2843,12 @@ void ui_task(uint32_t now_ms)
       {
         if (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS)
         {
-          if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START)
+          if (g_ui.profile_item == UI_PROFILE_ITEM_START &&
+              (status->profile_paused || profiles_can_pause(now_ms)))
           {
+            bool was_paused = status->profile_paused;
             app_toggle_profile_pause(now_ms);
-            SafeCopy3(g_ui.last_button, status->profile_paused ? "RES" : "PAU");
+            SafeCopy3(g_ui.last_button, was_paused ? "RES" : "PAU");
             Buzzer_BeepCount(2U);
           }
           else

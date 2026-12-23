@@ -1,5 +1,6 @@
 #include "supervisor.h"
 #include "board_heat_private.h"
+#include "profiles.h"
 #include "serial_log.h"
 #include <stdlib.h>
 #include <string.h>
@@ -7,12 +8,17 @@
 #define CRASH_MAGIC 0x962afe00U
 
 #define FACTORY_RECORD 0x962fac70U
+#define MAX_PROFILE_MS (PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U)
+#define MAX_PROFILE_PAUSE_MS 600000U
+#define MAX_HOLD_MS 3600000U
 
 static volatile uint32_t crash_record __attribute__((section(".noinit")));
 static supervisor_stop_t stop;
 static supervisor_cycle_t last;
 static uint32_t last_cycle, run_start, last_rise, off_start, low_start[2];
 static uint32_t last_feed, flash_budget_used;
+static uint32_t run_limit_ms, pause_start, paused_ms;
+static bool run_active, profile_run, run_paused;
 static uint32_t reset_flags;
 static int16_t ceiling[2], low[2], heat_average;
 static unsigned bad[2], bad_cj, disagreement;
@@ -65,6 +71,7 @@ bool supervisor_init(uint32_t now)
     memset(low_valid, 0, sizeof low_valid);
     disagreement = 0;
     heat_on = false;
+    run_active = profile_run = run_paused = false;
     last_cycle = off_start = run_start = now;
 
     if ((reset & RCC_CSR_SFTRSTF) && (record & ~0xffU) == CRASH_MAGIC &&
@@ -90,12 +97,55 @@ bool supervisor_init(uint32_t now)
            record == FACTORY_RECORD;
 }
 
-void supervisor_begin_run(uint32_t now, int16_t target)
+static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit_ms)
 {
+    if (run_active || stop.cause != STOP_NONE)
+        return;
+    run_active = true;
+    profile_run = profile;
+    run_paused = false;
+    paused_ms = 0U;
     run_start = now;
+    run_limit_ms = limit_ms;
     disagreement = 0;
     for (unsigned i = 0; i < 2; ++i)
         ceiling[i] = last.calibrated[i] > target ? last.calibrated[i] : target;
+}
+
+void supervisor_begin_run(uint32_t now, int16_t target)
+{
+    begin_run(now, target, false, MAX_HOLD_MS);
+}
+
+void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms)
+{
+    if (length_ms > MAX_PROFILE_MS)
+        length_ms = MAX_PROFILE_MS;
+    begin_run(now, target, true, length_ms + PROFILE_WAIT_MAX_MS);
+}
+
+/* Only application button transitions reach this API. The cycle engine
+ * supplies neither pause state nor a revised deadline.
+ */
+void supervisor_set_profile_paused(uint32_t now, bool paused)
+{
+    if (!run_active || !profile_run || run_paused == paused)
+        return;
+    if (paused)
+        pause_start = now;
+    else
+    {
+        paused_ms += now - pause_start;
+        if (paused_ms > MAX_PROFILE_PAUSE_MS)
+            latch(STOP_TIME, SIDE_BOTH);
+    }
+    run_paused = paused;
+}
+
+void supervisor_end_run(void)
+{
+    run_active = false;
+    run_paused = false;
 }
 
 static bool sides_disagree(const supervisor_cycle_t *c)
@@ -182,10 +232,16 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
             ? disagreement + (disagreement < 3) : 0;
         if (disagreement >= 3)
             latch(STOP_DISAGREE, SIDE_BOTH);
-        if (now - run_start >= (c->profile ? 1800000U : 3600000U))
-            latch(STOP_TIME, SIDE_BOTH);
     } else {
         disagreement = 0;
+    }
+
+    if (run_active) {
+        uint32_t total_pause_ms = paused_ms + (run_paused ? now - pause_start : 0U);
+        if (profile_run && c->cannot_follow)
+            latch(STOP_CANNOT_FOLLOW, SIDE_BOTH);
+        if (total_pause_ms > MAX_PROFILE_PAUSE_MS || now - run_start - total_pause_ms >= run_limit_ms)
+            latch(STOP_TIME, SIDE_BOTH);
     }
 
     if (!heat_on && stop.cause == STOP_NONE && c->cj_valid) {
@@ -198,8 +254,8 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
     }
 
     stop.ready = stop.cause != STOP_NONE && cause_clear(c);
-    bool enable = stop.cause == STOP_NONE && readable && !c->cj_hot && c->heating &&
-                  c->heat_request && watchdog_started && timely && c->control_complete;
+    bool enable = run_active && stop.cause == STOP_NONE && readable && !c->cj_hot && c->heating &&
+                  !run_paused && c->heat_request && watchdog_started && timely && c->control_complete;
     bool fan = stop.cause != STOP_NONE || c->fan_request ||
                (!c->heating && (!readable || c->cj_hot || c->peak[0] > 500 || c->peak[1] > 500));
     if (enable) {

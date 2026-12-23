@@ -106,99 +106,31 @@ static void app_run_trace_add_sample(uint32_t now_ms, int16_t temp_c_x10)
 
 static void app_run_trace_update_target_hits(uint32_t now_ms, const profile_status_t *profile, int16_t temp_c_x10)
 {
-    const profile_t *selected_profile;
-    uint8_t step;
-    int16_t target_c_x10;
-    int16_t previous_target_c_x10;
-    uint8_t rising_step;
-    uint8_t hit_now = 0U;
-    uint32_t hit_elapsed_ms;
-
-    if ((g_run_trace_active == 0U) || (profile == 0) || (profile->active == 0U))
+    const profile_t *selected = profiles_get_profile();
+    for (uint8_t step = 0U; step <= profile->current_step; ++step)
     {
-        g_run_trace_cross_valid = 0U;
-        return;
-    }
+        if (g_run_trace.target_hit_valid[step])
+            continue;
 
-    step = profile->current_step;
-    if ((step >= PROFILE_MAX_STEPS) || (step >= profile->step_count))
-    {
-        return;
-    }
-
-    if (g_run_trace.target_hit_valid[step] != 0U)
-    {
-        g_run_trace_cross_last_ms = now_ms;
-        g_run_trace_cross_last_temp_c_x10 = temp_c_x10;
-        g_run_trace_cross_valid = 1U;
-        return;
-    }
-
-    selected_profile = profiles_get_profile();
-    target_c_x10 = profile->current_target_c_x10;
-    if (step == 0U)
-    {
-        previous_target_c_x10 = (g_run_trace.sample_count != 0U) ? g_run_trace.temp_c_x10[0] : temp_c_x10;
-    }
-    else
-    {
-        previous_target_c_x10 = selected_profile->steps[step - 1U].target_c_x10;
-    }
-
-    rising_step = (target_c_x10 >= previous_target_c_x10) ? 1U : 0U;
-    hit_elapsed_ms = now_ms - g_run_trace_start_ms;
-
-    if (g_run_trace_cross_valid != 0U)
-    {
+        int16_t target = selected->steps[step].target_c_x10;
+        int16_t previous_target = step == 0U ? profile->start_c_x10 :
+                                               selected->steps[step - 1U].target_c_x10;
         int16_t last_temp = g_run_trace_cross_last_temp_c_x10;
-        int16_t curr_temp = temp_c_x10;
+        uint32_t hit_elapsed_ms = now_ms - g_run_trace_start_ms;
+        bool rising = target >= previous_target;
+        if (rising ? temp_c_x10 < target : temp_c_x10 > target)
+            continue;
+        if (g_run_trace_cross_valid && (rising ? last_temp < target : last_temp > target))
+        {
+            int32_t interval = (int32_t)(now_ms - g_run_trace_cross_last_ms);
+            hit_elapsed_ms = g_run_trace_cross_last_ms - g_run_trace_start_ms +
+                             (uint32_t)((target - last_temp) * interval / (temp_c_x10 - last_temp));
+        }
 
-        if (rising_step != 0U)
-        {
-            hit_now = ((last_temp < target_c_x10) && (curr_temp >= target_c_x10)) ? 1U : 0U;
-        }
-        else
-        {
-            hit_now = ((last_temp > target_c_x10) && (curr_temp <= target_c_x10)) ? 1U : 0U;
-        }
-
-        if ((hit_now != 0U) && (curr_temp != last_temp))
-        {
-            int32_t dt_ms = (int32_t)(now_ms - g_run_trace_cross_last_ms);
-            int32_t num = ((int32_t)target_c_x10 - (int32_t)last_temp) * dt_ms;
-            int32_t den = (int32_t)curr_temp - (int32_t)last_temp;
-            int32_t offset_ms = num / den;
-
-            if (offset_ms < 0)
-            {
-                offset_ms = 0;
-            }
-            if (offset_ms > dt_ms)
-            {
-                offset_ms = dt_ms;
-            }
-            hit_elapsed_ms = (g_run_trace_cross_last_ms - g_run_trace_start_ms) + (uint32_t)offset_ms;
-        }
-    }
-    else
-    {
-        if (rising_step != 0U)
-        {
-            hit_now = (temp_c_x10 >= target_c_x10) ? 1U : 0U;
-        }
-        else
-        {
-            hit_now = (temp_c_x10 <= target_c_x10) ? 1U : 0U;
-        }
-    }
-
-    if (hit_now != 0U)
-    {
         g_run_trace.target_hit_valid[step] = 1U;
         g_run_trace.target_hit_elapsed_ms[step] = hit_elapsed_ms;
-        g_run_trace.target_hit_c_x10[step] = target_c_x10;
+        g_run_trace.target_hit_c_x10[step] = target;
     }
-
     g_run_trace_cross_last_ms = now_ms;
     g_run_trace_cross_last_temp_c_x10 = temp_c_x10;
     g_run_trace_cross_valid = 1U;
@@ -295,7 +227,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         heat_on = 0U;
         fan_on = 1U;
     }
-    else if (g_app.fan_forced_on != 0U)
+    else if (g_app.fan_forced_on != 0U && !g_app.profile_active)
     {
         heat_on = 0U;
         fan_on = 1U;
@@ -329,7 +261,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         {
             int16_t fan_forbidden_ceiling_c_x10 = (int16_t)(control->target_c_x10 + control->deadband_c_x10);
 
-            if (control->control_temp_c_x10 <= fan_forbidden_ceiling_c_x10)
+            if (!g_app.profile_active && control->control_temp_c_x10 <= fan_forbidden_ceiling_c_x10)
             {
                 /* Final output-level guard: normal automatic fan control is
                  * physically forbidden at/below target + deadband.
@@ -375,7 +307,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
     if (g_app.fault_critical)
     {
         profiles_abort();
-        control_set_target_override(0U, 0);
+        supervisor_end_run();
         control_set_enabled(0U);
         app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
         g_app.fan_forced_on = 0U;
@@ -411,6 +343,31 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
 }
 
 static int16_t max_temp(int16_t a, int16_t b) { return a > b ? a : b; }
+
+static void app_update_profile_display(void)
+{
+    const profile_status_t *profile = profiles_get_status();
+    int16_t profile_current_c_x10 = g_app.temps.oven_avg_valid != 0U
+        ? g_app.temps.oven_avg_c_x10
+        : (int16_t)((g_app.temps.left_c_x10 + g_app.temps.right_c_x10) / 2);
+    g_app.profile_active = profile->active;
+    g_app.profile_paused = profile->paused;
+    g_app.profile_completed = profile->completed;
+    g_app.profile_step_index = profile->current_step;
+    g_app.profile_step_count = profile->step_count;
+    g_app.profile_step_elapsed_s = profile->step_elapsed_ms / 1000U;
+    g_app.profile_step_remaining_s = profile->step_remaining_ms / 1000U;
+    if (g_app.display_units_f != 0U)
+    {
+        g_app.profile_target_display_x10 = temps_c_to_f_x10(profile->current_target_c_x10);
+        g_app.profile_current_display_x10 = temps_c_to_f_x10(profile_current_c_x10);
+    }
+    else
+    {
+        g_app.profile_target_display_x10 = profile->current_target_c_x10;
+        g_app.profile_current_display_x10 = profile_current_c_x10;
+    }
+}
 
 static void app_update_temperature_snapshot(void)
 {
@@ -486,36 +443,31 @@ static void app_update_temperature_snapshot(void)
         g_app.temps.oven_avg_valid = 0U;
     }
 
+    uint32_t now_ms = HAL_GetTick();
+    const profile_status_t *profile = profiles_get_status();
+    was_active = profile->active;
+    profiles_update(now_ms, g_app.temps.oven_avg_valid, g_app.temps.oven_avg_c_x10);
+    if (was_active && g_app.temps.oven_avg_valid)
     {
-        uint32_t now_ms = HAL_GetTick();
-        int16_t profile_current_c_x10 = g_app.temps.oven_avg_valid != 0U
-            ? g_app.temps.oven_avg_c_x10
-            : (int16_t)((g_app.temps.left_c_x10 + g_app.temps.right_c_x10) / 2);
-        const profile_status_t *profile = profiles_get_status();
+        app_run_trace_update_target_hits(now_ms, profile, g_app.temps.oven_avg_c_x10);
+        app_run_trace_add_sample(now_ms, g_app.temps.oven_avg_c_x10);
+    }
 
-        was_active = profile->active;
-        if (was_active != 0U)
-        {
-            app_run_trace_update_target_hits(now_ms, profile, profile_current_c_x10);
-            app_run_trace_add_sample(now_ms, profile_current_c_x10);
-        }
-
-        profiles_update(now_ms, g_app.fault_critical, profile_current_c_x10);
-        profile = profiles_get_status();
-        control_set_target_override(profile->active, profile->current_target_c_x10);
-
-        if ((was_active != 0U) && (profile->active == 0U))
-            control_set_enabled(0U);
+    if (was_active && !profile->active)
+    {
+        /* Completion and the deadline use the same sample time. */
+        control_set_enabled(0U);
+        supervisor_end_run();
     }
 
     control_update(g_app.temps.left_c_x10,
                    g_app.temps.right_c_x10,
                    g_app.fault_bits,
-                   g_app.fault_critical);
+                   g_app.fault_critical, profile);
     {
         const control_status_t *control = control_get_status();
-        cycle.profile = profiles_get_status()->active;
-        cycle.heating = cycle.profile || control->enabled;
+        cycle.heating = profile->active || control->enabled;
+        cycle.cannot_follow = profile->cannot_follow;
         cycle.control_complete = true;
         cycle.target = control->target_c_x10;
         g_app.control_enabled = control->enabled;
@@ -541,29 +493,7 @@ static void app_update_temperature_snapshot(void)
         }
     }
 
-    {
-        const profile_status_t *profile = profiles_get_status();
-        int16_t profile_current_c_x10 = g_app.temps.oven_avg_valid != 0U
-            ? g_app.temps.oven_avg_c_x10
-            : (int16_t)((g_app.temps.left_c_x10 + g_app.temps.right_c_x10) / 2);
-        g_app.profile_active = profile->active;
-        g_app.profile_paused = profile->paused;
-        g_app.profile_completed = profile->completed;
-        g_app.profile_step_index = profile->current_step;
-        g_app.profile_step_count = profile->step_count;
-        g_app.profile_step_elapsed_s = profile->step_elapsed_ms / 1000U;
-        g_app.profile_step_remaining_s = profile->step_remaining_ms / 1000U;
-        if (g_app.display_units_f != 0U)
-        {
-            g_app.profile_target_display_x10 = temps_c_to_f_x10(profile->current_target_c_x10);
-            g_app.profile_current_display_x10 = temps_c_to_f_x10(profile_current_c_x10);
-        }
-        else
-        {
-            g_app.profile_target_display_x10 = profile->current_target_c_x10;
-            g_app.profile_current_display_x10 = profile_current_c_x10;
-        }
-    }
+    app_update_profile_display();
 
     if (g_app.display_units_f != 0U)
     {
@@ -580,7 +510,6 @@ static void app_update_temperature_snapshot(void)
         g_app.temps.oven_avg_display_x10 = g_app.temps.oven_avg_c_x10;
     }
 
-    uint32_t now_ms = HAL_GetTick();
     app_apply_outputs(now_ms, &cycle);
     serial_log_mode_update(now_ms);
     if (was_active && !g_app.profile_active && !g_app.fault_critical)
@@ -617,7 +546,7 @@ void app_task(uint32_t now_ms)
         app_update_temperature_snapshot();
     }
 
-    ui_task(now_ms);
+    ui_task(HAL_GetTick());
 
     uint32_t now = HAL_GetTick();
     /* Leave time for the EEPROM read and main's next 10 ms poll. */
@@ -660,7 +589,10 @@ void app_toggle_heat_force(uint32_t now_ms)
         if (g_app.control_enabled)
             supervisor_begin_run(now_ms, settings_get()->hold_target_c_x10);
         else
+        {
             app_heat_off();
+            supervisor_end_run();
+        }
         serial_log_mode_update(now_ms);
     }
 }
@@ -758,26 +690,22 @@ void app_toggle_profile(uint32_t now_ms)
         return;
     if (profiles_get_status()->active)
     {
-        app_heat_off();
-        profiles_abort();
-        app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
-        control_set_target_override(0U, 0);
-        control_set_enabled(0U);
+        app_abort_profile();
+        return;
     }
-    else
-    {
-        profiles_start(now_ms);
-        app_run_trace_start(now_ms, g_app.temps.oven_avg_c_x10);
-        {
-            const profile_status_t *profile = profiles_get_status();
-            control_set_target_override(profile->active, profile->current_target_c_x10);
-            supervisor_begin_run(now_ms, profile->current_target_c_x10);
-        }
-        control_set_enabled(1U);
-        serial_log_profile_start(now_ms, profiles_get_profile()->name);
-    }
-    g_app.profile_active = profiles_get_status()->active;
-    g_app.profile_paused = profiles_get_status()->paused;
+    int16_t start_c_x10 = g_app.temps.oven_avg_valid ?
+                         g_app.temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
+    /* A profile replaces any manual hold. Reset the controller and deadline. */
+    app_heat_off();
+    control_set_enabled(0U);
+    supervisor_end_run();
+    profiles_start(now_ms, start_c_x10);
+    app_run_trace_start(now_ms, start_c_x10);
+    supervisor_begin_profile(now_ms, profiles_get_status()->aim_c_x10,
+                             profiles_get_total_duration_ms(profiles_get_profile()));
+    control_set_enabled(1U);
+    serial_log_profile_start(now_ms, profiles_get_profile()->name);
+    app_update_profile_display();
     g_app.control_enabled = control_get_status()->enabled;
     serial_log_mode_update(now_ms);
 }
@@ -789,8 +717,12 @@ void app_toggle_profile_pause(uint32_t now_ms)
         return;
     }
 
+    bool was_paused = profiles_get_status()->paused;
+    if (!was_paused && !profiles_can_pause(now_ms))
+        return;
     profiles_toggle_pause(now_ms);
-    g_app.profile_paused = profiles_get_status()->paused;
+    supervisor_set_profile_paused(now_ms, profiles_get_status()->paused);
+    app_update_profile_display();
     if (g_app.profile_paused != 0U)
     {
         app_heat_off();
@@ -814,10 +746,9 @@ void app_abort_profile(void)
     profiles_abort();
     uint32_t now = HAL_GetTick();
     app_run_trace_finish(now, g_app.temps.oven_avg_c_x10, 0U);
-    control_set_target_override(0U, 0);
+    supervisor_end_run();
     control_set_enabled(0U);
-    g_app.profile_active = profiles_get_status()->active;
-    g_app.profile_paused = profiles_get_status()->paused;
+    app_update_profile_display();
     g_app.control_enabled = control_get_status()->enabled;
     serial_log_mode_update(now);
 }
@@ -827,7 +758,7 @@ settings_save_result_t app_factory_reset(void)
     if (supervisor_stop()->cause != STOP_NONE)
         return SETTINGS_SAVE_FAILED;
     profiles_abort();
-    control_set_target_override(0U, 0);
+    supervisor_end_run();
     control_set_enabled(0U);
     g_app.fan_forced_on = 0U;
 

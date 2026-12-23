@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 #define PROFILE_MAX_STEPS 5U
+#define PROFILE_MAX_STEP_SECONDS 600U
+#define PROFILE_WAIT_MAX_MS 120000U
+#define PROFILE_AMBIENT_C_X10 250
 
 typedef struct
 {
@@ -35,22 +38,27 @@ typedef struct
     uint8_t paused;
     uint8_t current_step;
     uint8_t step_count;
+    uint8_t rising;
+    uint8_t heat_allowed;
+    uint8_t cannot_follow;
+    int16_t start_c_x10;
     int16_t current_target_c_x10;
+    int16_t aim_c_x10;
+    uint32_t elapsed_ms;
     uint32_t step_elapsed_ms;
     uint32_t step_remaining_ms;
 } profile_status_t;
 
 void profiles_init(void);
-void profiles_start(uint32_t now_ms);
+void profiles_start(uint32_t now_ms, int16_t start_c_x10);
 void profiles_abort(void);
-void profiles_pause(uint32_t now_ms);
-void profiles_resume(uint32_t now_ms);
+uint8_t profiles_can_pause(uint32_t now_ms);
 void profiles_toggle_pause(uint32_t now_ms);
-void profiles_update(uint32_t now_ms, uint8_t fault_critical, int16_t current_temp_c_x10);
+void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_temp_c_x10);
 const profile_status_t *profiles_get_status(void);
 const profile_t *profiles_get_profile(void);
 uint32_t profiles_get_total_duration_ms(const profile_t *profile);
-int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms);
+int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms, int16_t start_c_x10);
 
 void profiles_set_edit_step(uint8_t step_index);
 uint8_t profiles_get_edit_step(void);

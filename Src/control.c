@@ -9,9 +9,7 @@
 #define CONTROL_HEAT_RAMP_MIN_DUTY_PCT     20
 
 static control_status_t g_control;
-static uint8_t g_target_override_enabled;
-static int16_t g_target_override_c_x10;
-static uint8_t g_target_reached_latch;
+static uint8_t g_profile_heat, g_profile_fan;
 static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
 
@@ -27,9 +25,7 @@ void control_init(void)
     g_control.heat_request = 0U;
     g_control.fan_request = 0U;
     g_control.heat_duty_percent = 0U;
-    g_target_override_enabled = 0U;
-    g_target_override_c_x10 = 0;
-    g_target_reached_latch = 0U;
+    g_profile_heat = g_profile_fan = 0U;
     g_fan_overshoot_latch = 0U;
     g_last_target_c_x10 = g_control.target_c_x10;
 
@@ -55,7 +51,7 @@ void control_set_enabled(uint8_t enabled)
         g_control.heat_request = 0U;
         g_control.fan_request = 0U;
         g_control.heat_duty_percent = 0U;
-        g_target_reached_latch = 0U;
+        g_profile_heat = g_profile_fan = 0U;
         g_fan_overshoot_latch = 0U;
     }
 }
@@ -65,16 +61,11 @@ void control_toggle_enabled(void)
     control_set_enabled((g_control.enabled == 0U) ? 1U : 0U);
 }
 
-void control_set_target_override(uint8_t enabled, int16_t target_c_x10)
-{
-    g_target_override_enabled = (enabled != 0U) ? 1U : 0U;
-    g_target_override_c_x10 = target_c_x10;
-}
-
 void control_update(int16_t left_c_x10,
                     int16_t right_c_x10,
                     uint32_t fault_bits,
-                    uint8_t fault_critical)
+                    uint8_t fault_critical,
+                    const profile_status_t *profile)
 {
     const settings_data_t *settings = settings_get();
     uint8_t left_valid = ((fault_bits & FAULT_LEFT_SENSOR) == 0U) ? 1U : 0U;
@@ -97,14 +88,10 @@ void control_update(int16_t left_c_x10,
     {
         g_control.cool_margin_c_x10 = CONTROL_DEFAULT_COOL_MARGIN_C_X10;
     }
-    if (g_target_override_enabled != 0U)
+    if (profile->active)
+        g_control.target_c_x10 = profile->aim_c_x10;
+    else if (g_control.target_c_x10 != g_last_target_c_x10)
     {
-        g_control.target_c_x10 = g_target_override_c_x10;
-    }
-
-    if (g_control.target_c_x10 != g_last_target_c_x10)
-    {
-        g_target_reached_latch = 0U;
         g_fan_overshoot_latch = 0U;
         g_last_target_c_x10 = g_control.target_c_x10;
     }
@@ -135,20 +122,36 @@ void control_update(int16_t left_c_x10,
     else
     {
         g_control.control_temp_c_x10 = 0;
+        g_profile_heat = g_profile_fan = 0U;
         return;
     }
 
     g_control.control_temp_c_x10 = control_temp;
 
-    if ((g_control.enabled == 0U) || (fault_critical != 0U))
+    if ((g_control.enabled == 0U) || (fault_critical != 0U) || profile->paused)
     {
         g_fan_overshoot_latch = 0U;
         return;
     }
 
-    if (control_temp >= g_control.target_c_x10)
+    if (profile->active)
     {
-        g_target_reached_latch = 1U;
+        int16_t aim = profile->aim_c_x10;
+        int16_t target = profile->current_target_c_x10;
+        if (!profile->heat_allowed || control_temp >= aim)
+            g_profile_heat = 0U;
+        else if (control_temp < aim - 10)
+            g_profile_heat = 1U;
+
+        if (profile->rising || control_temp <= target)
+            g_profile_fan = 0U;
+        else if (control_temp > target + 30)
+            g_profile_fan = 1U;
+
+        g_control.heat_request = g_profile_heat;
+        g_control.fan_request = g_profile_fan;
+        g_control.heat_duty_percent = g_profile_heat ? 100U : 0U;
+        return;
     }
 
     {
@@ -169,9 +172,7 @@ void control_update(int16_t left_c_x10,
 
         if (control_temp < g_control.target_c_x10)
         {
-            /* Below target, heat must be in charge. Do not let the target-reached
-             * latch create a below-target coast zone during a profile.
-             */
+            /* Manual hold requests heat whenever it is below the target. */
             g_control.heat_request = 1U;
             g_control.fan_request = 0U;
             g_control.heat_duty_percent = 100U;

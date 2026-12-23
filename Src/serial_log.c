@@ -135,6 +135,7 @@ static bool send_events(void)
         [STOP_WATCHDOG] = "WATCHDOG", [STOP_NMI] = "NMI", [STOP_HARDFAULT] = "HARDFAULT",
         [STOP_MEMMANAGE] = "MEMMANAGE", [STOP_BUSFAULT] = "BUSFAULT",
         [STOP_USAGEFAULT] = "USAGEFAULT", [STOP_ERROR] = "ERROR",
+        [STOP_CANNOT_FOLLOW] = "CANNOT_FOLLOW",
     };
     static const char *const sides[] = {
         [SIDE_BOTH] = "BOTH", [SIDE_LEFT] = "LEFT", [SIDE_RIGHT] = "RIGHT", [SIDE_CJ] = "CJ",
