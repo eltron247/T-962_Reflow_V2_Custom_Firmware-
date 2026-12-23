@@ -47,7 +47,10 @@ firmware; see NOTICE and LICENSE.
   ABORT is always available and is highlighted when neither PAUSE nor RESUME is shown. A button chord cannot start
   or resume heating. A double tap on OK cannot start heating.
 - The post-run ACTUAL graph marks targets the measured oven temperature reached. Its header shows the highest
-  measured oven average, the melting point used and whole seconds at or above it. The melting point is 217 C for
+  measured oven average, the melting point used and whole seconds at or above it. After a normal finish,
+  the summary keeps tracking both values from valid samples until the average falls below melting and more than
+  2 C below the peak.
+  The graph spans the run, including waits and pauses. The melting point is 217 C for
   SAC305, 138 C for LOWTEMP and 183 C for SN63PB37, SN60PB40 and NC191AX50. Custom profiles use 217 C for peak
   targets of 230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for

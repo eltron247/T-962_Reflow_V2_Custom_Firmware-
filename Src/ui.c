@@ -689,10 +689,8 @@ static uint8_t UI_GraphY(int16_t temp_c_x10, int16_t min_c_x10, int16_t max_c_x1
   return (uint8_t)((int32_t)y_bottom - scaled);
 }
 
-static uint32_t UI_PostRunGraphTotalMs(void)
+static uint32_t UI_PostRunGraphTotalMs(uint32_t total_ms)
 {
-  const profile_t *profile = profiles_get_profile();
-  uint32_t total_ms = profiles_get_total_duration_ms(profile);
   uint8_t extra_pct = settings_get_graph_time_scale_extra_percent();
 
   if (total_ms == 0U)
@@ -903,19 +901,26 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
   const app_run_trace_t *trace = app_get_run_trace();
   int16_t min_c_x10;
   int16_t max_c_x10;
-  uint32_t total_ms = UI_PostRunGraphTotalMs();
+  uint32_t total_ms = UI_PostRunGraphTotalMs(trace->nominal_duration_ms);
+  if (total_ms < trace->total_elapsed_ms)
+    total_ms = trace->total_elapsed_ms;
   uint8_t last_x = 0U;
   uint8_t last_y = 0U;
   uint8_t have_last = 0U;
-  uint16_t i;
 
   UI_GetGraphScale(profile, profiles_get_status()->start_c_x10, &min_c_x10, &max_c_x10);
 
-  for (i = 0U; i < trace->sample_count; i++)
+  for (uint16_t i = 0U; i <= trace->live_count; ++i)
   {
-    uint32_t elapsed_ms = (uint32_t)trace->elapsed_s[i] * 1000U;
-    uint8_t x = (elapsed_ms >= total_ms) ? 127U : (uint8_t)((elapsed_ms * 127U) / total_ms);
-    uint8_t y = UI_GraphY(trace->temp_c_x10[i], min_c_x10, max_c_x10, y_top, y_bottom);
+    const app_live_sample_t *sample = i < trace->live_count ? &trace->live[i] : &trace->live_latest;
+    if (sample->measured_c_x10 == INT16_MIN)
+    {
+      have_last = 0U;
+      continue;
+    }
+    uint32_t elapsed_ms = i < trace->live_count ? sample->elapsed_ds * 100U : trace->total_elapsed_ms;
+    uint8_t x = (uint8_t)((elapsed_ms * 127U) / total_ms);
+    uint8_t y = UI_GraphY(sample->measured_c_x10, min_c_x10, max_c_x10, y_top, y_bottom);
 
     if (have_last != 0U)
     {
@@ -2102,7 +2107,8 @@ static void UI_Render(void)
       else
       {
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE");
-        UI_DrawProfileGraph(UI_GRAPH_POST_TOP_Y, UI_GRAPH_BOTTOM_Y, UI_PostRunGraphTotalMs(),
+        uint32_t planned_ms = profiles_get_total_duration_ms(profiles_get_profile());
+        UI_DrawProfileGraph(UI_GRAPH_POST_TOP_Y, UI_GRAPH_BOTTOM_Y, UI_PostRunGraphTotalMs(planned_ms),
                             profiles_get_status()->start_c_x10);
       }
       break;

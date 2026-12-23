@@ -14,6 +14,7 @@
 
 #define APP_TEMP_UPDATE_MS 250U
 #define APP_BAKE_BAND_C_X10 20
+#define APP_SUMMARY_PEAK_BAND_C_X10 20
 #define APP_HEAT_PWM_WINDOW_MS 2000U
 #define APP_PROFILE_FAN_PULSE_PERIOD_MS 3000U
 #define APP_TARGET_MIN_C_X10      300
@@ -39,10 +40,9 @@ static app_run_trace_t g_run_trace;
 static uint32_t g_last_temp_update_ms;
 static uint8_t g_run_trace_active;
 static uint32_t g_run_trace_start_ms;
-static uint32_t g_run_trace_last_sample_ms;
+static uint8_t g_run_summary_cooling;
 static uint32_t g_run_last_control_ms;
 static uint16_t g_live_interval_ds;
-static uint32_t g_run_trace_sample_interval_ms;
 static uint8_t g_run_trace_cross_valid;
 static uint32_t g_run_trace_cross_last_ms;
 static int16_t g_run_trace_cross_last_temp_c_x10;
@@ -88,58 +88,10 @@ static void app_run_trace_clear(void)
     memset(&g_run_trace, 0, sizeof(g_run_trace));
     g_run_trace_active = 0U;
     g_run_trace_start_ms = 0U;
-    g_run_trace_last_sample_ms = 0U;
-    g_run_trace_sample_interval_ms = 1000U;
+    g_run_summary_cooling = 0U;
     g_run_trace_cross_valid = 0U;
     g_run_trace_cross_last_ms = 0U;
     g_run_trace_cross_last_temp_c_x10 = 0;
-}
-
-static void app_run_trace_decimate(void)
-{
-    uint16_t src;
-    uint16_t dst = 0U;
-
-    for (src = 0U; src < g_run_trace.sample_count; src = (uint16_t)(src + 2U))
-    {
-        g_run_trace.elapsed_s[dst] = g_run_trace.elapsed_s[src];
-        g_run_trace.temp_c_x10[dst] = g_run_trace.temp_c_x10[src];
-        dst++;
-    }
-
-    g_run_trace.sample_count = dst;
-    g_run_trace_sample_interval_ms *= 2U;
-}
-
-static void app_run_trace_add_sample(uint32_t now_ms, int16_t temp_c_x10)
-{
-    uint32_t elapsed_ms;
-    uint16_t elapsed_s;
-
-    if (g_run_trace_active == 0U)
-    {
-        return;
-    }
-
-    if ((g_run_trace.sample_count != 0U) &&
-        ((now_ms - g_run_trace_last_sample_ms) < g_run_trace_sample_interval_ms))
-    {
-        return;
-    }
-
-    if (g_run_trace.sample_count >= APP_RUN_TRACE_MAX_SAMPLES)
-    {
-        app_run_trace_decimate();
-    }
-
-    elapsed_ms = now_ms - g_run_trace_start_ms;
-    elapsed_s = (elapsed_ms > 65535000UL) ? 65535U : (uint16_t)(elapsed_ms / 1000U);
-
-    g_run_trace.elapsed_s[g_run_trace.sample_count] = elapsed_s;
-    g_run_trace.temp_c_x10[g_run_trace.sample_count] = temp_c_x10;
-    g_run_trace.sample_count++;
-    g_run_trace.total_elapsed_ms = elapsed_ms;
-    g_run_trace_last_sample_ms = now_ms;
 }
 
 static void app_run_trace_update_target_hits(uint32_t now_ms, const profile_status_t *profile, int16_t temp_c_x10)
@@ -205,11 +157,17 @@ static void app_live_sample(uint32_t now_ms, const profile_status_t *profile, bo
 static void app_run_summary_sample(uint32_t now_ms, bool average_valid)
 {
     uint32_t interval_ms = now_ms - g_run_last_control_ms;
-    g_run_last_control_ms = now_ms;
+    g_run_last_control_ms = now_ms; /* Never carry an invalid interval forward. */
     if (!average_valid)
         return;
 
     int16_t average = g_app.temps.oven_avg_c_x10;
+    if (g_run_summary_cooling && average < g_run_trace.melting_c_x10 &&
+        average < g_run_trace.peak_c_x10 - APP_SUMMARY_PEAK_BAND_C_X10)
+    {
+        g_run_summary_cooling = 0U;
+        return;
+    }
     if (average > g_run_trace.peak_c_x10)
         g_run_trace.peak_c_x10 = average;
     /* Credit the interval ending at this sample, starting no earlier than the run. */
@@ -223,9 +181,7 @@ static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10, int16_t pea
 
     app_run_trace_clear();
     g_run_trace.valid = 1U;
-    g_run_trace.completed = 0U;
     g_run_trace.nominal_duration_ms = nominal_ms;
-    g_run_trace.total_elapsed_ms = 0U;
     g_run_trace_active = 1U;
     g_run_trace_start_ms = now_ms;
     g_run_last_control_ms = now_ms;
@@ -234,34 +190,18 @@ static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10, int16_t pea
     g_live_interval_ds = 2U;
     app_live_sample(now_ms, profiles_get_status(), g_app.temps.oven_avg_valid);
 
-    if (nominal_ms > 0U)
-    {
-        g_run_trace_sample_interval_ms = nominal_ms / (APP_RUN_TRACE_MAX_SAMPLES - 32U);
-        if (g_run_trace_sample_interval_ms < 1000U)
-        {
-            g_run_trace_sample_interval_ms = 1000U;
-        }
-    }
-    else
-    {
-        g_run_trace_sample_interval_ms = 1000U;
-    }
-
     g_run_trace_cross_valid = 1U;
     g_run_trace_cross_last_ms = now_ms;
     g_run_trace_cross_last_temp_c_x10 = temp_c_x10;
-    g_run_trace_last_sample_ms = now_ms - g_run_trace_sample_interval_ms;
-    app_run_trace_add_sample(now_ms, temp_c_x10);
 }
 
-static void app_run_trace_finish(uint32_t now_ms, int16_t temp_c_x10, uint8_t completed)
+static void app_run_trace_finish(uint32_t now_ms, uint8_t completed)
 {
     if (g_run_trace_active != 0U)
     {
-        g_run_trace_last_sample_ms = now_ms - g_run_trace_sample_interval_ms;
-        app_run_trace_add_sample(now_ms, temp_c_x10);
         g_run_trace.total_elapsed_ms = now_ms - g_run_trace_start_ms;
         g_run_trace.completed = completed;
+        g_run_summary_cooling = completed;
     }
 
     g_run_trace_active = 0U;
@@ -374,7 +314,9 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         supervisor_end_run();
         control_set_enabled(0U);
         app_clear_bake();
-        app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, 0U);
+        app_run_trace_finish(now_ms, 0U);
+        g_run_summary_cooling = 0U;
+        g_run_trace.completed = 0U;
         g_app.fan_forced_on = 0U;
         g_app.control_enabled = 0U;
         g_app.control_heat_request = 0U;
@@ -512,17 +454,15 @@ static void app_update_temperature_snapshot(void)
     const profile_status_t *profile = profiles_get_status();
     was_active = profile->active;
     profiles_update(now_ms, g_app.temps.oven_avg_valid, g_app.temps.oven_avg_c_x10);
+    bool average_valid = g_app.temps.oven_avg_valid && cycle.cj_valid;
+    bool summary_valid = average_valid && !cycle.cj_hot;
     if (was_active && g_run_trace_active)
     {
-        bool average_valid = g_app.temps.oven_avg_valid && cycle.cj_valid;
         app_live_sample(now_ms, profile, average_valid);
-        app_run_summary_sample(now_ms, average_valid && !cycle.cj_hot);
+        app_run_summary_sample(now_ms, summary_valid);
     }
     if (was_active && g_app.temps.oven_avg_valid)
-    {
         app_run_trace_update_target_hits(now_ms, profile, g_app.temps.oven_avg_c_x10);
-        app_run_trace_add_sample(now_ms, g_app.temps.oven_avg_c_x10);
-    }
 
     if (was_active && !profile->active)
     {
@@ -583,10 +523,12 @@ static void app_update_temperature_snapshot(void)
     }
 
     app_apply_outputs(now_ms, &cycle);
+    if (g_run_summary_cooling)
+        app_run_summary_sample(now_ms, summary_valid);
     serial_log_mode_update(now_ms);
     if (was_active && !g_app.profile_active && !g_app.fault_critical)
     {
-        app_run_trace_finish(now_ms, g_app.temps.oven_avg_c_x10, g_app.profile_completed);
+        app_run_trace_finish(now_ms, g_app.profile_completed);
         if (g_app.profile_completed)
             ui_run_finished(false);
     }
@@ -667,6 +609,7 @@ void app_toggle_heat_force(uint32_t now_ms)
         g_app.control_enabled = control_get_status()->enabled;
         if (g_app.control_enabled)
         {
+            g_run_summary_cooling = 0U;
             const settings_data_t *settings = settings_get();
             g_bake_duration_ms = settings->bake_minutes * 60000U;
             g_app.bake_warming_up = g_bake_duration_ms != 0U;
@@ -839,7 +782,7 @@ void app_abort_profile(void)
     app_heat_off();
     profiles_abort();
     uint32_t now = HAL_GetTick();
-    app_run_trace_finish(now, g_app.temps.oven_avg_c_x10, 0U);
+    app_run_trace_finish(now, 0U);
     supervisor_end_run();
     control_set_enabled(0U);
     app_update_profile_display();
@@ -856,6 +799,7 @@ settings_save_result_t app_factory_reset(void)
     control_set_enabled(0U);
     app_clear_bake();
     g_app.fan_forced_on = 0U;
+    app_run_trace_clear();
 
     settings_set_defaults();
     settings_save_result_t settings_result = settings_save();

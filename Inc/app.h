@@ -49,7 +49,6 @@ typedef struct
 {
     uint8_t valid;
     uint8_t completed;
-    uint16_t sample_count;
     uint32_t nominal_duration_ms;
     uint32_t total_elapsed_ms;
     uint32_t above_melt_ms;
@@ -62,8 +61,6 @@ typedef struct
     uint8_t target_hit_valid[PROFILE_MAX_STEPS];
     uint32_t target_hit_elapsed_ms[PROFILE_MAX_STEPS];
     int16_t target_hit_c_x10[PROFILE_MAX_STEPS];
-    uint16_t elapsed_s[APP_RUN_TRACE_MAX_SAMPLES];
-    int16_t temp_c_x10[APP_RUN_TRACE_MAX_SAMPLES];
 } app_run_trace_t;
 
 typedef struct

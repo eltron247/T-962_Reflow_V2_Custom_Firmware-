@@ -1,5 +1,6 @@
 #include "app.h"
 #include "control.h"
+#include "sensors.h"
 #include "supervisor.h"
 #include "test.h"
 #include "ui.h"
@@ -1109,6 +1110,95 @@ static void steep_live_pixels(void)
     CHECK(graph_pixel(0, 34) && graph_pixel(0, 35));  /* Solid measured jump. */
 }
 
+static void measured_graph_gaps(void)
+{
+    static const profile_step_t steps[] = {{1700, 5000}};
+    readings(1400);
+    app_init();
+    select_steps(steps, 1);
+    settings_set_graph_temp_scale_extra_percent(20);
+    settings_set_graph_time_scale_extra_percent(0);
+    app_toggle_profile(host_tick);
+    cycles(1);
+    const app_run_trace_t *trace = app_get_run_trace();
+    unsigned measured = trace->live_latest.measured_c_x10;
+    unsigned live_y = 39U - measured * 39U / 2040U;
+    host_adc_fail[0] = host_adc_fail[2] = 1;
+    cycles(2);
+    CHECK(trace->live_latest.measured_c_x10 == INT16_MIN);
+    host_adc_fail[0] = host_adc_fail[2] = 0;
+    cycles(1);
+    CHECK(graph_pixel(5, live_y) && graph_pixel(25, live_y));
+    CHECK(!graph_pixel(20, live_y)); /* No bridge over the invalid samples. */
+    CHECK(!graph_pixel(12, 39) && !graph_pixel(17, 39)); /* No sentinel points. */
+
+    while (profiles_get_status()->active) {
+        CHECK(trace->live_latest.elapsed_ds <= 50U);
+        cycles(1);
+    }
+    CHECK(trace->completed);
+    unsigned actual_y = 63U - measured * 55U / 2040U;
+    CHECK(graph_pixel(0, actual_y) && graph_pixel(2, actual_y));
+    CHECK(!graph_pixel(1, actual_y) && !graph_pixel(1, 63));
+}
+
+static void actual_graph_after_pause(void)
+{
+    static const profile_step_t steps[] = {{1500, 5000}, {2080, 5000}};
+    readings(1510);
+    app_init();
+    select_steps(steps, 2);
+    settings_set_graph_temp_scale_extra_percent(20);
+    settings_set_graph_time_scale_extra_percent(20);
+    set_average(1450);
+    cycles(1);
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    unsigned start = trace->live_latest.measured_c_x10;
+    app_toggle_profile_pause(host_tick);
+    CHECK(profiles_get_status()->paused);
+    cycles(1200);
+    set_average(1700);
+    cycles(1200);
+    CHECK(supervisor_stop()->cause == STOP_NONE && profiles_get_status()->paused);
+
+    app_toggle_profile_pause(host_tick);
+    while (profiles_get_status()->active) {
+        CHECK(trace->live_latest.elapsed_ds <= 6100U);
+        cycles(1);
+    }
+    CHECK(trace->completed && trace->total_elapsed_ms == 610000U);
+    CHECK(trace->target_hit_valid[0] && !trace->target_hit_valid[1]);
+    unsigned final = trace->live_latest.measured_c_x10;
+    unsigned mark_x = trace->target_hit_elapsed_ms[0] * 127U / 610000U;
+    unsigned mark_y = 63U - 1500U * 55U / 2496U - 2U;
+    CHECK(mark_x > 60 && mark_x < 65);
+    CHECK(graph_pixel(0, 63U - start * 55U / 2496U));
+    CHECK(graph_pixel(40, 63U - start * 55U / 2496U));
+    CHECK(graph_pixel(95, 63U - final * 55U / 2496U));
+    CHECK(graph_pixel(127, 63U - final * 55U / 2496U));
+    CHECK(graph_pixel(mark_x - 15U, mark_y) && !graph_pixel(mark_x - 16U, mark_y));
+}
+
+static void actual_graph_planned_scale(void)
+{
+    static const profile_step_t steps[] = {{1700, 60000}};
+    readings(1650);
+    app_init();
+    select_steps(steps, 1);
+    settings_set_graph_temp_scale_extra_percent(20);
+    settings_set_graph_time_scale_extra_percent(20);
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    while (profiles_get_status()->active) {
+        CHECK(trace->live_latest.elapsed_ds <= 600U);
+        cycles(1);
+    }
+    CHECK(trace->completed && trace->total_elapsed_ms == 60000);
+    unsigned y = 63U - trace->live_latest.measured_c_x10 * 55U / 2040U;
+    CHECK(graph_pixel(105, y) && !graph_pixel(106, y)); /* 60 s on a 72 s axis. */
+}
+
 static void check_summary_samples(int16_t melt, uint32_t duration,
                                   const char *header, const char *other_units)
 {
@@ -1241,6 +1331,127 @@ static void custom_run_summary(void)
             }
         }
     }
+}
+
+static void finish_short_summary(void)
+{
+    static const profile_step_t step = {1700, 5000};
+    readings(1380);
+    app_init();
+    select_steps(&step, 1);
+    set_average(1380);
+    cycles(1);
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    while (profiles_get_status()->active) {
+        CHECK(trace->live_latest.elapsed_ds <= 50U);
+        cycles(1);
+    }
+    CHECK(trace->completed && trace->peak_c_x10 == 1380 && trace->above_melt_ms == 5000);
+}
+
+static void cooling_summary(void)
+{
+    finish_short_summary();
+    const app_run_trace_t *trace = app_get_run_trace();
+    unsigned last_ds = trace->live_latest.elapsed_ds;
+    unsigned count = trace->live_count;
+    uint8_t graph[7][128];
+    memcpy(graph, &host_lcd[1], sizeof graph);
+    check_lcd_line(0, "PK 138C >138C 5S");
+
+    set_average(1360); /* Exactly 2 C from peak, below melting. */
+    cycles(1);
+    CHECK(trace->above_melt_ms == 5000);
+    set_average(1350); /* Would terminate the count if this sample were valid. */
+    host_adc_fail[0] = host_adc_fail[2] = 1;
+    advance(320);
+    host_adc_fail[0] = host_adc_fail[2] = 0;
+    host_adc_fail[6] = 1;
+    advance(305);
+    host_adc_fail[6] = 0;
+    set_average(1360);
+    host_adc[6] = 450; /* Raw cold junction is too hot even while filtered CJ is cool. */
+    advance(275);
+    CHECK(trace->peak_c_x10 == 1380 && trace->above_melt_ms == 5000);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    host_adc[6] = 1992;
+    sensors_filter_reset();
+    cycles(1); /* Recover at the old near-peak boundary. */
+    set_average(1410);
+    host_adc_fail[6] = 1;
+    advance(320);
+    CHECK(trace->peak_c_x10 == 1380 && trace->above_melt_ms == 5000);
+    host_adc_fail[6] = 0;
+    cycles(1);
+    CHECK(trace->peak_c_x10 == 1410 && trace->above_melt_ms == 5250);
+    set_average(1380); /* At melting but more than 2 C below peak. */
+    cycles(3);
+    CHECK(trace->above_melt_ms == 6000);
+    check_lcd_line(0, "PK 141C >138C 6S");
+    CHECK(trace->live_count == count && trace->live_latest.elapsed_ds == last_ds);
+    CHECK_BYTES(&host_lcd[1], graph, sizeof graph);
+
+    uint32_t last_sample = host_tick;
+    tap(OK_START_Pin); /* Leaving ACTUAL does not end the summary. */
+    CHECK(host_lcd[0][1] != 0x09); /* ACTUAL begins with P. */
+    cycles(1);
+    uint32_t final_ms = 6000 + host_tick - last_sample;
+    CHECK(trace->above_melt_ms == final_ms);
+    set_average(1379);
+    cycles(1); /* Below both thresholds. */
+    set_average(1420);
+    cycles(1);
+    CHECK(trace->peak_c_x10 == 1410 && trace->above_melt_ms == final_ms);
+}
+
+static void cooling_summary_ends_on_hold(void)
+{
+    finish_short_summary();
+    const app_run_trace_t *trace = app_get_run_trace();
+    app_toggle_heat_force(host_tick);
+    CHECK(app_get_status()->control_enabled);
+    app_toggle_heat_force(host_tick);
+    cycles(1);
+    CHECK(trace->above_melt_ms == 5000);
+}
+
+static void cooling_summary_ends_on_run_or_abort(void)
+{
+    finish_short_summary();
+    const app_run_trace_t *trace = app_get_run_trace();
+    app_toggle_profile(host_tick);
+    CHECK(profiles_get_status()->active && !trace->completed);
+    CHECK(trace->above_melt_ms == 0 && trace->peak_c_x10 == INT16_MIN);
+    cycles(1);
+    app_abort_profile();
+    cycles(1);
+    CHECK(!trace->completed && trace->above_melt_ms == 250);
+}
+
+static void cooling_summary_ends_on_stop(void)
+{
+    finish_short_summary();
+    const app_run_trace_t *trace = app_get_run_trace();
+    host_adc_fail[6] = 1;
+    cycles(3);
+    CHECK(supervisor_stop()->cause == STOP_CJ && !trace->completed);
+    host_adc_fail[6] = 0;
+    cycles(1);
+    CHECK(supervisor_stop()->ready);
+    tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    cycles(1);
+    CHECK(trace->above_melt_ms == 5000);
+}
+
+static void cooling_summary_ends_on_factory_reset(void)
+{
+    finish_short_summary();
+    const app_run_trace_t *trace = app_get_run_trace();
+    CHECK(app_factory_reset() != SETTINGS_SAVE_FAILED);
+    cycles(1);
+    CHECK(!trace->completed && trace->above_melt_ms == 0);
 }
 
 static void full_curve(void)
@@ -1596,6 +1807,14 @@ int main(void)
     failed |= test_case("navigation chords block heat starts and preserve stops", heat_start_chords);
     failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
     failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
+    failed |= test_case("live and ACTUAL measured graphs leave invalid samples blank", measured_graph_gaps);
+    failed |= test_case("ACTUAL spreads samples and target hits over a ten-minute pause", actual_graph_after_pause);
+    failed |= test_case("ACTUAL honors a longer planned time scale", actual_graph_planned_scale);
+    failed |= test_case("cooling summary follows valid samples and updates only the header", cooling_summary);
+    failed |= test_case("starting a hold ends the cooling summary", cooling_summary_ends_on_hold);
+    failed |= test_case("new runs replace the cooling summary and aborts leave none", cooling_summary_ends_on_run_or_abort);
+    failed |= test_case("a stop ends the cooling summary", cooling_summary_ends_on_stop);
+    failed |= test_case("factory reset clears the cooling summary", cooling_summary_ends_on_factory_reset);
     failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
     failed |= test_case("run summary credits full late control intervals", jittered_run_summary);
     failed |= test_case("hot CJ contributes neither peak nor time to run summary", hot_cj_run_summary);
