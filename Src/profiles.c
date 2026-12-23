@@ -394,6 +394,15 @@ const profile_t *profiles_get_profile(void)
     return g_selected;
 }
 
+int16_t profiles_get_melting_c_x10(int16_t peak_target_c_x10)
+{
+    if (g_selected == &g_profile)
+        return peak_target_c_x10 >= 2300 ? 2170 : peak_target_c_x10 >= 1900 ? 1830 : 1380;
+    if (g_selected == &g_default_profile)
+        return 2170;
+    return g_selected == &g_lowtemp_profile ? 1380 : 1830;
+}
+
 uint32_t profiles_get_total_duration_ms(const profile_t *profile)
 {
     if (profile == NULL)

@@ -2,6 +2,7 @@
 #include "control.h"
 #include "supervisor.h"
 #include "test.h"
+#include "ui.h"
 
 static bool heat(void) { return (GPIOC->ODR & HEAT_CTRL_Pin) != 0U; }
 static bool fan(void) { return (GPIOC->ODR & FAN_CTRL_Pin) != 0U; }
@@ -242,11 +243,11 @@ static void high_peak_wait_limit(void)
     CHECK(profile->elapsed_ms == 23000 && profile->current_target_c_x10 < 1500);
 }
 
-static void check_action(unsigned page, const uint8_t glyph[5], bool highlighted)
+static void check_action(unsigned x, const uint8_t glyph[5], bool highlighted)
 {
-    CHECK(host_lcd[page][120] == (highlighted ? 0xff : 0));
+    CHECK(host_lcd[6][x + 5] == (highlighted ? 0xff : 0));
     for (unsigned i = 0; i < 5; ++i)
-        CHECK(host_lcd[page][12 + i] == (uint8_t)(glyph[i] ^ (highlighted ? 0xff : 0)));
+        CHECK(host_lcd[6][x + i] == (uint8_t)(glyph[i] ^ (highlighted ? 0xff : 0)));
 }
 
 static void pause_buttons(void)
@@ -255,7 +256,7 @@ static void pause_buttons(void)
     static const uint8_t glyph_a[] = {0x7e, 0x11, 0x11, 0x11, 0x7e};
     static const uint8_t glyph_p[] = {0x7f, 0x09, 0x09, 0x09, 0x06};
     static const uint8_t glyph_r[] = {0x7f, 0x09, 0x19, 0x29, 0x46};
-    static const uint8_t blank[128];
+    static const uint8_t blank[96];
     readings(1450);
     app_init();
     select_steps(steps, 3);
@@ -263,11 +264,11 @@ static void pause_buttons(void)
     app_toggle_profile(host_tick);
     cycles(1);
     CHECK(heat());
-    check_action(4, glyph_p, true);
-    check_action(6, glyph_a, false);
+    check_action(0, glyph_p, true);
+    check_action(96, glyph_a, false);
     tap(OK_START_Pin);
     CHECK(profiles_get_status()->paused && !heat());
-    check_action(4, glyph_r, true);
+    check_action(0, glyph_r, true);
     uint32_t paused_at = profiles_get_status()->elapsed_ms;
     tap(OK_START_Pin);
     CHECK(profiles_get_status()->paused);
@@ -278,14 +279,14 @@ static void pause_buttons(void)
     for (unsigned i = 0; i < 25; ++i)
         oven_step(&temp, 250, 3500, 2500);
     CHECK(heat() && !profiles_can_pause(host_tick));
-    CHECK_BYTES(host_lcd[4], blank, sizeof blank);
-    check_action(6, glyph_a, true);
+    CHECK_BYTES(host_lcd[6], blank, sizeof blank);
+    check_action(96, glyph_a, true);
     app_toggle_profile_pause(host_tick);
     CHECK(!profiles_get_status()->paused && heat());
     tap(UP_Pin);
     tap(DOWN_Pin);
-    CHECK_BYTES(host_lcd[4], blank, sizeof blank);
-    check_action(6, glyph_a, true);
+    CHECK_BYTES(host_lcd[6], blank, sizeof blank);
+    check_action(96, glyph_a, true);
     tap(OK_START_Pin);
     CHECK(!profiles_get_status()->active && !heat());
 
@@ -296,10 +297,68 @@ static void pause_buttons(void)
         CHECK(supervisor_stop()->cause == STOP_NONE && profiles_get_status()->active);
     }
     CHECK(profiles_can_pause(host_tick));
-    check_action(4, glyph_p, false);
-    check_action(6, glyph_a, true);
+    check_action(0, glyph_p, false);
+    check_action(96, glyph_a, true);
     tap(OK_START_Pin);
     CHECK(!profiles_get_status()->active && !heat());
+}
+
+static void run_action_matrix(void)
+{
+    static const uint16_t buttons[] = {UP_Pin, DOWN_Pin, OK_START_Pin};
+    static const uint8_t glyph_a[] = {0x7e, 0x11, 0x11, 0x11, 0x7e};
+    static const uint8_t glyph_p[] = {0x7f, 0x09, 0x09, 0x09, 0x06};
+    static const uint8_t glyph_r[] = {0x7f, 0x09, 0x19, 0x29, 0x46};
+    for (unsigned state = 0; state < 5; ++state) {
+        for (unsigned b = 0; b < sizeof buttons / sizeof buttons[0]; ++b) {
+            bool paused = state == 2 || state == 3;
+            bool abort_selected = state == 1 || state == 3 || state == 4;
+            bool available = state != 4;
+            static const profile_step_t step = {2150, 30000};
+            readings(available ? 1450 : 1600);
+            app_init();
+            select_steps(&step, 1);
+            app_toggle_profile(host_tick);
+            cycles(1);
+            if (paused)
+                tap(OK_START_Pin);
+            if (abort_selected && available)
+                tap(DOWN_Pin);
+            cycles(5); /* Clear the resume guard before testing the action. */
+            CHECK(profiles_get_status()->paused == paused);
+
+            tap(buttons[b]);
+            if (b != 2) {
+                if (available)
+                    abort_selected = !abort_selected;
+                CHECK(profiles_get_status()->active && profiles_get_status()->paused == paused);
+                CHECK(!paused || !heat());
+                check_action(96, glyph_a, abort_selected);
+                if (available)
+                    check_action(0, paused ? glyph_r : glyph_p, !abort_selected);
+                tap(OK_START_Pin);
+            }
+            if (abort_selected) {
+                CHECK(!profiles_get_status()->active && !heat());
+                /* The preview's BACK selection returns to the built-in list. */
+                CHECK(host_lcd[6][127] == 0xff);
+                tap(OK_START_Pin);
+                CHECK(!profiles_get_status()->active && !heat());
+                static const uint8_t builtin_prefix[] = {0x7f, 0x49, 0x49, 0x49, 0x36};
+                CHECK_BYTES(host_lcd[0], builtin_prefix, sizeof builtin_prefix);
+                continue;
+            }
+
+            CHECK(profiles_get_status()->active && profiles_get_status()->paused != paused);
+            check_action(0, paused ? glyph_p : glyph_r, true);
+            if (paused) {
+                cycles(1);
+                CHECK(heat());
+            }
+            tap(OK_START_Pin);
+            CHECK(profiles_get_status()->paused && !heat()); /* Pause again, or guarded resume. */
+        }
+    }
 }
 
 static void profile_hysteresis(void)
@@ -841,6 +900,202 @@ static bool graph_pixel(unsigned x, unsigned y)
     return (host_lcd[y / 8][x] & (1U << (y % 8))) != 0;
 }
 
+static void live_wait_pause(void)
+{
+    static const profile_step_t steps[] = {{1500, 20000}, {1500, 20000}, {2150, 30000}};
+    readings(250);
+    app_init();
+    select_steps(steps, 3U);
+    settings_set_graph_temp_scale_extra_percent(0);
+    app_toggle_profile(host_tick);
+    cycles(1);
+
+    const profile_status_t *profile = profiles_get_status();
+    const app_run_trace_t *trace = app_get_run_trace();
+    int16_t held_aim = profile->aim_c_x10;
+    CHECK(trace->live_latest.aim_c_x10 == held_aim && held_aim != profile->current_target_c_x10);
+    advance(100);
+    app_toggle_profile_pause(host_tick);
+    CHECK(profile->paused && profile->aim_c_x10 != held_aim);
+    cycles(20);
+    CHECK(trace->live_latest.aim_c_x10 == held_aim);
+    unsigned aim_y = 39U - held_aim * 39U / 2150U;
+    unsigned measured_y = 39U - (unsigned)app_get_status()->temps.oven_avg_c_x10 * 39U / 2150U;
+    CHECK(graph_pixel(2, aim_y) && !graph_pixel(3, aim_y) && graph_pixel(4, aim_y));
+    for (unsigned x = 1; x <= 8; ++x)
+        CHECK(graph_pixel(x, measured_y));
+    unsigned flat_y = 39U - 1500U * 39U / 2150U;
+    CHECK(graph_pixel(60, flat_y) && !graph_pixel(61, flat_y) && graph_pixel(62, flat_y));
+    unsigned writes = host_lcd_writes;
+    host_tick += 250U;
+    ui_task(host_tick); /* Refresh UI without taking another control sample. */
+    CHECK(host_lcd_writes == writes);
+
+    app_toggle_profile_pause(host_tick);
+    for (unsigned i = 0; i < 30U; ++i) {
+        uint32_t before = profile->elapsed_ms;
+        cycles(1);
+        CHECK(trace->live_latest.aim_c_x10 == profile->aim_c_x10);
+        CHECK(trace->live_latest.measured_c_x10 == app_get_status()->temps.oven_avg_c_x10);
+        if (profile->elapsed_ms == before) {
+            app_live_sample_t sample = trace->live[trace->live_count - 1U];
+            CHECK(sample.aim_c_x10 == profile->aim_c_x10);
+            CHECK(sample.elapsed_ds == trace->live_latest.elapsed_ds);
+            CHECK(profile->elapsed_ms > 350 && heat());
+            return;
+        }
+    }
+    CHECK(false);
+}
+
+/* ASCII glyph columns for the expected summary and status strings. */
+static void check_lcd_line(unsigned page, const char *expected)
+{
+    static const uint8_t glyph[128][5] = {
+        ['0']={0x3e,0x51,0x49,0x45,0x3e}, ['1']={0,0x42,0x7f,0x40,0},
+        ['2']={0x42,0x61,0x51,0x49,0x46}, ['3']={0x21,0x41,0x45,0x4b,0x31},
+        ['4']={0x18,0x14,0x12,0x7f,0x10}, ['5']={0x27,0x45,0x45,0x45,0x39},
+        ['6']={0x3c,0x4a,0x49,0x49,0x30}, ['7']={1,0x71,9,5,3},
+        ['8']={0x36,0x49,0x49,0x49,0x36}, ['9']={6,0x49,0x49,0x29,0x1e},
+        ['P']={0x7f,9,9,9,6}, ['K']={0x7f,8,0x14,0x22,0x41},
+        ['C']={0x3e,0x41,0x41,0x41,0x22}, ['F']={0x7f,9,9,9,1},
+        ['S']={0x46,0x49,0x49,0x49,0x31}, ['>']={0,0x41,0x22,0x14,8},
+        [':']={0,0x24,0,0x24,0}, ['/']={0x20,0x10,8,4,2}
+    };
+    unsigned x = 0;
+    for (; *expected; ++expected, x += 6) {
+        unsigned char c = (unsigned char)*expected;
+        if (memcmp(&host_lcd[page][x], glyph[c], 5))
+            fprintf(stderr, "LCD page %u col %u: expected %c, got %02x %02x %02x %02x %02x\n",
+                    page, x, c, host_lcd[page][x], host_lcd[page][x+1], host_lcd[page][x+2],
+                    host_lcd[page][x+3], host_lcd[page][x+4]);
+        CHECK_BYTES(&host_lcd[page][x], glyph[c], 5);
+        CHECK(host_lcd[page][x + 5] == 0);
+    }
+    for (; x < 128; ++x)
+        CHECK(host_lcd[page][x] == 0);
+}
+
+static void set_average(int16_t target)
+{
+    const app_temps_t *temps = &app_get_status()->temps;
+    app_adjust_left_cal_offset_c_x10(target - temps->left_c_x10);
+    app_adjust_right_cal_offset_c_x10(target - temps->right_c_x10);
+}
+
+static void steep_live_pixels(void)
+{
+    static profile_t curve = {.name = "STEEP", .kind = PROFILE_CURVE, .count = 48};
+    readings(250);
+    app_init();
+    curve.values[0] = 25;
+    for (unsigned i = 1; i < curve.count; ++i)
+        curve.values[i] = 260;
+    seed_curve(&curve);
+    settings_set_graph_temp_scale_extra_percent(0);
+    app_toggle_profile(host_tick);
+    app_adjust_left_cal_offset_c_x10(200);
+    app_adjust_right_cal_offset_c_x10(200);
+    cycles(1);
+    CHECK(graph_pixel(1, 16) && !graph_pixel(1, 17)); /* Steep nominal target. */
+    CHECK(graph_pixel(0, 34) && graph_pixel(0, 35));  /* Solid measured jump. */
+}
+
+static void check_summary_samples(int16_t melt, uint32_t duration,
+                                  const char *header, const char *other_units)
+{
+    const app_run_trace_t *trace = app_get_run_trace();
+    set_average(melt - 1);
+    cycles(1);
+    app_toggle_profile(host_tick);
+    CHECK(trace->melting_c_x10 == melt && trace->peak_c_x10 == INT16_MIN);
+    cycles(1);
+    CHECK(trace->above_melt_ms == 0 && trace->peak_c_x10 == melt - 1);
+    set_average(melt);
+    cycles(1);
+    CHECK(trace->above_melt_ms == 250 && trace->peak_c_x10 == melt);
+
+    host_adc_fail[0] = host_adc_fail[2] = 1;
+    cycles(1);
+    CHECK(!app_get_status()->temps.oven_avg_valid && trace->above_melt_ms == 250);
+    host_adc_fail[0] = host_adc_fail[2] = 0;
+    set_average(melt + 10);
+    host_adc_fail[6] = 1;
+    cycles(1);
+    CHECK(trace->above_melt_ms == 250 && trace->peak_c_x10 == melt);
+    host_adc_fail[6] = 0;
+    host_adc_fail[2] = 1;
+    cycles(1);
+    CHECK(trace->above_melt_ms == 500 && trace->peak_c_x10 == melt + 10);
+    host_adc_fail[2] = 0;
+    set_average(melt);
+
+    if (header) {
+        cycles(1);
+        if (melt == 1830)
+            check_lcd_line(5, duration == 5000U ? "183/190C 0:04" : "361/374F 0:09");
+        while (profiles_get_status()->active) {
+            CHECK(trace->live_latest.elapsed_ds <= duration / 100U);
+            cycles(1);
+        }
+        CHECK(trace->completed && trace->above_melt_ms == duration - 750U && !heat());
+        check_lcd_line(0, header);
+        app_toggle_display_units();
+        cycles(1);
+        check_lcd_line(0, other_units);
+    } else {
+        app_abort_profile();
+        cycles(2);
+        CHECK(trace->above_melt_ms == 500 && trace->peak_c_x10 == melt + 10 && !heat());
+    }
+}
+
+static void builtin_run_summary(void)
+{
+    static const int16_t melt[] = {1830, 1830, 2170, 1380, 1830};
+    for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
+        readings(melt[id]);
+        app_init();
+        profiles_select_builtin(id);
+        check_summary_samples(melt[id], 0, NULL, NULL);
+    }
+}
+
+static void custom_run_summary(void)
+{
+    static const struct {
+        uint16_t highest;
+        int16_t melt;
+        const char *steps_c, *steps_f, *curve_c, *curve_f;
+    } cases[] = {
+        {170, 1380, "PK 139C >138C 4S", "PK 282F >280F 4S",
+                    "PK 139C >138C 9S", "PK 282F >280F 9S"},
+        {189, 1380, NULL, NULL, NULL, NULL},
+        {190, 1830, "PK 184C >183C 4S", "PK 363F >361F 4S",
+                    "PK 184C >183C 9S", "PK 363F >361F 9S"},
+        {229, 1830, NULL, NULL, NULL, NULL},
+        {230, 2170, "PK 218C >217C 4S", "PK 424F >423F 4S",
+                    "PK 218C >217C 9S", "PK 424F >423F 9S"},
+    };
+    for (unsigned kind = PROFILE_STEPS; kind <= PROFILE_CURVE; ++kind) {
+        for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+            readings(cases[i].melt);
+            app_init();
+            if (kind == PROFILE_STEPS) {
+                profile_step_t step = {cases[i].highest * 10, 5000};
+                select_steps(&step, 1);
+                check_summary_samples(cases[i].melt, 5000U, cases[i].steps_c, cases[i].steps_f);
+            } else {
+                profile_t curve = {.name = "SUMMARY", .kind = PROFILE_CURVE, .count = 2,
+                                   .values = {260, cases[i].highest}};
+                seed_curve(&curve);
+                app_toggle_display_units();
+                check_summary_samples(cases[i].melt, 10000U, cases[i].curve_f, cases[i].curve_c);
+            }
+        }
+    }
+}
+
 static void full_curve(void)
 {
     static profile_t curve = {.name = "FULL CURVE", .kind = PROFILE_CURVE, .count = PROFILE_MAX_VALUES};
@@ -878,6 +1133,33 @@ static void longest_steps(void)
     app_init();
     select_steps(steps, 8U);
     simulate_profile(4800000U, true);
+}
+
+static void long_summary(void)
+{
+    static const profile_step_t steps[8] = {
+        {1800,600000}, {1800,600000}, {1800,600000}, {1800,600000},
+        {1800,600000}, {1800,600000}, {1800,600000}, {1800,600000}
+    };
+    readings(1800);
+    app_init();
+    set_average(1800);
+    cycles(1);
+    select_steps(steps, 8);
+    app_toggle_display_units();
+    app_toggle_profile(host_tick);
+    const app_run_trace_t *trace = app_get_run_trace();
+    while (profiles_get_status()->active) {
+        cycles(1);
+        CHECK(trace->live_count <= APP_RUN_TRACE_MAX_SAMPLES);
+        CHECK(trace->live[0].elapsed_ds == 0 && trace->live[0].measured_c_x10 == 1800);
+        CHECK(trace->live_latest.elapsed_ds <= 48000U);
+    }
+    CHECK(trace->completed && trace->live_latest.elapsed_ds == 48000U);
+    CHECK(!app_get_status()->profile_active && !app_get_status()->control_enabled && !heat());
+    CHECK(supervisor_stop()->cause == STOP_NONE && trace->above_melt_ms == 4800000U);
+    cycles(1);
+    check_lcd_line(0, "PK 356F >280F 4800S");
 }
 
 static void supervisor_target_clamp(void)
@@ -965,11 +1247,7 @@ static void graph_start(void)
 static void ok_on_completion(void)
 {
     static const profile_step_t steps[] = {{1800, 5000}};
-    static const uint8_t actual[] = {
-        0x7e,0x11,0x11,0x11,0x7e,0, 0x3e,0x41,0x41,0x41,0x22,0,
-        0x01,0x01,0x7f,0x01,0x01,0, 0x3f,0x40,0x40,0x40,0x3f,0,
-        0x7e,0x11,0x11,0x11,0x7e,0, 0x7f,0x40,0x40,0x40,0x40,0
-    };
+    static const uint8_t actual[] = {0x7f,0x09,0x09,0x09,0x06,0, 0x7f,0x08,0x14,0x22,0x41,0};
     uint8_t home_item[sizeof host_lcd[2]];
     readings(1800);
     app_init();
@@ -1137,5 +1415,11 @@ int main(void)
     failed |= test_case("stop acknowledgement clears custom profile edit mode", stop_ack_clears_profile_edit);
     failed |= test_case("a 177 C oven completes with no 215 C marker", missed_single_step_marker);
     failed |= test_case("cool-down markers reflect hits and keep earlier labels above", cooldown_markers);
+    failed |= test_case("all run buttons, selections and next OK", run_action_matrix);
+    failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
+    failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
+    failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
+    failed |= test_case("custom threshold boundaries and C/F run summaries", custom_run_summary);
+    failed |= test_case("long run keeps its first point and fits the Fahrenheit header", long_summary);
     return failed;
 }

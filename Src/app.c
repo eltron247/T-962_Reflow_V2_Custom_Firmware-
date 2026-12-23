@@ -40,6 +40,8 @@ static uint32_t g_last_temp_update_ms;
 static uint8_t g_run_trace_active;
 static uint32_t g_run_trace_start_ms;
 static uint32_t g_run_trace_last_sample_ms;
+static uint32_t g_run_last_control_ms;
+static uint16_t g_live_interval_ds;
 static uint32_t g_run_trace_sample_interval_ms;
 static uint8_t g_run_trace_cross_valid;
 static uint32_t g_run_trace_cross_last_ms;
@@ -175,7 +177,48 @@ static void app_run_trace_update_target_hits(uint32_t now_ms, const profile_stat
     g_run_trace_cross_valid = 1U;
 }
 
-static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10)
+static void app_live_sample(uint32_t now_ms, const profile_status_t *profile, bool average_valid)
+{
+    app_live_sample_t *latest = &g_run_trace.live_latest;
+    latest->elapsed_ds = (now_ms - g_run_trace_start_ms) / 100U;
+    if (!profile->paused)
+        latest->aim_c_x10 = profile->aim_c_x10;
+    latest->measured_c_x10 = average_valid ? g_app.temps.oven_avg_c_x10 : INT16_MIN;
+    g_run_trace.live_profile_ms = profile->elapsed_ms;
+
+    uint16_t count = g_run_trace.live_count;
+    if (count && latest->elapsed_ds - g_run_trace.live[count - 1U].elapsed_ds < g_live_interval_ds)
+        return;
+    if (count == APP_RUN_TRACE_MAX_SAMPLES)
+    {
+        /* Keep the first sample and double the spacing. The latest control
+         * sample is always plotted separately from the retained history. */
+        for (uint16_t i = 0; i < count / 2U; ++i)
+            g_run_trace.live[i] = g_run_trace.live[i * 2U];
+        count /= 2U;
+        g_live_interval_ds *= 2U;
+    }
+    g_run_trace.live[count] = *latest;
+    g_run_trace.live_count = count + 1U;
+}
+
+static void app_run_summary_sample(uint32_t now_ms, bool average_valid)
+{
+    uint32_t interval_ms = now_ms - g_run_last_control_ms;
+    g_run_last_control_ms = now_ms;
+    if (!average_valid)
+        return;
+
+    int16_t average = g_app.temps.oven_avg_c_x10;
+    if (average > g_run_trace.peak_c_x10)
+        g_run_trace.peak_c_x10 = average;
+    /* Credit the interval ending at this sample, clipped to the run start
+     * and to one control period if the sample arrived late. */
+    if (average >= g_run_trace.melting_c_x10)
+        g_run_trace.above_melt_ms += interval_ms < APP_TEMP_UPDATE_MS ? interval_ms : APP_TEMP_UPDATE_MS;
+}
+
+static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10, int16_t peak_target)
 {
     uint32_t nominal_ms = profiles_get_total_duration_ms(profiles_get_profile());
 
@@ -186,6 +229,11 @@ static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10)
     g_run_trace.total_elapsed_ms = 0U;
     g_run_trace_active = 1U;
     g_run_trace_start_ms = now_ms;
+    g_run_last_control_ms = now_ms;
+    g_run_trace.peak_c_x10 = INT16_MIN;
+    g_run_trace.melting_c_x10 = profiles_get_melting_c_x10(peak_target);
+    g_live_interval_ds = 2U;
+    app_live_sample(now_ms, profiles_get_status(), g_app.temps.oven_avg_valid);
 
     if (nominal_ms > 0U)
     {
@@ -465,6 +513,12 @@ static void app_update_temperature_snapshot(void)
     const profile_status_t *profile = profiles_get_status();
     was_active = profile->active;
     profiles_update(now_ms, g_app.temps.oven_avg_valid, g_app.temps.oven_avg_c_x10);
+    if (was_active && g_run_trace_active)
+    {
+        bool average_valid = g_app.temps.oven_avg_valid && cycle.cj_valid;
+        app_live_sample(now_ms, profile, average_valid);
+        app_run_summary_sample(now_ms, average_valid);
+    }
     if (was_active && g_app.temps.oven_avg_valid)
     {
         app_run_trace_update_target_hits(now_ms, profile, g_app.temps.oven_avg_c_x10);
@@ -741,7 +795,7 @@ void app_toggle_profile(uint32_t now_ms)
     const profile_t *profile = profiles_get_profile();
     int16_t peak_target = profiles_get_highest_target_c_x10(profile);
     profiles_start(now_ms, start_c_x10);
-    app_run_trace_start(now_ms, start_c_x10);
+    app_run_trace_start(now_ms, start_c_x10, peak_target);
     supervisor_begin_profile(now_ms, profiles_get_status()->aim_c_x10,
                              profiles_get_total_duration_ms(profile), peak_target);
     control_set_enabled(1U);

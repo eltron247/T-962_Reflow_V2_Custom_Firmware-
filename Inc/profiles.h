@@ -76,6 +76,7 @@ void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_tem
 const profile_status_t *profiles_get_status(void);
 /* The current built-in or the custom slot working copy. */
 const profile_t *profiles_get_profile(void);
+int16_t profiles_get_melting_c_x10(int16_t peak_target_c_x10);
 uint8_t profiles_segment_count(const profile_t *profile);
 profile_step_t profiles_segment(const profile_t *profile, uint8_t index);
 int16_t profiles_get_highest_target_c_x10(const profile_t *profile);

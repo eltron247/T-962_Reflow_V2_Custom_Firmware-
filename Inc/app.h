@@ -36,6 +36,15 @@ typedef struct
 } app_temps_t;
 
 
+/* Live samples use 100 ms wall-time units; even the longest permitted run
+ * (4800 s + 120 s of waits + 600 s paused) fits in uint16_t. */
+typedef struct
+{
+    uint16_t elapsed_ds;
+    int16_t aim_c_x10;
+    int16_t measured_c_x10; /* INT16_MIN when no average is available */
+} app_live_sample_t;
+
 typedef struct
 {
     uint8_t valid;
@@ -43,6 +52,13 @@ typedef struct
     uint16_t sample_count;
     uint32_t nominal_duration_ms;
     uint32_t total_elapsed_ms;
+    uint32_t above_melt_ms;
+    int16_t melting_c_x10;
+    int16_t peak_c_x10; /* INT16_MIN until the first valid control sample */
+    uint32_t live_profile_ms;
+    app_live_sample_t live_latest;
+    uint16_t live_count;
+    app_live_sample_t live[APP_RUN_TRACE_MAX_SAMPLES];
     uint8_t target_hit_valid[PROFILE_MAX_STEPS];
     uint32_t target_hit_elapsed_ms[PROFILE_MAX_STEPS];
     int16_t target_hit_c_x10[PROFILE_MAX_STEPS];

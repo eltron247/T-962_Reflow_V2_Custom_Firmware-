@@ -1109,7 +1109,10 @@ static void run_named_slot_eight(void)
     serial_log_init(host_tick);
     tap(OK_START_Pin); /* START */
     CHECK(profiles_get_status()->active && profiles_get_status()->step_count == 1U);
-    check_long_name(0, 0, false);
+    CHECK(strcmp(profiles_get_profile()->name, name) == 0);
+    /* This low-temperature profile offers ABORT only during the run. */
+    static const uint8_t abort_selected[] = {0x81,0xee,0xee,0xee,0x81};
+    CHECK_BYTES(&host_lcd[6][96], abort_selected, sizeof abort_selected);
     static char wire[512];
     unsigned used = 0;
     while (profiles_get_status()->active) {
@@ -1504,7 +1507,12 @@ static void editor_navigation_lock(void)
         else
             app_toggle_heat_force(host_tick);
         step();
-        CHECK(host_lcd[6][0] != (uint8_t)~0x7f); /* No entered POINT field. */
+        if (run) {
+            static const uint8_t pause_selected[] = {0x80,0xf6,0xf6,0xf6,0xf9};
+            CHECK_BYTES(host_lcd[6], pause_selected, sizeof pause_selected);
+        } else {
+            CHECK(host_lcd[6][0] != (uint8_t)~0x7f); /* No entered POINT field. */
+        }
         tap(DOWN_Pin);
         tap(OK_START_Pin);
         CHECK(!profiles_get_status()->active && !control_get_status()->enabled);

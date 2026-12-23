@@ -157,6 +157,8 @@ typedef struct
   uint8_t run_item;
   uint8_t profile_item;
   bool profile_pause_visible;
+  bool live_graph_cached;
+  uint16_t live_graph_elapsed_ds;
   uint8_t service_item;
   uint8_t factory_reset_item;
   uint8_t service_mode;
@@ -280,7 +282,6 @@ static void FormatStorageStatusLine(char *dst);
 static void FormatValueLine(char *dst, const char *label, int16_t value_x10, uint8_t units_f);
 static void FormatSimpleStateLine(char *dst, const char *label, const char *value);
 static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000);
-static void FormatProfileLine(char *dst, const app_status_t *status);
 static void FormatHeaderLine(char *dst, const char *title, const app_status_t *status);
 static void FormatHomeLine(char *dst, const char *label, uint8_t selected);
 static void FormatActionLine(char *dst, const char *label, uint8_t selected);
@@ -790,6 +791,109 @@ static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_
   }
 }
 
+static void UI_LivePlotLine(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1, bool dotted)
+{
+  int dx = x1 - x0;
+  int dy = y1 - y0;
+  bool steep = UI_AbsI16(dy) > dx;
+  if (!steep)
+  {
+    for (int x = x0; x <= x1; ++x)
+    {
+      if (!dotted || (x & 1) == 0)
+      {
+        int magnitude = dx ? (UI_AbsI16(dy) * (x - x0) + dx / 2) / dx : 0;
+        LCD_BufferSetPixel(g_ui.lcd_back, x, dy < 0 ? y0 - magnitude : y0 + magnitude);
+      }
+    }
+    return;
+  }
+
+  /* Steep segments cover a vertical span per column. Write page masks so
+   * even a full-height jump takes at most five writes per column. */
+  int start = y0;
+  for (int x = x0; x <= x1; ++x)
+  {
+    int end = x == x1 ? y1 : y0 + dy * (2 * (x - x0) + 1) / (2 * dx);
+    int top = start < end ? start : end;
+    int bottom = start > end ? start : end;
+    for (int page = top / 8; page <= bottom / 8; ++page)
+    {
+      unsigned mask = 0xffU;
+      if (page == top / 8)
+        mask &= 0xffU << (top % 8);
+      if (page == bottom / 8)
+        mask &= 0xffU >> (7 - bottom % 8);
+      g_ui.lcd_back[page][x] |= (uint8_t)(dotted ? mask & 0x55U : mask);
+    }
+    start = end;
+  }
+}
+
+static void UI_DrawLiveGraph(const app_run_trace_t *trace)
+{
+  const profile_t *profile = profiles_get_profile();
+  int16_t start = profiles_get_status()->start_c_x10;
+  int16_t min_c_x10, max_c_x10;
+  UI_GetGraphScale(profile, start, &min_c_x10, &max_c_x10);
+  if (trace->peak_c_x10 > max_c_x10)
+    max_c_x10 = trace->peak_c_x10;
+
+  uint32_t now = trace->live_latest.elapsed_ds * 100U;
+  uint32_t remaining = trace->nominal_duration_ms - trace->live_profile_ms;
+  uint32_t total = now + remaining;
+  if (total == 0U)
+    total = 1U;
+
+  uint8_t last_x = 0U, last_aim_y = 0U, last_measured_y = 0U;
+  bool have_measured = false;
+  for (uint16_t i = 0; i <= trace->live_count; ++i)
+  {
+    const app_live_sample_t *sample = i < trace->live_count ? &trace->live[i] : &trace->live_latest;
+    uint8_t x = sample->elapsed_ds * 12700U / total;
+    uint8_t y = UI_GraphY(sample->aim_c_x10, min_c_x10, max_c_x10, 0U, 39U);
+    if (i == 0U)
+      LCD_BufferSetPixel(g_ui.lcd_back, x, y);
+    else
+      UI_LivePlotLine(last_x, last_aim_y, x, y, true);
+    last_aim_y = y;
+
+    if (sample->measured_c_x10 != INT16_MIN)
+    {
+      y = UI_GraphY(sample->measured_c_x10, min_c_x10, max_c_x10, 0U, 39U);
+      if (have_measured)
+        UI_LivePlotLine(last_x, last_measured_y, x, y, false);
+      else
+        LCD_BufferSetPixel(g_ui.lcd_back, x, y);
+      last_measured_y = y;
+    }
+    have_measured = sample->measured_c_x10 != INT16_MIN;
+    last_x = x;
+  }
+
+  /* Start the forecast at the nominal curve's current position. A rising
+   * look-ahead aim and the nominal curve can differ at this boundary. */
+  if (remaining != 0U)
+  {
+    last_aim_y = UI_GraphY(profiles_get_curve_target_c_x10(profile, trace->live_profile_ms, start),
+                          min_c_x10, max_c_x10, 0U, 39U);
+    uint32_t end_ms = 0U;
+    uint8_t segments = profiles_segment_count(profile);
+    for (uint8_t i = 0; i < segments; ++i)
+    {
+      profile_step_t segment = profiles_segment(profile, i);
+      end_ms += segment.duration_ms;
+      if (end_ms <= trace->live_profile_ms)
+        continue;
+      uint8_t x = (now + end_ms - trace->live_profile_ms) * 127U / total;
+      uint8_t y = UI_GraphY(segment.target_c_x10, min_c_x10, max_c_x10, 0U, 39U);
+      UI_LivePlotLine(last_x, last_aim_y, x, y, true);
+      last_x = x;
+      last_aim_y = y;
+    }
+  }
+}
+
 static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
 {
   const profile_t *profile = profiles_get_profile();
@@ -859,11 +963,8 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
         {
           marker_y = (y >= (uint8_t)(y_top + 2U)) ? (uint8_t)(y - 2U) : y;
 
-          /* Keep non-final ACTUAL labels tight to their marker tick: one
-           * display row above the marker line.  Do not alter scale, settings,
-           * profile preview labels, or graph data.
-           */
-          page = (marker_y >= 8U) ? (uint8_t)((marker_y >> 3U) - 1U) : 0U;
+          /* Use the row above the tick when it fits below the header. */
+          page = marker_y >= 16U ? (uint8_t)((marker_y >> 3U) - 1U) : 2U;
         }
 
         LCD_BufferDrawLine(g_ui.lcd_back, x0, marker_y, x, marker_y);
@@ -883,19 +984,35 @@ static void LCD_DrawFreezeCheck(void)
 
 static void LCD_FlushDiff(void)
 {
-  uint8_t page;
-  uint8_t x;
 #ifdef FREEZE_CHECK
   LCD_DrawFreezeCheck();
 #endif
-  for (page = 0U; page < 8U; page++)
+  for (uint8_t page = 0; page < 8U; ++page)
   {
-    for (x = 0U; x < 128U; x++)
+    for (uint8_t chip = 0; chip < 2U; ++chip)
     {
-      if (g_ui.lcd_back[page][x] != g_ui.lcd_front[page][x])
+      uint8_t controller = chip == 0U ? LCD_CONTROLLER_A : LCD_CONTROLLER_B;
+      bool page_set = false;
+      bool adjacent = false;
+      for (uint8_t col = 0; col < 64U; ++col)
       {
-        LCD_WriteByteAt(x, page, g_ui.lcd_back[page][x]);
-        g_ui.lcd_front[page][x] = g_ui.lcd_back[page][x];
+        uint8_t x = chip * 64U + col;
+        uint8_t data = g_ui.lcd_back[page][x];
+        if (data == g_ui.lcd_front[page][x])
+        {
+          adjacent = false;
+          continue;
+        }
+        if (!page_set)
+        {
+          LCD_Command(0xB8U | page, controller);
+          page_set = true;
+        }
+        if (!adjacent)
+          LCD_Command(0x40U | col, controller);
+        LCD_Data(data, controller);
+        g_ui.lcd_front[page][x] = data;
+        adjacent = true;
       }
     }
   }
@@ -1230,31 +1347,10 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
 }
 
 
-static void FormatProfileLine(char *dst, const app_status_t *status)
+static int UI_WholeDisplayTemp(int16_t c_x10, bool fahrenheit)
 {
-  uint16_t target_abs;
-  uint32_t rem_s;
-
-  if (status->profile_active != 0U)
-  {
-    target_abs = (status->profile_target_display_x10 < 0) ? 0U : (uint16_t)status->profile_target_display_x10;
-    rem_s = status->profile_step_remaining_s;
-    snprintf(dst, 20U, "S%u/%u T%u%c %02lu:%02lu",
-             (unsigned int)(status->profile_step_index + 1U),
-             (unsigned int)status->profile_step_count,
-             (unsigned int)((target_abs + 5U) / 10U),
-             status->display_units_f ? 'F' : 'C',
-             (unsigned long)(rem_s / 60U),
-             (unsigned long)(rem_s % 60U));
-  }
-  else if (status->profile_completed != 0U)
-  {
-    snprintf(dst, 20U, "PROFILE DONE");
-  }
-  else
-  {
-    snprintf(dst, 20U, "PROFILE IDLE");
-  }
+  int16_t displayed = fahrenheit ? temps_c_to_f_x10(c_x10) : c_x10;
+  return (displayed + (displayed < 0 ? -5 : 5)) / 10;
 }
 
 static void FormatProfilePvTargetLine(char *dst, const app_status_t *status)
@@ -1623,6 +1719,7 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
   };
 
   g_ui.save_message = NULL;
+  g_ui.live_graph_cached = false;
   LCD_BufferClear(g_ui.lcd_back);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U,
                         stop->cause == STOP_STUCK ? "STOP - UNPLUG" : "STOP");
@@ -1635,11 +1732,17 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
 
 static void UI_Render(void)
 {
-  char line[20];
+  char line[36];
   const app_status_t *status = app_get_status();
   const settings_data_t *settings = settings_get();
 
-  LCD_BufferClear(g_ui.lcd_back);
+  if (g_ui.page == UI_PAGE_PROFILE_STATUS && g_ui.live_graph_cached)
+    memset(g_ui.lcd_back[5], 0, 3U * 128U);
+  else
+  {
+    g_ui.live_graph_cached = false;
+    LCD_BufferClear(g_ui.lcd_back);
+  }
 
   switch ((ui_page_t)g_ui.page)
   {
@@ -1987,7 +2090,16 @@ static void UI_Render(void)
     case UI_PAGE_RUN_GRAPH:
       if (g_ui.graph_view_actual != 0U)
       {
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "ACTUAL");
+        const app_run_trace_t *trace = app_get_run_trace();
+        bool fahrenheit = status->display_units_f;
+        char unit = fahrenheit ? 'F' : 'C';
+        char peak[8] = "--";
+        if (trace->peak_c_x10 != INT16_MIN)
+          snprintf(peak, sizeof peak, "%d%c", UI_WholeDisplayTemp(trace->peak_c_x10, fahrenheit), unit);
+        snprintf(line, sizeof line, "PK %s >%d%c %luS", peak,
+                 UI_WholeDisplayTemp(trace->melting_c_x10, fahrenheit), unit,
+                 (unsigned long)(trace->above_melt_ms / 1000U));
+        LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
         UI_DrawActualGraph(UI_GRAPH_POST_TOP_Y, UI_GRAPH_BOTTOM_Y);
       }
       else
@@ -1999,26 +2111,38 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_PROFILE_STATUS:
-      LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
-      FormatTempOnlyLine(line, status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
-      FormatProfileLine(line, status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
+    {
+      const app_run_trace_t *trace = app_get_run_trace();
+      if (!g_ui.live_graph_cached || g_ui.live_graph_elapsed_ds != trace->live_latest.elapsed_ds)
+      {
+        memset(g_ui.lcd_back, 0, 5U * 128U);
+        UI_DrawLiveGraph(trace);
+        g_ui.live_graph_elapsed_ds = trace->live_latest.elapsed_ds;
+        g_ui.live_graph_cached = true;
+      }
+
+      bool fahrenheit = status->display_units_f;
+      char actual[8] = "--";
+      if (trace->live_latest.measured_c_x10 != INT16_MIN)
+        snprintf(actual, sizeof actual, "%d", UI_WholeDisplayTemp(trace->live_latest.measured_c_x10, fahrenheit));
+      uint32_t seconds = (trace->nominal_duration_ms - trace->live_profile_ms + 999U) / 1000U;
+      snprintf(line, sizeof line, "%s/%d%c %lu:%02lu", actual,
+               UI_WholeDisplayTemp(trace->live_latest.aim_c_x10, fahrenheit), fahrenheit ? 'F' : 'C',
+               (unsigned long)(seconds / 60U), (unsigned long)(seconds % 60U));
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 5U, line);
+
       g_ui.profile_pause_visible = status->profile_paused || profiles_can_pause(HAL_GetTick());
       if (g_ui.profile_pause_visible)
-      {
-        FormatActionLine(line, status->profile_paused ? "RESUME" : "PAUSE", g_ui.profile_item == UI_PROFILE_ITEM_START);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-        if (g_ui.profile_item == UI_PROFILE_ITEM_START) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-      }
+        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, status->profile_paused ? "RESUME" : "PAUSE");
       else
-      {
         g_ui.profile_item = UI_PROFILE_ITEM_BACK;
-      }
-      FormatActionLine(line, "ABORT", (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
-      if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
+      LCD_BufferWriteString(g_ui.lcd_back, 96U, 6U, "ABORT");
+      uint8_t first = g_ui.profile_item == UI_PROFILE_ITEM_START ? 0U : 96U;
+      uint8_t end = first == 0U ? 36U : 128U;
+      for (uint8_t x = first; x < end; ++x)
+        g_ui.lcd_back[6][x] = (uint8_t)~g_ui.lcd_back[6][x];
       break;
+    }
 
     case UI_PAGE_PROFILE_DEFAULTS:
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "RESTORE DEFAULTS");
@@ -2318,6 +2442,7 @@ void ui_task(uint32_t now_ms)
   bool combo_pressed = (down_pressed && up_pressed);
   bool nav_locked = UI_IsNavigationLocked(status);
   uint8_t locked_page = UI_GetLockedPage(status);
+  bool render_live = false;
 
   if (nav_locked && g_ui.page == UI_PAGE_EDITOR)
   {
@@ -2331,13 +2456,20 @@ void ui_task(uint32_t now_ms)
   if ((nav_locked != 0U) && (g_ui.page != locked_page) && (g_ui.edit_mode == UI_EDIT_NONE))
   {
     g_ui.page = locked_page;
-    UI_Render();
+    if (g_ui.page == UI_PAGE_PROFILE_STATUS)
+      render_live = true;
+    else
+      UI_Render();
   }
 
-  if (g_ui.page == UI_PAGE_PROFILE_STATUS && status->profile_active &&
-      g_ui.profile_pause_visible != (status->profile_paused || profiles_can_pause(now_ms)))
+  if (g_ui.page == UI_PAGE_PROFILE_STATUS && status->profile_active)
   {
-    UI_Render();
+    bool show_pause = status->profile_paused || profiles_can_pause(now_ms);
+    if (g_ui.profile_pause_visible != show_pause)
+      render_live = true;
+    g_ui.profile_pause_visible = show_pause;
+    if (!show_pause)
+      g_ui.profile_item = UI_PROFILE_ITEM_BACK;
   }
 
   if (combo_pressed && (nav_locked == 0U))
@@ -2504,7 +2636,7 @@ void ui_task(uint32_t now_ms)
       if (g_ui.profile_pause_visible)
         g_ui.profile_item = (uint8_t)((g_ui.profile_item + 1U) % UI_PROFILE_ITEM_COUNT);
       SafeCopy3(g_ui.last_button, "NXT");
-      UI_Render();
+      render_live = true;
     }
     else if (nav_locked != 0U)
     {
@@ -2647,7 +2779,7 @@ void ui_task(uint32_t now_ms)
       if (g_ui.profile_pause_visible)
         g_ui.profile_item = (uint8_t)((g_ui.profile_item + 1U) % UI_PROFILE_ITEM_COUNT);
       SafeCopy3(g_ui.last_button, "PRV");
-      UI_Render();
+      render_live = true;
     }
     else if (nav_locked != 0U)
     {
@@ -3000,7 +3132,10 @@ void ui_task(uint32_t now_ms)
           SafeCopy3(g_ui.last_button, "PRF");
           Buzzer_BeepCount(2U);
         }
-        UI_Render();
+        if (g_ui.page == UI_PAGE_PROFILE_STATUS)
+          render_live = true;
+        else
+          UI_Render();
         break;
       }
 
@@ -3032,7 +3167,8 @@ void ui_task(uint32_t now_ms)
     UI_Render();
   }
 
-  if ((now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS)
+  if ((now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS ||
+      (render_live && g_ui.page == UI_PAGE_PROFILE_STATUS))
   {
     g_ui.last_lcd_update_ms = now_ms;
     UI_Render();

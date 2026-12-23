@@ -156,6 +156,13 @@ static void profile_heat(void)
     app_toggle_profile(host_tick);
     heated_cycles(26);
     CHECK(profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE);
+    check_banner();
+    static const uint8_t pause_selected[] = {0x80,0xf6,0xf6,0xf6,0xf9};
+    static const uint8_t abort_unselected[] = {0x7e,0x11,0x11,0x11,0x7e};
+    CHECK_BYTES(host_lcd[6], pause_selected, sizeof pause_selected);
+    CHECK_BYTES(&host_lcd[6][96], abort_unselected, sizeof abort_unselected);
+    CHECK(host_lcd[5][12] == 0x20); /* Slash between actual and target. */
+    CHECK(host_lcd[4][0] != 0U); /* Start of the measured trace. */
 }
 
 static void watchdog_reset_stop(void)
