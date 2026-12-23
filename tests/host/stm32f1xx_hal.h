@@ -142,6 +142,7 @@ extern unsigned host_heat_on_writes, host_heat_off_writes, host_flash_heat_off_w
 extern void (*host_flash_power_cut)(void);
 void host_flash_reset_controller(void);
 extern void (*host_flash_during_erase)(void);
+extern void (*host_flash_during_program)(uint16_t value);
 extern void (*host_flash_on_read)(void);
 const uint8_t *host_flash_address(uint32_t address);
 #define STORAGE_FLASH_ADDRESS(address) host_flash_address(address)

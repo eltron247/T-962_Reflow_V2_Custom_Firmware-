@@ -122,12 +122,14 @@ int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
 unsigned host_heat_on_writes, host_heat_off_writes, host_flash_heat_off_writes_at_erase;
 void (*host_flash_power_cut)(void);
 void (*host_flash_during_erase)(void);
+void (*host_flash_during_program)(uint16_t value);
 void (*host_flash_on_read)(void);
 
 void host_flash_reset_controller(void)
 {
     host_flash_locked = 1;
     host_flash_during_erase = host_flash_on_read = NULL;
+    host_flash_during_program = NULL;
     host_flash_cut_at = 0;
     host_flash_ops = 0;
     host_flash_erases = 0;
@@ -213,6 +215,8 @@ HAL_StatusTypeDef HAL_FLASH_Program(uint32_t type, uint32_t address, uint64_t va
     if (bytes[0] != 0xFF || bytes[1] != 0xFF)
         return HAL_ERROR;
 
+    if (host_flash_during_program)
+        host_flash_during_program((uint16_t)value);
     ++host_flash_programs;
     host_flash_last_program = address;
     int cut = flash_cut_here();

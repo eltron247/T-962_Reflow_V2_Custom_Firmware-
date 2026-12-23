@@ -19,6 +19,7 @@ typedef struct
 {
   uint8_t stable_pressed;
   uint8_t last_sample_pressed;
+  bool held_over;
   uint32_t last_change_ms;
   uint32_t last_repeat_ms;
 } button_debounce_t;
@@ -168,7 +169,6 @@ typedef struct
   bool ok_navigation_overlap;
   bool ok_heat_blocked;
   bool redraw_pending;
-  bool wait_button_release;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -212,7 +212,7 @@ static uint8_t buzzer_count;
 static uint16_t buzzer_on_ms;
 static uint32_t buzzer_start;
 static stop_cause_t displayed_stop;
-static bool stop_ok_armed, stop_ready;
+static bool stop_ready;
 static uint32_t stop_beep_ms;
 
 static void Buzzer_Play(uint8_t count, uint16_t on_ms)
@@ -328,6 +328,7 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
         return true;
       }
 
+      btn->held_over = false;
       btn->last_repeat_ms = 0U;
     }
   }
@@ -337,11 +338,12 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
 
 static bool UI_UpdateOkButton(bool sample_pressed, uint32_t now_ms, bool block_heat)
 {
+  bool was_held_over = g_ui.ok.held_over;
   bool pressed = ButtonUpdate(&g_ui.ok, sample_pressed, now_ms);
   if (pressed)
     g_ui.ok_heat_blocked = block_heat;
   /* A rejected chord must not restart the guard for a clean retry. */
-  if (g_ui.ok.stable_pressed != 0U && !g_ui.ok_heat_blocked)
+  if (was_held_over || (g_ui.ok.stable_pressed != 0U && !g_ui.ok_heat_blocked))
   {
     g_ui.ok_press_ms = now_ms; /* The guard starts when OK is let go. */
   }
@@ -1726,6 +1728,7 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
 
 static void UI_Render(void)
 {
+  g_ui.redraw_pending = false;
   char line[36];
   const app_status_t *status = app_get_status();
   const settings_data_t *settings = settings_get();
@@ -2383,16 +2386,37 @@ bool ui_editing(void)
   return g_ui.edit_mode != UI_EDIT_NONE;
 }
 
+static void ButtonScreenChanged(button_debounce_t *btn, bool pressed, uint32_t now_ms)
+{
+  if (pressed || btn->stable_pressed || btn->last_sample_pressed)
+  {
+    btn->stable_pressed = 1U;
+    btn->held_over = true;
+    btn->last_repeat_ms = 0U;
+  }
+  ButtonUpdate(btn, pressed, now_ms);
+}
+
+static void UI_ButtonsScreenChanged(bool up, bool down, bool ok, uint32_t now_ms)
+{
+  ButtonScreenChanged(&g_ui.up, up, now_ms);
+  ButtonScreenChanged(&g_ui.down, down, now_ms);
+  ButtonScreenChanged(&g_ui.ok, ok, now_ms);
+  g_ui.combo_armed = 0U;
+  g_ui.combo_start_ms = 0U;
+  g_ui.ok_navigation_overlap = false;
+  g_ui.ok_press_ms = now_ms;
+}
+
 static void UI_RequestRedraw(bool changed_action)
 {
   g_ui.redraw_pending = true;
   if (changed_action)
   {
     g_ui.save_message = NULL;
-    g_ui.wait_button_release = true;
-    g_ui.combo_armed = 0U;
-    g_ui.combo_start_ms = 0U;
-    g_ui.ok_press_ms = HAL_GetTick();
+    UI_ButtonsScreenChanged(ButtonPressed(UP_GPIO_Port, UP_Pin),
+                            ButtonPressed(DOWN_GPIO_Port, DOWN_Pin),
+                            ButtonPressed(OK_START_GPIO_Port, OK_START_Pin), HAL_GetTick());
   }
 }
 
@@ -2484,23 +2508,14 @@ void ui_task(uint32_t now_ms)
     UI_AbandonSettingsEdit();
     UI_AbandonProfileEdit();
     displayed_stop = stop->cause;
-    stop_ok_armed = false;
-    g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
-                                  .last_change_ms = now_ms};
+    UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
   }
 
-  bool ignore_buttons = g_ui.redraw_pending || g_ui.wait_button_release;
-  if (g_ui.wait_button_release)
-  {
-    ButtonUpdate(&g_ui.down, down_pressed, now_ms);
+  /* Track releases even on pages that do not act on navigation buttons. */
+  if (g_ui.up.held_over)
     ButtonUpdate(&g_ui.up, up_pressed, now_ms);
-    UI_UpdateOkButton(ok_pressed, now_ms, false);
-    g_ui.wait_button_release = down_pressed || up_pressed || ok_pressed ||
-                          g_ui.down.stable_pressed || g_ui.up.stable_pressed || g_ui.ok.stable_pressed ||
-                          now_ms - g_ui.down.last_change_ms < UI_DEBOUNCE_MS ||
-                          now_ms - g_ui.up.last_change_ms < UI_DEBOUNCE_MS ||
-                          now_ms - g_ui.ok.last_change_ms < UI_DEBOUNCE_MS;
-  }
+  if (g_ui.down.held_over)
+    ButtonUpdate(&g_ui.down, down_pressed, now_ms);
 
   if (stop->cause != STOP_NONE)
   {
@@ -2511,19 +2526,12 @@ void ui_task(uint32_t now_ms)
       Buzzer_Play(3U, BUZZER_SHORT_MS);
     }
 
-    bool pressed = !ignore_buttons && UI_UpdateOkButton(ok_pressed, now_ms, false);
-    if (!g_ui.ok.stable_pressed)
-      stop_ok_armed = true;
-    if (pressed && stop_ok_armed && supervisor_acknowledge())
+    if (UI_UpdateOkButton(ok_pressed, now_ms, false) && supervisor_acknowledge())
     {
       displayed_stop = STOP_NONE;
       g_ui.page = (uint8_t)UI_PAGE_HOME;
       g_ui.edit_mode = UI_EDIT_NONE;
-      g_ui.wait_button_release = g_ui.redraw_pending = false;
-      g_ui.combo_armed = 0U;
-      g_ui.combo_start_ms = 0U;
-      memset(&g_ui.down, 0, sizeof g_ui.down);
-      memset(&g_ui.up, 0, sizeof g_ui.up);
+      UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
       UI_Render();
     }
     else if (stop_changed || stop_ready != stop->ready)
@@ -2540,7 +2548,7 @@ void ui_task(uint32_t now_ms)
     g_ui.ok_navigation_overlap = false;
   if (ok_pressed && (up_pressed || down_pressed))
     g_ui.ok_navigation_overlap = true;
-  bool combo_pressed = (down_pressed && up_pressed);
+  bool combo_pressed = down_pressed && up_pressed && !g_ui.down.held_over && !g_ui.up.held_over;
   bool nav_locked = UI_IsNavigationLocked(status);
   uint8_t locked_page = UI_GetLockedPage(status);
   bool render_live = false;
@@ -2549,7 +2557,7 @@ void ui_task(uint32_t now_ms)
   {
     UI_AbandonProfileEdit();
     g_ui.page = locked_page;
-    UI_UpdateOkButton(ok_pressed, now_ms, false);
+    UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
     UI_Render();
     return;
   }
@@ -2573,9 +2581,6 @@ void ui_task(uint32_t now_ms)
       g_ui.profile_item = UI_PROFILE_ITEM_BACK;
   }
 
-  if (ignore_buttons)
-    goto refresh;
-
   if (combo_pressed && (nav_locked == 0U))
   {
     if (g_ui.combo_start_ms == 0U)
@@ -2594,8 +2599,7 @@ void ui_task(uint32_t now_ms)
       if (leaving_editor)
       {
         /* Require release before OK can act on the service menu. */
-        g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
-                                      .last_change_ms = now_ms};
+        ButtonScreenChanged(&g_ui.ok, ok_pressed, now_ms);
         return;
       }
     }
@@ -2610,7 +2614,11 @@ void ui_task(uint32_t now_ms)
   {
     bool ok = UI_UpdateOkButton(ok_pressed, now_ms, false);
     if (combo_pressed)
+    {
+      if (g_ui.redraw_pending)
+        UI_Render();
       return;
+    }
     bool down = ButtonUpdate(&g_ui.down, down_pressed, now_ms) || ButtonRepeat(&g_ui.down, now_ms);
     bool up = ButtonUpdate(&g_ui.up, up_pressed, now_ms) || ButtonRepeat(&g_ui.up, now_ms);
     if (ok || up || down)
@@ -2623,6 +2631,8 @@ void ui_task(uint32_t now_ms)
         UI_MoveEditor(up ? 1 : -1);
       UI_Render();
     }
+    else if (g_ui.redraw_pending)
+      UI_Render();
     return;
   }
 
@@ -2651,7 +2661,7 @@ void ui_task(uint32_t now_ms)
       UI_Render();
     }
 
-    if ((now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS)
+    if (g_ui.redraw_pending || (now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS)
     {
       g_ui.last_lcd_update_ms = now_ms;
       UI_Render();
@@ -3254,7 +3264,6 @@ void ui_task(uint32_t now_ms)
     }
   }
 
-refresh:
   if ((g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS) && (status->profile_active == 0U) && (nav_locked == 0U))
   {
     if (status->profile_completed != 0U)
@@ -3262,6 +3271,7 @@ refresh:
       g_ui.graph_view_actual = 1U;
       g_ui.force_full_redraw = 1U;
       g_ui.page = (uint8_t)UI_PAGE_RUN_GRAPH;
+      UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
     }
     else
     {
@@ -3274,7 +3284,6 @@ refresh:
       (render_live && g_ui.page == UI_PAGE_PROFILE_STATUS))
   {
     g_ui.last_lcd_update_ms = now_ms;
-    g_ui.redraw_pending = false;
     UI_Render();
   }
 }

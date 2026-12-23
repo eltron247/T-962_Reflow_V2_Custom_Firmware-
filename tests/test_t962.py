@@ -153,7 +153,7 @@ def test_firmware(directory, executable):
         run(port, "backup", restored)
         assert restored.read_bytes() == expected
 
-        run(port, "cmd", "reflow")
+        assert b"# reflow SAC305\n# ok\n" in run(port, "cmd", "reflow").stdout
         assert b"mode REFLOW" in run(port, "cmd", "values").stdout
         assert run(port, "cmd", "stop").stdout == b"# ok\n"
         assert b"mode STANDBY" in run(port, "cmd", "values").stdout
@@ -370,6 +370,83 @@ def test_profile_data(directory):
             raise AssertionError((data, profile_id))
 
 
+def test_profile_writes(directory):
+    tool = runpy.run_path(str(SCRIPT))
+    main = tool["main"]
+    source = directory / "writes"
+    names = (b"name profile 1 Earlier", b"name profile 2 Refused", b"name profile 1  Exact ")
+    curve = b"import profile 01 0030,0150,0,00"
+    steps = b"import steps 2 0150/005"
+    previous = b"import steps 1 31/6"
+    backup = [b"import profile 1 30,150", names[2], b"import steps 02 150.0/5", names[1]]
+    for slot in range(3, 9):
+        backup.extend((b"import steps %d 30/5" % slot, b"name profile %d Default" % slot))
+
+    def exchange(line, reply=b"# ok"):
+        return [FLUSH, DAMAGED, line + b"\n", reply + b"\n"]
+
+    def check(action, lines, exchanges, code, *messages):
+        source.write_bytes(b"\n".join(lines) + b"\n")
+        tail = ["8"] if action == "send" else []
+        pending = iter(exchanges)
+
+        def write(data):
+            assert next(pending, None) == data, ("unexpected write", data)
+            return len(data)
+
+        def read(_size):
+            data = next(pending)
+            if data is KeyboardInterrupt:
+                raise KeyboardInterrupt
+            return data
+
+        def open_fake(*_):
+            assert code != 2, "preflight opened the port"
+            return nullcontext(SimpleNamespace(in_waiting=255, write=write, read=read))
+
+        errors = StringIO()
+        fake = {"open_port": open_fake, "time": SimpleNamespace(monotonic=lambda: 0)}
+        with patch.dict(main.__globals__, fake), patch.object(
+            sys, "argv", [str(SCRIPT), "--port", "fake", action, str(source), *tail],
+        ), redirect_stderr(errors):
+            assert main() == code, errors.getvalue()
+        assert next(pending, None) is None
+        assert all(message in errors.getvalue() for message in messages), errors.getvalue()
+
+    check("restore", names, exchange(names[0]) + exchange(names[1], b"# error: not saved"),
+          1, "line 2", "1 already applied", "# error: not saved")
+    lines = (previous, names[0], steps, curve, names[1], names[2])
+    accepted = [part for line in lines for part in exchange(line)]
+    check("restore", lines, accepted + exchange(b"backup", b"\n".join(backup + [b"# ok"])), 0)
+    for index, wrong in ((0, b"import steps 1 30/5"),
+                         (0, b"import profile 1 30,151"),
+                         (1, b"name profile 1  Exact"),
+                         (2, b"import steps 2 150/6")):
+        mismatch = backup.copy()
+        mismatch[index] = wrong
+        check("restore", lines, accepted + exchange(b"backup", b"\n".join(mismatch + [b"# ok"])),
+              1, f"slot {index // 2 + 1}", "differs")
+    check("restore", lines, accepted + exchange(b"backup", b"# error: running"),
+          1, "6 lines accepted but not verified")
+    check("restore", lines, accepted + exchange(b"backup"), 1, "6 lines accepted but not verified")
+    check("restore", [b"# empty"], [], 2, "no profile lines")
+    check("send", [], [], 2, "no profile lines")
+    check("restore", names, exchange(names[0]) + [FLUSH, KeyboardInterrupt],
+          1, "1 line accepted")
+    check("restore", names, exchange(names[0]) + [FLUSH, DAMAGED, names[1] + b"\n", KeyboardInterrupt],
+          1, "1 line accepted", "line 2 was sent but not confirmed")
+    check("restore", lines, accepted + [FLUSH, DAMAGED, b"backup\n", KeyboardInterrupt],
+          1, "6 lines accepted", "only verification remained")
+    send_curve, send_name = b"import profile 8 0030,0150,0,00", b"name profile 8  Exact "
+    check("send", (curve, names[2]), exchange(send_curve) + [FLUSH, DAMAGED, send_name + b"\n", KeyboardInterrupt],
+          1, "1 line accepted", "line 2 was sent but not confirmed")
+    check("send", (curve, names[2]), exchange(send_curve) + exchange(send_name) +
+          exchange(b"backup", b"\n".join(backup + [b"# ok"])), 1, "slot 8")
+    backup[-2:] = [b"import profile 8 30,150,0", send_name]
+    check("send", (curve, names[2]), exchange(send_curve) + exchange(send_name) +
+          exchange(b"backup", b"\n".join(backup + [b"# ok"])), 0)
+
+
 def test_log_rejects_damaged_numbers():
     tool = runpy.run_path(str(SCRIPT))
     row = b"1.0,-0.5,25.0,0.0,0.0,150,12.3,255,0,25.0,BAKE\n"
@@ -418,6 +495,10 @@ def test_port_and_ordering(serial):
         FLUSH, b"# ok\n", b"# error: damaged line extra\n", DAMAGED,
         b"name profile 1 A\n", b"# o", b"k extra\n", b"# ok\n",
         FLUSH, DAMAGED, b"name profile 2 B\n", b"# ok\n",
+        FLUSH, DAMAGED, b"backup\n",
+        *(line for slot in range(1, 9) for line in (
+            b"import steps %d 30/5\n" % slot, b"name profile %d %c\n" % (slot, 64 + slot))),
+        b"# ok\n",
     ])
 
     class OrderedWire:
@@ -429,7 +510,7 @@ def test_port_and_ordering(serial):
 
         def read(self, _size):
             data = next(exchanges)
-            assert data.startswith((b"#", b"k")), ("unexpected read", data)
+            assert data.startswith((b"#", b"k", b"import ", b"name ")), ("unexpected read", data)
             return data
 
     tool["apply_profiles"](tool["Oven"](OrderedWire()), "fake", [
@@ -478,6 +559,8 @@ def main():
             print("PASS stop confirmation requires values to report STANDBY")
             test_profile_data(directory)
             print("PASS profile payloads, backup order and export slots are checked")
+            test_profile_writes(directory)
+            print("PASS write refusal, read-back, empty files and interrupt reporting")
             test_log_rejects_damaged_numbers()
             print("PASS damaged numeric rows are neither logged nor plotted")
             test_port_and_ordering(serial)

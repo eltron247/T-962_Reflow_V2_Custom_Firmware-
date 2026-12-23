@@ -84,7 +84,9 @@ firmware; see NOTICE and LICENSE.
   `# ok` before sending the next.
 - `select profile <id>` saves the selection and updates the oven's menus. `setting <id> <value>`
   takes the decimal precision and range shown by `list settings`. Use a leading digit before a
-  decimal point and write temperatures in Celsius even with a Fahrenheit display.
+  decimal point and write temperatures in Celsius even with a Fahrenheit display. Before `# ok`,
+  a successful setting replies with `# <id> <name> <value>` for the stored value, in list format
+  without the range.
 - `import profile <slot> t,t,...` accepts 2–48 whole-C curve points from 1 to 260 and drops
   trailing zero padding. `import steps <slot> t/s,t/s,...` accepts 1–8 targets from 30 to
   260 °C with up to one decimal digit and whole durations from 5 to 600 seconds. Imports keep
@@ -121,7 +123,11 @@ requested inactive when opening.
 `backup` checks for a valid import and name for each custom slot in order before saving.
 `send` puts one import and its optional name into the requested slot. `restore` applies profile lines in order
 and reports the failing line and how many previous lines were accepted on an oven refusal.
-Both check the full file against the firmware's profile limits before sending.
+Both require at least one profile line and check the full file before sending. After all lines are
+accepted, both verify the fields they wrote with `backup`. Later writes to the same field take
+precedence. Verification checks profile kind, numeric values (ignoring curve zero padding), and
+exact name bytes. A mismatch or failed read-back exits 1. Ctrl-C exits 1 and reports how many
+lines the oven confirmed, any unconfirmed write, or whether only verification remained.
 `log` appends until Ctrl-C and skips rows with malformed numbers.
 `--plot` shows set and actual temperatures when matplotlib is available.
 
@@ -139,12 +145,14 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   requested target with a valid, cool cold junction. The supervisor allows up to one hour plus
   that duration from the start. Omitting seconds leaves the timer off and limits the hold to
   one hour. The target and timer apply only to that run. START HOLD on the oven still uses the
-  saved target and TIME.
+  saved target and TIME. Before `# ok`, a successful start replies with `# reflow <profile name>`,
+  `# bake <C> C <seconds> s`, or `# bake <C> C no timer`.
 - A start requires a prior line ending since boot, idle heat, a valid cold junction reading, healthy probes and
   no active oven edit or latched stop. Commands are case-sensitive and require a complete
   CR- or LF-terminated line. A gap of 10 seconds or a flash write damages a partial line. A UART
   overrun reported with a delimiter damages both adjacent lines. Serial starts and stops
-  require release of held buttons before a fresh press can act on the new screen.
+  ignore each held button until its own release is debounced. Fresh OK can stop or pause
+  with other buttons held. Starting or resuming heat from the panel still requires UP and DOWN released.
 - `stop` ends an active or paused profile or a hold and selects BACK on the resulting page.
   With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
   oven's OK button can acknowledge a latched stop. The UART interrupt recognizes a complete,

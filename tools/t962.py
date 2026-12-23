@@ -4,6 +4,7 @@
 import argparse
 from collections import deque
 from contextlib import suppress
+from decimal import Decimal
 from pathlib import Path
 import re
 import sys
@@ -95,6 +96,8 @@ def read_profile_file(path, slot):
                 kind, _, payload = match.groups()
                 line = b"%s %d %s" % (kind, slot, payload)
             commands.append((number, line))
+    if not commands:
+        raise InputError(f"{path}: no profile lines")
     if slot is not None:
         imports = sum(line.startswith(b"import ") for _, line in commands)
         if imports != 1 or len(commands) > 2:
@@ -131,6 +134,7 @@ class Oven:
     def __init__(self, port):
         self.port = port
         self.pending = bytearray()
+        self.line_send = None
 
     def read_line(self, deadline=None):
         while deadline is None or time.monotonic() < deadline:
@@ -184,7 +188,9 @@ class Oven:
             raise LinkError(f"serial flush: {exc}") from exc
 
         if not command_sent:
+            self.line_send = "writing"
             self.write(command + b"\n")
+            self.line_send = "sent"
         deadline = time.monotonic() + REPLY_TIMEOUT
         reply = []
         eeprom = deque(maxlen=32)
@@ -205,17 +211,59 @@ def display(line):
     return line.decode("ascii", errors="replace")
 
 
+def profile_values(lines):
+    values = {}
+    for line in lines:
+        kind, slot, payload = PROFILE_LINE.fullmatch(line).groups()
+        name = kind == b"name profile"
+        if name:
+            value = payload
+        elif kind == b"import profile":
+            value = list(map(int, payload.split(b",")))
+            while value[-1] == 0:
+                value.pop()
+        else:
+            value = [tuple(map(Decimal, item.decode("ascii").split("/")))
+                     for item in payload.split(b",")]
+        values[int(slot), name] = kind, value
+    return values
+
+
 def apply_profiles(oven, path, commands):
-    for applied, (number, command) in enumerate(commands):
+    expected = profile_values(line for _, line in commands)
+    accepted = 0
+    number = None
+    try:
+        for number, command in commands:
+            oven.line_send = None
+            try:
+                _, end = oven.command(command)
+                if end != b"# ok":
+                    raise OvenError(display(end))
+            except (OvenError, LinkError) as exc:
+                raise OvenError(f"{path}, line {number} failed ({accepted} already applied): {exc}") from exc
+            accepted += 1
         try:
-            _, end = oven.command(command)
-            if end != b"# ok":
-                raise OvenError(display(end))
+            actual = profile_values(read_profiles(oven))
         except (OvenError, LinkError) as exc:
-            raise OvenError(f"{path}, line {number} failed ({applied} already applied): {exc}") from exc
+            raise OvenError(f"{accepted} lines accepted but not verified: {exc}") from exc
+        for (slot, name), value in expected.items():
+            if actual[slot, name] != value:
+                field = "name" if name else "profile"
+                raise OvenError(f"slot {slot}: {field} differs from the accepted input")
+    except KeyboardInterrupt as exc:
+        detail = ""
+        if accepted == len(commands):
+            detail = "; only verification remained"
+        elif oven.line_send == "sent":
+            detail = f"; line {number} was sent but not confirmed"
+        elif oven.line_send == "writing":
+            detail = f"; line {number} may have been sent but was not confirmed"
+        units = "line" if accepted == 1 else "lines"
+        raise OvenError(f"interrupted: {accepted} {units} accepted{detail}") from exc
 
 
-def save_profiles(oven, path, profile_id=None):
+def read_profiles(oven, profile_id=None):
     backup = profile_id is None
     command = b"backup" if backup else b"export profile %d" % profile_id
     reply, end = oven.command(command)
@@ -237,7 +285,11 @@ def save_profiles(oven, path, profile_id=None):
             raise OvenError("expected an import and name for each slot in order")
     elif received != [(b"import profile", max(1, profile_id - 4))]:
         raise OvenError("expected an exported curve for the requested slot")
+    return reply
 
+
+def save_profiles(oven, path, profile_id=None):
+    reply = read_profiles(oven, profile_id)
     destination = Path(path)
     temporary = None
     try:
@@ -355,7 +407,8 @@ def main():
     except KeyboardInterrupt:
         if args.action == "log":
             return 0
-        print("interrupted", file=sys.stderr)
+        print("interrupted: 0 lines accepted" if args.action in ("send", "restore") else "interrupted",
+              file=sys.stderr)
         return 1
     except (InputError, OSError) as exc:
         if isinstance(exc, serial.SerialException):

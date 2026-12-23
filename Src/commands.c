@@ -278,11 +278,16 @@ static void format_profile(const profile_t *profile, unsigned index)
     }
 }
 
-static void format_setting(unsigned index)
+static void format_setting(unsigned index, const settings_data_t *settings, bool range)
 {
     char value[8], min[8], max[8];
     unsigned decimals = serial_settings[index].decimals;
-    fixed(value, serial_settings[index].get(&snapshot.settings), decimals);
+    fixed(value, serial_settings[index].get(settings), decimals);
+    if (!range) {
+        snprintf(line, sizeof line, "# %u %s %s\n", serial_settings[index].id,
+                 serial_settings[index].name, value);
+        return;
+    }
     fixed(min, serial_settings[index].min, decimals);
     fixed(max, serial_settings[index].max, decimals);
     snprintf(line, sizeof line, "# %u %s %s (%s..%s)\n", serial_settings[index].id,
@@ -300,7 +305,7 @@ static bool prepare_line(void)
     case SETTINGS:
         if (next_line == sizeof serial_settings / sizeof serial_settings[0])
             return false;
-        format_setting(next_line);
+        format_setting(next_line, &snapshot.settings, true);
         return true;
     case DUMP:
         if (next_line > snapshot.slots[0].count)
@@ -512,9 +517,14 @@ static storage_save_result_t save_change(void)
                  write_id, profiles_get_profile()->name);
         reply = ONE_LINE;
         prepared = true;
-    } else if (memcmp(settings_get(), &old, sizeof old) != 0) {
-        app_refresh_settings_display();
-        ui_serial_settings_changed();
+    } else {
+        if (memcmp(settings_get(), &old, sizeof old) != 0) {
+            app_refresh_settings_display();
+            ui_serial_settings_changed();
+        }
+        format_setting(write_id, settings_get(), false);
+        reply = ONE_LINE;
+        prepared = true;
     }
     return result;
 }
@@ -590,10 +600,18 @@ static void start_command(bool reflow)
         reply_end = "# error: invalid right probe\n";
     else {
         uint32_t now = HAL_GetTick();
-        if (reflow)
+        if (reflow) {
             app_start_profile(now);
-        else
+            snprintf(line, sizeof line, "# reflow %s\n", profiles_get_profile()->name);
+        } else {
             app_start_hold(now, target * 10U, seconds * 1000U);
+            if (seconds)
+                snprintf(line, sizeof line, "# bake %u C %u s\n", target, seconds);
+            else
+                snprintf(line, sizeof line, "# bake %u C no timer\n", target);
+        }
+        reply = ONE_LINE;
+        prepared = true;
         ui_serial_run_changed(reflow, true);
     }
 }

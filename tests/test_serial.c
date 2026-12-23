@@ -762,7 +762,7 @@ static void seeded_lines(void)
     send("quiet\n");
     expect_reply("# quiet on\n# ok\n");
     send("setting 4 0\nname profile 1 CUSTOM 1\n");
-    expect_reply("# ok\n# ok\n");
+    expect_reply("# 4 fahrenheit display 0\n# ok\n# ok\n");
     regex_t bake;
     CHECK(!regcomp(&bake, "^bake ([0-9]+)( ([0-9]+))?$", REG_EXTENDED));
 
@@ -1421,7 +1421,8 @@ static void write_grammar(void)
     CHECK_BYTES(settings_get(), &settings, sizeof settings);
     CHECK_BYTES(profiles_get_by_id(5), &slot, sizeof slot);
     command("setting 0 75\nsetting 9 -2.1\nsetting 10 1.025\nsetting 4 1\n",
-            "# ok\n# ok\n# ok\n# ok\n");
+            "# 0 hold target C 75.0\n# ok\n# 9 left offset C -2.1\n# ok\n"
+            "# 10 left gain 1.025\n# ok\n# 4 fahrenheit display 1\n# ok\n");
     CHECK(settings_get()->hold_target_c_x10 == 750 && settings_get()->left_offset_c_x10 == -21);
     CHECK(settings_get()->left_gain_x1000 == 1025 && app_get_status()->display_units_f);
     CHECK(app_get_status()->control_target_display_x10 == 1670);
@@ -1657,6 +1658,32 @@ static void write_rx_and_recheck(void)
     CHECK(!strcmp(profiles_get_by_id(6)->name, "intact"));
 }
 
+static unsigned body_programs, commit_programs;
+static bool body_rx_enabled, commit_rx_enabled;
+
+static void observe_program_irq(uint16_t value)
+{
+    if (value == 0xA55AU) {
+        ++commit_programs;
+        commit_rx_enabled |= host_usart_irq_enabled;
+    } else {
+        ++body_programs;
+        body_rx_enabled |= host_usart_irq_enabled;
+    }
+}
+
+static void flash_program_irq_guard(void)
+{
+    ready();
+    CHECK(host_usart_irq_enabled);
+    host_flash_during_program = observe_program_irq;
+    command("import profile 1 25,100,130\n", "# ok\n");
+    CHECK(body_programs > 1U && !body_rx_enabled);
+    CHECK(commit_programs == 1U && !commit_rx_enabled);
+    CHECK(host_usart_irq_enabled);
+    command("about\n", "# T-962 V2 firmware v1.0 RC commit unknown\n# ok\n");
+}
+
 static void terminate_line_during_erase(void)
 {
     ++host_tick; /* The UART has a clean LF pending before the tick is corrected. */
@@ -1675,7 +1702,7 @@ static void flash_damages_open_line(void)
     expect_reply("# ok\n" DAMAGED);
     CHECK(!profiles_get_status()->active);
     send("reflow\n");
-    expect_reply(HEADER "\nStarting reflow with profile: SAC305\n# ok\n");
+    expect_reply(HEADER "\nStarting reflow with profile: SAC305\n# reflow SAC305\n# ok\n");
     CHECK(profiles_get_status()->active);
 }
 
@@ -1809,7 +1836,7 @@ static void write_stop_precedence(void)
     passes(1);
     unsigned lcd = host_lcd_writes;
     passes(2);
-    CHECK(host_lcd_writes == lcd && !strcmp(wire, "# stop OVERTEMP LEFT\n# ok\n"));
+    CHECK(host_lcd_writes == lcd && !strcmp(wire, "# stop OVERTEMP LEFT\n# 4 fahrenheit display 1\n# ok\n"));
 }
 
 static void run_command(const char *input, const char *terminator)
@@ -1880,7 +1907,7 @@ static void serial_start_guards(void)
     GPIOC->ODR |= HEAT_CTRL_Pin;
     command("bake 150\n", "# error: running\n");
     GPIOC->ODR &= ~HEAT_CTRL_Pin;
-    run_command("bake 260 43200\r\n", "# ok\n");
+    run_command("bake 260 43200\r\n", "# bake 260 C 43200 s\n# ok\n");
     serial_cycles(1);
     CHECK(output(HEAT_CTRL_Pin) && app_get_status()->bake_warming_up);
     command("reflow\nbake 30 1\n", "# error: running\n# error: running\n");
@@ -1902,7 +1929,7 @@ static void serial_start_guards(void)
 static void serial_bake_target(void)
 {
     ready();
-    command("setting 1 2\n", "# ok\n");
+    command("setting 1 2\n", "# 1 bake minutes 2\n# ok\n");
     settings_data_t saved = *settings_get();
     uint8_t flash[sizeof host_flash];
     memcpy(flash, host_flash, sizeof flash);
@@ -1910,7 +1937,7 @@ static void serial_bake_target(void)
 
     oven_temperature(1000);
     serial_cycles(1);
-    run_command("bake 150 3\n", "# ok\n");
+    run_command("bake 00150 0003\n", "# bake 150 C 3 s\n# ok\n");
     CHECK(app_get_status()->control_target_display_x10 == 1500);
     CHECK(app_get_status()->bake_warming_up);
     serial_cycles(1);
@@ -1952,7 +1979,7 @@ static void serial_bake_target(void)
     CHECK(app_get_status()->bake_remaining_s == 120U);
     run_command("stop\n", "# ok\n");
 
-    run_command("bake 150\n", "# ok\n");
+    run_command("bake 150\n", "# bake 150 C no timer\n# ok\n");
     serial_cycles(1);
     CHECK(!app_get_status()->bake_warming_up && !app_get_status()->bake_remaining_s);
     CHECK(output(HEAT_CTRL_Pin));
@@ -1971,7 +1998,7 @@ static void serial_bake_limits(void)
 {
     for (unsigned timed = 0; timed <= 1; ++timed) {
         ready();
-        command("setting 1 2\n", "# ok\n");
+        command("setting 1 2\n", "# 1 bake minutes 2\n# ok\n");
         oven_temperature(1700);
         serial_cycles(1);
         run_command(timed ? "bake 150 60\n" : "bake 150\n", "# ok\n");
@@ -1987,7 +2014,7 @@ static void serial_bake_limits(void)
     }
 
     ready();
-    command("\nsetting 1 2\n", "# ok\n");
+    command("\nsetting 1 2\n", "# 1 bake minutes 2\n# ok\n");
     oven_temperature(250);
     serial_cycles(1);
     run_command("bake 30 1\n", "# ok\n");
@@ -2052,7 +2079,7 @@ static void serial_stop_backpressure(void)
 {
     ready();
     command("quiet\n", "# quiet on\n# ok\n");
-    run_command("bake 150\n", "# ok\n");
+    run_command("bake 150\n", "# bake 150 C no timer\n# ok\n");
     serial_cycles(1);
     CHECK(output(HEAT_CTRL_Pin));
     host_usart_stall(true);
@@ -2068,7 +2095,7 @@ static void serial_stop_backpressure(void)
     host_usart_stall(false);
     passes(60);
     CHECK(strstr(wire, "name profile 8 CUSTOM 8\n# ok\n"
-                       "# error: stopped\n# error: stopped\n# ok\n" HEADER "\n# ok\n"));
+                       "# error: stopped\n# error: stopped\n# ok\n" HEADER "\n# bake 31 C no timer\n# ok\n"));
     CHECK(control_get_status()->enabled && control_hold_target() == 310);
     clear_wire();
     run_command("stop\n", "# ok\n");
@@ -2090,7 +2117,7 @@ static void serial_stop_backpressure(void)
     task_at(cycle + 250U);
     drain();
     passes(5);
-    CHECK(settings_get()->bake_minutes == 5U && strstr(wire, "# ok\n# ok\n"));
+    CHECK(settings_get()->bake_minutes == 5U && strstr(wire, "# 1 bake minutes 5\n# ok\n"));
 }
 
 static void serial_stop_integrity(void)
@@ -2219,12 +2246,12 @@ static void page_setup(const char *path)
             break;
         case 'g':
             run_command("import profile 1 1,1\n", "# ok\n");
-            run_command("reflow\n", "# ok\n");
+            run_command("reflow\n", "# reflow CUSTOM 1\n# ok\n");
             serial_cycles(42);
             CHECK(profiles_get_status()->completed && host_lcd[0][0] == 0x7f); /* PK */
             break;
         case 'r': run_command("reflow\n", "# ok\n"); break;
-        case 'b': run_command("bake 150\n", "# ok\n"); break;
+        case 'b': run_command("bake 150\n", "# bake 150 C no timer\n# ok\n"); break;
         case 'f': /* Acknowledgeable latched stop. */
             oven_temperature(2850);
             serial_cycles(1);
@@ -2378,23 +2405,190 @@ static void serial_stop_buttons(void)
     CHECK(!output(HEAT_CTRL_Pin) && !profiles_get_status()->active);
 }
 
+static const uint16_t stuck_keys[] = {UP_Pin, DOWN_Pin, UP_Pin | DOWN_Pin};
+
+static void serial_held_ok_start_guard(void)
+{
+    page_setup("b");
+    GPIOB->IDR &= ~OK_START_Pin;
+    run_command("stop\n", "# ok\n");
+    serial_cycles(5);
+    check_back_selected(false);
+    serial_tap(UP_Pin); /* Select START HOLD while OK is still down. */
+    unsigned heat = host_heat_on_writes;
+    serial_button(OK_START_Pin, false);
+    serial_tap(OK_START_Pin);
+    serial_cycles(2);
+    CHECK(!control_get_status()->enabled && !output(HEAT_CTRL_Pin) && host_heat_on_writes == heat);
+    serial_tap(OK_START_Pin);
+    serial_cycles(1);
+    CHECK(output(HEAT_CTRL_Pin));
+}
+
+static void serial_held_key_bounce_at_change(void)
+{
+    for (unsigned debounced = 0; debounced < 2U; ++debounced) {
+        page_setup("b");
+        GPIOB->IDR &= ~UP_Pin;
+        task_at(host_tick + 10U);
+        if (debounced)
+            serial_button(UP_Pin, true);
+        send("stop\n");
+        GPIOB->IDR |= UP_Pin; /* One poll reads up as serial STOP changes the screen. */
+        task_at(host_tick + 10U);
+        GPIOB->IDR &= ~UP_Pin;
+        expect_reply(HEADER "\n# ok\n");
+        check_back_selected(false);
+
+        serial_button(UP_Pin, true);
+        check_back_selected(false);
+        serial_button(UP_Pin, false);
+        check_back_selected(false);
+        serial_tap(UP_Pin);
+        CHECK(host_lcd[6][127] == 0); /* A fresh UP moves off BACK. */
+    }
+}
+
 static void serial_held_fault_screen(void)
 {
+    static uint8_t home[8][128];
     page_setup("");
-    GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
-    run_command("bake 150\n", "# ok\n");
-    check_run_page(false);
-    host_adc_fail[0] = 1;
-    serial_cycles(3);
-    CHECK(supervisor_stop()->cause == STOP_PROBE && host_lcd[0][0] == 0x46); /* STOP */
-    host_adc_fail[0] = 0;
-    serial_cycles(1);
-    CHECK(supervisor_stop()->ready && host_lcd[6][0] == 0x7f); /* PRESS OK */
-    serial_tap(OK_START_Pin);
-    CHECK(supervisor_stop()->cause == STOP_PROBE);
-    serial_button(UP_Pin | DOWN_Pin, false);
-    serial_tap(OK_START_Pin);
-    CHECK(supervisor_stop()->cause == STOP_NONE);
+    memcpy(home, host_lcd, sizeof home);
+    for (unsigned key = 0; key < sizeof stuck_keys / sizeof stuck_keys[0]; ++key) {
+        page_setup("b");
+        GPIOB->IDR &= ~(stuck_keys[key] | OK_START_Pin);
+        host_adc_fail[0] = 1;
+        serial_cycles(3);
+        CHECK(supervisor_stop()->cause == STOP_PROBE && host_lcd[0][0] == 0x46);
+        host_adc_fail[0] = 0;
+        serial_cycles(1);
+        CHECK(supervisor_stop()->ready && host_lcd[6][0] == 0x7f);
+        serial_cycles(6);
+        CHECK(supervisor_stop()->cause == STOP_PROBE);
+        serial_button(OK_START_Pin, false);
+        serial_button(OK_START_Pin, true);
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+        static uint8_t screen[8][128];
+        memcpy(screen, host_lcd, sizeof screen);
+        for (unsigned i = 0; i < 20U; ++i) {
+            task_at(host_tick + 100U);
+            drain();
+            /* Temperatures may update; selection and page stay on Home. */
+            CHECK_BYTES(host_lcd[2], home[2], sizeof home[2]);
+            CHECK_BYTES(host_lcd[4], screen[4], sizeof screen[4]);
+            CHECK_BYTES(host_lcd[6], screen[6], sizeof screen[6]);
+            CHECK(!output(HEAT_CTRL_Pin));
+        }
+        serial_button(OK_START_Pin | stuck_keys[key], false);
+    }
+}
+
+static void serial_held_key_stops(void)
+{
+    for (unsigned key = 0; key < sizeof stuck_keys / sizeof stuck_keys[0]; ++key) {
+        for (unsigned mode = 0; mode < 3U; ++mode) {
+            for (unsigned held_ok = 0; held_ok < 2U; ++held_ok) {
+                page_setup(mode == 1 ? "c" : "");
+                if (mode == 1)
+                    command("import steps 1 50/60\n", "# ok\n");
+                GPIOB->IDR &= ~(stuck_keys[key] | (held_ok ? OK_START_Pin : 0U));
+                run_command(mode ? "reflow\n" : "bake 150\n", "# ok\n");
+                for (unsigned i = 0; i < (mode == 2 ? 8U : 1U); ++i)
+                    serial_cycles(1);
+                CHECK(output(HEAT_CTRL_Pin) && !profiles_get_status()->paused);
+                if (held_ok) {
+                    /* A short release does not rearm the held OK. */
+                    GPIOB->IDR |= OK_START_Pin;
+                    task_at(host_tick + 10U);
+                    GPIOB->IDR &= ~OK_START_Pin;
+                    serial_button(OK_START_Pin, true);
+                    CHECK(control_get_status()->enabled && !profiles_get_status()->paused);
+                    serial_button(OK_START_Pin, false);
+                }
+                serial_tap(OK_START_Pin);
+                CHECK(!output(HEAT_CTRL_Pin));
+                if (mode == 2) {
+                    CHECK(profiles_get_status()->paused);
+                    serial_cycles(6);
+                    serial_tap(OK_START_Pin);
+                    CHECK(profiles_get_status()->paused && !output(HEAT_CTRL_Pin));
+                } else {
+                    CHECK(!profiles_get_status()->active && !control_get_status()->enabled);
+                }
+                serial_button(stuck_keys[key], false);
+            }
+        }
+    }
+}
+
+static void serial_held_key_transitions(void)
+{
+    for (unsigned key = 0; key < sizeof stuck_keys / sizeof stuck_keys[0]; ++key) {
+        for (unsigned change = 0; change < 4U; ++change) {
+            bool profile = change >= 2U;
+            page_setup(profile ? "oo" : "");
+            if (!profile)
+                run_command(change == 0 ? "bake 150\n" : "bake 30 1\n", "# ok\n");
+            if (profile) {
+                bool reset_minutes = settings_get()->bake_minutes == 7;
+                send(change == 3 ? "select profile 1\n" :
+                     reset_minutes ? "setting 1 0\n" : "setting 1 7\n");
+                passes(1); /* Parse before the save pass. */
+                GPIOB->IDR &= ~stuck_keys[key];
+                task_at(host_tick + 250U);
+                expect_reply(change == 3 ? "Selected profile 1: SN60PB40\n# ok\n" :
+                             reset_minutes ? "# 1 bake minutes 0\n# ok\n" :
+                                             "# 1 bake minutes 7\n# ok\n");
+            } else {
+                GPIOB->IDR &= ~stuck_keys[key];
+                if (change == 0)
+                    run_command("stop\n", "# ok\n");
+                else {
+                    oven_temperature(300);
+                    serial_cycles(6);
+                }
+            }
+            serial_cycles(6);
+            CHECK(!control_get_status()->enabled && !output(HEAT_CTRL_Pin));
+            if (profile) {
+                CHECK(host_lcd[6][0] == (uint8_t)~0x46U); /* START is selected. */
+                serial_tap(OK_START_Pin);
+                CHECK(!profiles_get_status()->active && !output(HEAT_CTRL_Pin));
+                serial_button(stuck_keys[key], false);
+            } else {
+                check_back_selected(false);
+                if (key < 2U) {
+                    uint16_t fresh = key == 0 ? DOWN_Pin : UP_Pin;
+                    serial_tap(fresh); /* A fresh key navigates beside the stuck key. */
+                    CHECK(host_lcd[6][127] == 0);
+                    if (key == 0) {
+                        serial_tap(fresh);
+                        serial_tap(fresh);
+                    }
+                    serial_tap(OK_START_Pin);
+                    CHECK(!control_get_status()->enabled);
+                    serial_button(stuck_keys[key], false);
+                } else {
+                    serial_tap(OK_START_Pin); /* Both stuck keys leave BACK selected. */
+                    CHECK(host_lcd[6][127] == 0);
+                    serial_button(stuck_keys[key], false);
+                    serial_tap(UP_Pin);
+                    serial_tap(OK_START_Pin);
+                    serial_tap(DOWN_Pin);
+                    serial_tap(DOWN_Pin);
+                    serial_cycles(2); /* Clear the start guard after entering MAN HOLD. */
+                }
+            }
+            serial_tap(OK_START_Pin);
+            serial_cycles(1);
+            CHECK(output(HEAT_CTRL_Pin));
+            GPIOB->IDR &= ~stuck_keys[key];
+            serial_tap(OK_START_Pin);
+            CHECK(!output(HEAT_CTRL_Pin) &&
+                  (!control_get_status()->enabled || profiles_get_status()->paused));
+            serial_button(stuck_keys[key], false);
+        }
+    }
 }
 
 int main(void)
@@ -2429,6 +2623,7 @@ int main(void)
     failed |= test_case("serial flash deadline, deferred lines and bounded passes", write_timing);
     failed |= test_case("serial flash refuses safely and rolls back both records", write_refusals);
     failed |= test_case("serial reception during flash and run recheck", write_rx_and_recheck);
+    failed |= test_case("RX IRQ is guarded during body and commit flash programming", flash_program_irq_guard);
     failed |= test_case("flash damages a partial reflow before a clean LF arrives", flash_damages_open_line);
     failed |= test_case("serial redraw, held keys, and edits preserve the replacement", write_editor_and_buttons);
     failed |= test_case("serial replacement retires the completed run graph", write_post_graph);
@@ -2442,6 +2637,10 @@ int main(void)
     failed |= test_case("a stop dropped by a full ring ends heat and fences older starts", serial_stop_full_ring);
     failed |= test_case("serial starts and refusals from every oven page with each key held", serial_start_pages);
     failed |= test_case("serial stop consumes existing STOP HOLD, ABORT and paused OK presses", serial_stop_buttons);
-    failed |= test_case("serial release gate leaves fault screen and readiness live", serial_held_fault_screen);
+    failed |= test_case("held OK release restarts the serial screen START guard", serial_held_ok_start_guard);
+    failed |= test_case("pending and held UP survive an up sample at a serial screen change", serial_held_key_bounce_at_change);
+    failed |= test_case("held keys allow stop acknowledgement and leave Home stable", serial_held_fault_screen);
+    failed |= test_case("held keys allow STOP HOLD, ABORT and PAUSE but block resume", serial_held_key_stops);
+    failed |= test_case("held keys across serial changes and timed bake completion", serial_held_key_transitions);
     return failed;
 }
