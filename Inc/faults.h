@@ -16,5 +16,7 @@ typedef enum
 } fault_bits_t;
 
 uint32_t faults_display_bits(const supervisor_cycle_t *cycle, stop_cause_t cause);
+const char *stop_cause_name(stop_cause_t cause);
+const char *stop_side_name(stop_side_t side);
 
 #endif /* FAULTS_H */

@@ -13,8 +13,9 @@ OBJECTS = $(addprefix build/,$(SOURCES:.c=.o)) build/Startup/startup_stm32f103rb
 FREEZE_OBJECTS = $(patsubst build/%,build-freeze/%,$(OBJECTS))
 HOST_SOURCES = $(filter-out $(addprefix Src/,main.c stm32f1xx_it.c stm32f1xx_hal_msp.c syscalls.c sysmem.c system_stm32f1xx.c),$(sort $(wildcard Src/*.c)))
 TESTS = $(patsubst tests/%.c,build/host/%,$(sort $(wildcard tests/test_*.c)))
+COMMIT_HEADER = build/generated/build_commit.h
 
-.PHONY: all freeze-check test clean
+.PHONY: all freeze-check test clean FORCE
 all: build/fw.elf build/fw.bin
 	$(CROSS)size build/fw.elf
 freeze-check: build-freeze/fw-FREEZE-CHECK.elf build-freeze/fw-FREEZE-CHECK.bin
@@ -27,6 +28,18 @@ build/fw.bin: build/fw.elf
 build-freeze/fw-FREEZE-CHECK.bin: build-freeze/fw-FREEZE-CHECK.elf
 build/fw.bin build-freeze/fw-FREEZE-CHECK.bin:
 	$(CROSS)objcopy -O binary $< $@
+build/Src/commands.o build-freeze/Src/commands.o: private CFLAGS_FW += -include $(COMMIT_HEADER)
+build/Src/commands.o build-freeze/Src/commands.o: $(COMMIT_HEADER)
+$(COMMIT_HEADER): FORCE
+	@mkdir -p $(@D)
+	@set -e; \
+	if commit=$$(git rev-parse --short HEAD 2>/dev/null) && \
+	   status=$$(git --no-optional-locks status --porcelain --untracked-files=all 2>/dev/null); then \
+		if test -n "$$status"; then commit="$$commit-dirty"; fi; \
+	else commit=unknown; fi; \
+	temp=$$(mktemp "$@.XXXXXX"); \
+	printf '#define FW_COMMIT "%s"\n' "$$commit" > "$$temp"; \
+	if cmp -s "$$temp" "$@"; then $(RM) "$$temp"; else mv "$$temp" "$@"; fi
 build/%.o: %.c
 	@mkdir -p $(@D)
 	$(CROSS)gcc $(CFLAGS_FW) -MMD -MP -c $< -o $@

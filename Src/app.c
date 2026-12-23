@@ -426,6 +426,7 @@ static void app_update_temperature_snapshot(void)
 
     left_valid = cycle.valid[0];
     right_valid = cycle.valid[1];
+    g_app.temps.cj_valid = cycle.cj_valid;
     g_app.fault_bits = faults_display_bits(&cycle, supervisor_stop()->cause);
     g_app.fault_critical = supervisor_stop()->cause != STOP_NONE;
 
@@ -572,8 +573,9 @@ void app_task(uint32_t now_ms)
 
     uint32_t now = HAL_GetTick();
     /* Leave time for the EEPROM read and main's next 10 ms poll. */
-    serial_log_task(now, now - g_last_temp_update_ms < APP_TEMP_UPDATE_MS - STORAGE_DUMP_BUDGET_MS - 10U);
-    commands_task();
+    bool eeprom_time = now - g_last_temp_update_ms < APP_TEMP_UPDATE_MS - STORAGE_DUMP_BUDGET_MS - 10U;
+    serial_log_task(now, eeprom_time && !commands_eeprom_active());
+    commands_task(eeprom_time);
 }
 
 const app_status_t *app_get_status(void)

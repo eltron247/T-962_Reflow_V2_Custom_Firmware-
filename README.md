@@ -66,6 +66,24 @@ firmware; see NOTICE and LICENSE.
   that, and a read error ends it with one `#` line. Send `help` or `?` followed by CR or LF to see the
   command list. Replies end with `# ok` or `# error: <reason>`. Send CAN (0x18) then LF to flush a partial line.
 
+### Serial diagnostics and profile backup
+
+- `about` reports the firmware version and build commit. Local changes add `-dirty`. Builds without Git
+  metadata and host tests report `unknown`.
+- `values` shows the latest readings and setpoint in Celsius, the heat and fan output pins, the mode,
+  and any latched stop. Unavailable readings are marked `invalid`. The average requires both probes
+  and a valid cold junction. `list settings` shows the current settings with their ranges.
+- `list profiles` shows built-ins at IDs 0–4 and custom slots 1–8 at IDs 5–12. `dump profile <id>`
+  shows the stored steps or points. `export profile <id>` emits one `import profile` line with 48
+  whole-C values, padded with zeros. Built-ins export to slot 1. Step exports sample from 25 C at
+  10-second intervals and round step ends onto that grid. A raw or rounded duration greater than 470
+  seconds produces an error.
+- `backup` emits an import line and a name line for each of the eight custom slots. It preserves
+  steps to one decimal place and keeps the exact times, curve points, and names. It reads the slot
+  table, including edits already applied to a slot. The serial import and naming commands are pending.
+- `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
+  rows and event lines continue. This setting is temporary.
+
 ## What does not work yet, or is not known
 
 - **All built-in profiles are marked UNTESTED on the preview screen and await qualification.** Their peak setpoints

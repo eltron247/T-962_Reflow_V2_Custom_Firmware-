@@ -841,6 +841,469 @@ static void seeded_lines(void)
     }
 }
 
+static void diagnostics(void)
+{
+    ready();
+    if (!app_get_status()->display_units_f)
+        app_toggle_display_units();
+    task_at(250);
+    drain();
+    CHECK(app_get_status()->temps.left_display_x10 != app_get_status()->temps.left_c_x10);
+    clear_wire();
+    send("about\nvalues\nlist profiles\nlist settings\n");
+    passes(50);
+    CHECK(!strcmp(wire,
+        "# T-962 V2 firmware 0.4 commit unknown\n# ok\n"
+        "# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 0.0 heat 0 fan 0 mode STANDBY stop none\n# ok\n"
+        "# 0 SN63PB37\n# 1 SN60PB40\n# 2 SAC305\n# 3 LOWTEMP\n# 4 NC191AX50\n"
+        "# 5 CUSTOM 1\n# 6 CUSTOM 2\n# 7 CUSTOM 3\n# 8 CUSTOM 4\n"
+        "# 9 CUSTOM 5\n# 10 CUSTOM 6\n# 11 CUSTOM 7\n# 12 CUSTOM 8\n# ok\n"
+        "# 0 hold target C 75.0 (30.0..260.0)\n# 1 bake minutes 0 (0..720)\n"
+        "# 2 deadband C 5.0 (0.5..30.0)\n# 3 cool margin C 10.0 (1.0..50.0)\n"
+        "# 4 fahrenheit display 1 (0..1)\n# 5 profile fan duty % 33 (0..100)\n"
+        "# 6 case fan setpoint C 37.8 (20.0..70.0)\n# 7 graph temp scale extra % 10 (0..100)\n"
+        "# 8 graph time scale extra % 10 (0..100)\n# 9 left offset C 0.0 (-20.0..20.0)\n"
+        "# 10 left gain 1.000 (0.800..1.200)\n# 11 right offset C 0.0 (-20.0..20.0)\n"
+        "# 12 right gain 1.000 (0.800..1.200)\n# ok\n"));
+    clear_wire();
+
+    settings_set_left_calibration(812, -7);
+    settings_set_right_calibration(1191, 26);
+    send("list settings\n");
+    passes(18);
+    CHECK(strstr(wire, "# 9 left offset C -0.7 (-20.0..20.0)\n"
+                       "# 10 left gain 0.812 (0.800..1.200)\n"
+                       "# 11 right offset C 2.6 (-20.0..20.0)\n"
+                       "# 12 right gain 1.191 (0.800..1.200)\n# ok\n"));
+    clear_wire();
+}
+
+static void live_values(void)
+{
+    ready();
+    app_toggle_heat_force(0);
+    passes(1);
+    task_at(250);
+    drain();
+    clear_wire();
+    send("values\n");
+    expect_reply("# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 75.0 heat 255 fan 0 mode BAKE stop none\n# ok\n");
+
+    app_toggle_heat_force(250);
+    app_toggle_profile(250);
+    task_at(750);
+    drain();
+    clear_wire();
+    send("values\n");
+    passes(4);
+    char expected[60];
+    const profile_status_t *profile = profiles_get_status();
+    CHECK(profile->current_target_c_x10 > 0 && profile->current_target_c_x10 != profile->aim_c_x10);
+    snprintf(expected, sizeof expected, "set %d.%d heat %d fan %d mode REFLOW stop none\n# ok\n",
+             profile->current_target_c_x10 / 10, profile->current_target_c_x10 % 10,
+             output(HEAT_CTRL_Pin), output(FAN_CTRL_Pin));
+    CHECK(strstr(wire, expected));
+    clear_wire();
+
+    host_adc_fail[2] = 1;
+    task_at(1000);
+    drain();
+    clear_wire();
+    send("values\n");
+    passes(4);
+    CHECK(strstr(wire, "# left -0.5 right invalid actual invalid cold junction -0.5"));
+    CHECK(strstr(wire, "mode REFLOW stop none\n# ok\n"));
+    clear_wire();
+    task_at(1250);
+    task_at(1500);
+    drain();
+    CHECK(strstr(wire, "# stop PROBE RIGHT\n"));
+    clear_wire();
+    send("values\n");
+    expect_reply("# left -0.5 right invalid actual invalid cold junction -0.5 set 0.0 heat 0 fan 255 mode STANDBY stop PROBE RIGHT\n# ok\n");
+    host_adc_fail[2] = 0;
+    host_adc_fail[6] = 1;
+    task_at(1750);
+    drain();
+    clear_wire();
+    send("values\n");
+    passes(4);
+    CHECK(strstr(wire, "# left invalid right invalid actual invalid cold junction invalid "));
+}
+
+static void diagnostic_grammar(void)
+{
+    ready();
+    static const char *const invalid[] = {
+        "about x\n", "values \n", "list\n", "list Profiles\n", "list profiles 1\n",
+        "list settings x\n", "backup \n", "eeprom\n", "eeprom dump x\n", "quiet x\n",
+        "dump profile\n", "dump profile \n", "dump profile  0\n", "dump profile +0\n",
+        "dump profile -0\n", "dump profile 0 \n", "dump profile 1 2\n", "dump profile 13\n",
+        "export profile\n", "export profile 0x1\n", "export profile 1.0\n", "export profile -1\n",
+        "export profile 4294967296\n", "export profile 184467440737095516160\n",
+    };
+    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        send(invalid[i]);
+        passes(5);
+        CHECK(!strncmp(wire, "# error: ", 9));
+        CHECK(strchr(wire, '\n') == wire + wire_len - 1);
+        clear_wire();
+    }
+    send("dump profile 0000\n");
+    expect_reply("# profile SN63PB37 STEPS\n# step 1 110.0 C 90 s\n# step 2 140.0 C 90 s\n"
+                 "# step 3 205.0 C 35 s\n# step 4 170.0 C 50 s\n# ok\n");
+}
+
+static void seed_serial_profiles(profile_t slots[PROFILE_CUSTOM_SLOTS])
+{
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
+        slots[i] = *profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
+    slots[0] = (profile_t){.name = " #ok, trailing  ", .count = 5,
+                          .values = {305, 5, 405, 5, 335, 5, 410, 14, 320, 16}};
+    slots[1] = (profile_t){.name = "RAW TOO LONG", .count = 1, .values = {1303, 471}};
+    slots[2] = (profile_t){.name = "GRID TOO LONG", .count = 2, .values = {1333, 465, 2222, 5}};
+    slots[3] = (profile_t){.name = "EXACT 470", .count = 2, .values = {1250, 450, 1350, 20}};
+    slots[4] = (profile_t){.name = "SHORT CURVE", .kind = PROFILE_CURVE, .count = 3,
+                          .values = {1, 260, 38}};
+    slots[7] = (profile_t){.name = "FULL CURVE 18 CHAR", .kind = PROFILE_CURVE, .count = 48};
+    for (unsigned i = 0; i < PROFILE_MAX_VALUES; ++i)
+        slots[7].values[i] = 260U - i;
+    CHECK(storage_save_record(PROFILE_SLOT_A_ADDR, 2U, slots, NULL) == STORAGE_SAVE_WRITTEN);
+    profiles_init();
+}
+
+static const char *curve_values(const char *csv, uint16_t out[PROFILE_MAX_VALUES])
+{
+    for (unsigned i = 0; i < PROFILE_MAX_VALUES; ++i) {
+        CHECK(isdigit((unsigned char)*csv));
+        char *end;
+        unsigned long value = strtoul(csv, &end, 10);
+        CHECK(value <= 260 && end - csv <= 3);
+        CHECK(*end == (i == PROFILE_MAX_VALUES - 1U ? '\n' : ','));
+        out[i] = (uint16_t)value;
+        csv = end + 1;
+    }
+    return csv;
+}
+
+static void check_export(const char *command, unsigned slot, uint16_t out[PROFILE_MAX_VALUES])
+{
+    send(command);
+    passes(4);
+    char prefix[24];
+    snprintf(prefix, sizeof prefix, "import profile %u ", slot);
+    CHECK(!strncmp(wire, prefix, strlen(prefix)));
+    CHECK(!strcmp(curve_values(wire + strlen(prefix), out), "# ok\n"));
+    clear_wire();
+}
+
+static void export_pressure(void)
+{
+    ready();
+    profile_t slots[PROFILE_CUSTOM_SLOTS];
+    seed_serial_profiles(slots);
+    char full[256];
+    memset(full, 'x', sizeof full - 2U);
+    full[254] = '\n';
+    full[255] = '\0';
+    CHECK(serial_log_reply_line(full));
+    host_usart_stall(true);
+    send("export profile 12\nabout\n");
+    task_at(0);
+    task_at(0);
+    CHECK(serial_rx_pending() == sizeof "about\n" - 1U);
+    host_usart_stall(false);
+    drain();
+    CHECK(!strcmp(wire, full));
+    clear_wire();
+
+    passes(1);
+    uint16_t out[PROFILE_MAX_VALUES];
+    CHECK(!strncmp(wire, "import profile 8 ", sizeof "import profile 8 " - 1U));
+    CHECK(*curve_values(wire + sizeof "import profile 8 " - 1U, out) == '\0');
+    CHECK_BYTES(out, slots[7].values, sizeof out);
+    CHECK(serial_rx_pending() == sizeof "about\n" - 1U);
+    clear_wire();
+    passes(4);
+    CHECK(!strcmp(wire, "# ok\n# T-962 V2 firmware 0.4 commit unknown\n# ok\n"));
+}
+
+static void profile_exports(void)
+{
+    ready();
+    profile_t slots[PROFILE_CUSTOM_SLOTS];
+    seed_serial_profiles(slots);
+    CHECK(profiles_set_step(0, 2000, 120));
+    send("dump profile 5\ndump profile 9\n");
+    expect_reply("# profile  #ok, trailing   STEPS\n# step 1 30.5 C 5 s\n# step 2 40.5 C 5 s\n"
+                 "# step 3 33.5 C 5 s\n# step 4 41.0 C 14 s\n# step 5 32.0 C 16 s\n# ok\n"
+                 "# profile SHORT CURVE CURVE\n# point 0 s 1 C\n# point 10 s 260 C\n# point 20 s 38 C\n# ok\n");
+
+    uint16_t out[PROFILE_MAX_VALUES];
+    const uint16_t short_steps[PROFILE_MAX_VALUES] = {25, 31, 41, 34, 41, 32};
+    check_export("export profile 5\n", 1U, out);
+    CHECK_BYTES(out, short_steps, sizeof out);
+    check_export("export profile 8\n", 4U, out);
+    CHECK(out[0] == 25U && out[45] == 125U && out[46] == 130U && out[47] == 135U);
+    check_export("export profile 0\n", 1U, out);
+    CHECK(out[0] == 25U && out[1] == 34U && out[9] == 110U && out[18] == 140U &&
+          out[21] == 189U && out[22] == 205U && out[23] == 198U && out[27] == 170U && out[28] == 0U);
+    check_export("export profile 9\n", 5U, out);
+    CHECK_BYTES(out, slots[4].values, sizeof out);
+    check_export("export profile 12\n", 8U, out);
+    CHECK_BYTES(out, slots[7].values, sizeof out);
+    send("export profile 6\nexport profile 7\n");
+    expect_reply("# error: longer than 470 s, use backup\n# error: longer than 470 s, use backup\n");
+    CHECK(profiles_get_profile()->values[0] == 2000U);
+}
+
+static void backup_roundtrip(void)
+{
+    ready();
+    profile_t slots[PROFILE_CUSTOM_SLOTS], decoded[PROFILE_CUSTOM_SLOTS] = {0};
+    seed_serial_profiles(slots);
+    CHECK(profiles_set_step(0, 1999, 111));
+    settings_data_t before = *settings_get();
+    unsigned writes = host_flash_programs, erases = host_flash_erases, heat = host_heat_on_writes;
+    uint32_t outputs = GPIOC->ODR;
+    uint8_t flash[sizeof host_flash];
+    memcpy(flash, host_flash, sizeof flash);
+
+    send("backup\n");
+    passes(1);
+    for (unsigned i = 0; i < 16U; ++i) {
+        size_t start = wire_len;
+        passes(1);
+        CHECK(strchr(wire + start, '\n') == wire + wire_len - 1);
+        CHECK(wire_len - start <= 251U);
+    }
+    passes(2);
+    CHECK_BYTES(settings_get(), &before, sizeof before);
+    CHECK_BYTES(host_flash, flash, sizeof flash);
+    CHECK(host_flash_programs == writes && host_flash_erases == erases && !host_eeprom_writes);
+    CHECK(GPIOC->ODR == outputs && heat == host_heat_on_writes);
+    CHECK(profiles_get_profile()->values[0] == 1999 && profiles_get_profile()->values[1] == 111);
+
+    const char *p = wire;
+    for (unsigned slot = 1; slot <= PROFILE_CUSTOM_SLOTS; ++slot) {
+        profile_t *profile = &decoded[slot - 1U];
+        char prefix[24];
+        snprintf(prefix, sizeof prefix, "import profile %u ", slot);
+        if (!strncmp(p, prefix, strlen(prefix))) {
+            profile->kind = PROFILE_CURVE;
+            p = curve_values(p + strlen(prefix), profile->values);
+            while (profile->count < PROFILE_MAX_VALUES && profile->values[profile->count])
+                ++profile->count;
+        } else {
+            snprintf(prefix, sizeof prefix, "import steps %u ", slot);
+            CHECK(!strncmp(p, prefix, strlen(prefix)));
+            p += strlen(prefix);
+            do {
+                unsigned whole, decimal, seconds;
+                int used = 0;
+                CHECK(sscanf(p, "%u.%1u/%u%n", &whole, &decimal, &seconds, &used) == 3);
+                CHECK(profile->count < PROFILE_MAX_STEPS && used > 0);
+                unsigned i = 2U * profile->count++;
+                profile->values[i] = whole * 10U + decimal;
+                profile->values[i + 1U] = seconds;
+                p += used;
+                CHECK(*p == ',' || *p == '\n');
+            } while (*p++ == ',');
+        }
+        snprintf(prefix, sizeof prefix, "name profile %u ", slot);
+        CHECK(!strncmp(p, prefix, strlen(prefix)));
+        p += strlen(prefix);
+        const char *end = strchr(p, '\n');
+        CHECK(end && end - p <= PROFILE_NAME_LENGTH);
+        memcpy(profile->name, p, end - p);
+        p = end + 1;
+    }
+    CHECK(!strcmp(p, "# ok\n"));
+    CHECK_BYTES(decoded, slots, sizeof decoded);
+    CHECK(profiles_restore_defaults() == STORAGE_SAVE_WRITTEN);
+    CHECK(strcmp(profiles_get_by_id(5)->name, decoded[0].name));
+    CHECK(storage_save_record(PROFILE_SLOT_A_ADDR, 2U, decoded, NULL) == STORAGE_SAVE_WRITTEN);
+    profiles_init();
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
+        CHECK_BYTES(profiles_get_by_id(PROFILE_BUILTIN_COUNT + i), &slots[i], sizeof slots[i]);
+}
+
+static void backup_snapshot(void)
+{
+    ready();
+    profiles_select_slot(0);
+    send("backup\n");
+    passes(2);
+    CHECK(profiles_set_step(0, 1900, 30));
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    profiles_select_slot(7);
+    task_at(250);
+    CHECK(profiles_set_step(0, 2010, 32));
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    passes(20);
+    CHECK(strstr(wire, "import steps 8 120.0/90,150.0/90,215.0/45,180.0/60\n"
+                       "name profile 8 CUSTOM 8\n# ok\n"));
+    clear_wire();
+    send("backup\n");
+    passes(20);
+    CHECK(strstr(wire, "import steps 8 201.0/32,150.0/90,215.0/45,180.0/60\n"));
+}
+
+static const char *check_dump_chunk(const char *p, unsigned offset)
+{
+    CHECK(!strncmp(p, "# eeprom ", 9));
+    CHECK(hex_byte(p + 9) == offset && p[11] == ':');
+    for (unsigned i = 0; i < 8; ++i) {
+        CHECK(p[12 + 3 * i] == ' ');
+        CHECK(hex_byte(p + 13 + 3 * i) == host_eeprom[offset + i]);
+    }
+    CHECK(p[36] == '\n');
+    return p + 37;
+}
+
+static void command_eeprom(void)
+{
+    boot(RCC_CSR_PORRSTF, false);
+    passes(2);
+    clear_wire();
+    send("eeprom dump\n");
+    passes(1);
+    CHECK(*check_dump_chunk(wire, 16U) == '\0');
+    clear_wire();
+    unsigned reads = host_eeprom_reads;
+    static char full[256];
+    memset(full, 'x', 254);
+    full[254] = '\n';
+    CHECK(serial_log_reply_line(full));
+    host_usart_stall(true);
+    task_at(209);
+    CHECK(host_eeprom_reads == reads);
+    host_usart_stall(false);
+    drain();
+    clear_wire();
+
+    task_at(210);
+    drain();
+    CHECK(host_eeprom_reads == reads && !wire_len);
+    task_at(250);
+    drain();
+    CHECK(host_eeprom_reads == reads + 1 && host_eeprom_len == 8 && host_eeprom_timeout <= 5U);
+    passes(32);
+    const char *p = wire;
+    for (unsigned offset = 0; offset < 256; offset += 8)
+        p = check_dump_chunk(p, offset);
+    CHECK(!strcmp(p, "# ok\n") && host_eeprom_reads == reads + 32 && !host_eeprom_writes);
+    clear_wire();
+    passes(1);
+    CHECK(*check_dump_chunk(wire, 24U) == '\0');
+}
+
+static void command_eeprom_errors(void)
+{
+    ready();
+    unsigned reads = host_eeprom_reads;
+    app_toggle_heat_force(0);
+    passes(1);
+    clear_wire();
+    send("eeprom dump\n");
+    passes(2);
+    CHECK(!strcmp(wire, "# error: running\n"));
+    clear_wire();
+    app_toggle_heat_force(0);
+    app_toggle_profile(0);
+    passes(1);
+    clear_wire();
+    send("eeprom dump\n");
+    expect_reply("# error: running\n");
+    app_abort_profile();
+    passes(1);
+    clear_wire();
+    CHECK(host_eeprom_reads == reads);
+
+    send("eeprom dump\n");
+    passes(2);
+    CHECK(*check_dump_chunk(wire, 0) == '\0');
+    clear_wire();
+    host_eeprom_fail = 1;
+    expect_reply("# error: eeprom read failed\n");
+    CHECK(host_eeprom_reads == reads + 2 && !host_eeprom_writes);
+    host_eeprom_fail = 0;
+    send("eeprom dump\n");
+    passes(2);
+    CHECK(*check_dump_chunk(wire, 0) == '\0');
+    app_toggle_heat_force(0);
+    passes(3);
+    CHECK(strstr(wire, "# error: running\n"));
+    CHECK(host_eeprom_reads == reads + 3);
+}
+
+static void quiet_logging(void)
+{
+    ready();
+    unsigned writes = host_flash_programs, erases = host_flash_erases;
+    send("quiet\n");
+    expect_reply("# quiet on\n# ok\n");
+    task_at(1000);
+    drain();
+    CHECK(!wire_len);
+
+    app_toggle_heat_force(1000);
+    task_at(2000);
+    drain();
+    CHECK(!strncmp(wire, HEADER "\n", sizeof HEADER));
+    char *row = strchr(wire, '\n') + 1;
+    CHECK(strstr(row, ",BAKE\n"));
+    clear_wire();
+
+    app_toggle_heat_force(2000);
+    app_toggle_profile(2000);
+    task_at(3000);
+    drain();
+    CHECK(strstr(wire, START) && strstr(wire, ",REFLOW\n"));
+    clear_wire();
+    host_adc_fail[2] = 1;
+    task_at(3250);
+    task_at(3500);
+    task_at(4000);
+    drain();
+    CHECK(strstr(wire, "# stop PROBE RIGHT\n") && !strstr(wire, ",STANDBY\n"));
+    clear_wire();
+
+    send("quiet\n");
+    expect_reply("# quiet off\n# ok\n");
+    task_at(5000);
+    drain();
+    CHECK(strstr(wire, ",STANDBY\n"));
+    CHECK(host_flash_programs == writes && host_flash_erases == erases && !host_eeprom_writes);
+    clear_wire();
+
+    send("quiet\n");
+    expect_reply("# quiet on\n# ok\n");
+    ready();
+    task_at(1000);
+    drain();
+    CHECK(strstr(wire, ",STANDBY\n"));
+}
+
+static void quiet_pressure(void)
+{
+    ready();
+    char full[256];
+    memset(full, 'x', sizeof full - 2);
+    full[254] = '\n';
+    full[255] = '\0';
+    CHECK(serial_log_reply_line(full));
+    host_usart_stall(true);
+    send("quiet\n");
+    task_at(1000);
+    task_at(1000);
+    host_usart_stall(false);
+    drain();
+    CHECK(!strcmp(wire, full));
+    clear_wire();
+    expect_reply("# quiet on\n# ok\n");
+}
+
 int main(void)
 {
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
@@ -857,5 +1320,16 @@ int main(void)
     failed |= test_case("partial lines expire at 10 seconds, including tick wrap", stale_lines);
     failed |= test_case("TX stall protects whole replies and gives rows priority", reply_pressure);
     failed |= test_case("4096 seeded serial mutations preserve control cadence and stored data", seeded_lines);
+    failed |= test_case("about, Celsius diagnostics and both lists", diagnostics);
+    failed |= test_case("values reflect active modes, outputs and invalid sensors", live_values);
+    failed |= test_case("read-only grammar rejects extra, missing and invalid arguments", diagnostic_grammar);
+    failed |= test_case("profile dumps and curve export preserve points and rounded step endpoints", profile_exports);
+    failed |= test_case("maximum curve export retries as one line under TX pressure", export_pressure);
+    failed |= test_case("backup decodes and restores every slot bit for bit without mutating the oven", backup_roundtrip);
+    failed |= test_case("backup uses one slot-table snapshot across operator saves", backup_snapshot);
+    failed |= test_case("command EEPROM bytes, backpressure, time gate and boot separation", command_eeprom);
+    failed |= test_case("command EEPROM refuses active runs and reports failures", command_eeprom_errors);
+    failed |= test_case("quiet suppresses standby rows and preserves runs, events and reset behavior", quiet_logging);
+    failed |= test_case("quiet drops a pending standby row under TX pressure", quiet_pressure);
     return failed;
 }

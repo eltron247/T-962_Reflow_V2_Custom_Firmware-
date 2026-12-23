@@ -595,3 +595,12 @@ const char *profiles_get_slot_name(uint8_t slot)
 {
     return slot < PROFILE_CUSTOM_SLOTS ? g_slots[slot].name : NULL;
 }
+
+const profile_t *profiles_get_by_id(unsigned id)
+{
+    if (id < PROFILE_BUILTIN_COUNT)
+        return profiles_get_builtin_profile(id);
+    if (id < PROFILE_ID_COUNT)
+        return &g_slots[id - PROFILE_BUILTIN_COUNT];
+    return NULL;
+}

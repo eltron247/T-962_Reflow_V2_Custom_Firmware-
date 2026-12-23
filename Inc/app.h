@@ -33,6 +33,7 @@ typedef struct
     int16_t oven_avg_c_x10;
     int16_t oven_avg_display_x10;
     uint8_t oven_avg_valid;
+    uint8_t cj_valid;
 } app_temps_t;
 
 

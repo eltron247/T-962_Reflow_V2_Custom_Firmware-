@@ -10,6 +10,9 @@ void serial_log_mode_update(uint32_t now);
 void serial_log_task(uint32_t now, bool eeprom_time);
 /* Queue one whole, newline-terminated reply line, or retry on another pass. */
 bool serial_log_reply_line(const char *line);
+bool serial_log_toggle_quiet(void);
+typedef enum { SERIAL_DUMP_WAIT, SERIAL_DUMP_SENT, SERIAL_DUMP_FAILED } serial_dump_result_t;
+serial_dump_result_t serial_log_dump_chunk(uint16_t offset, bool command);
 /* Single main-loop reader. Read no more than the pending count sampled here. */
 unsigned serial_rx_pending(void);
 uint8_t serial_rx_read(void);

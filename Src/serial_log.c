@@ -1,6 +1,7 @@
 #include "serial_log.h"
 #include "app.h"
 #include "control.h"
+#include "faults.h"
 #include "storage.h"
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +43,7 @@ static unsigned event_head, event_tail, event_used, boot_step;
 static bool event_overflow, dump_failed;
 static uint16_t dump_offset;
 static uint32_t mode_start, last_row;
-static bool row_pending;
+static bool row_pending, row_standby, quiet;
 static char row[80];
 static log_mode_t mode;
 
@@ -76,6 +77,14 @@ static bool enqueue_text(const char *line)
 bool serial_log_reply_line(const char *line)
 {
     return !row_pending && enqueue_text(line);
+}
+
+bool serial_log_toggle_quiet(void)
+{
+    quiet = !quiet;
+    if (quiet && row_pending && row_standby)
+        row_pending = false;
+    return quiet;
 }
 
 unsigned serial_rx_pending(void)
@@ -146,7 +155,7 @@ void serial_log_init(uint32_t now)
 
     head = tail = 0;
     rx_head = rx_tail = 0;
-    rx_open = row_pending = false;
+    rx_open = row_pending = quiet = false;
     event_head = event_tail = event_used = boot_step = 0;
     event_overflow = dump_failed = false;
     dump_offset = 0;
@@ -197,18 +206,6 @@ void serial_log_profile_start(uint32_t now, const char *name)
 
 static bool send_events(void)
 {
-    static const char *const causes[] = {
-        [STOP_OVERTEMP] = "OVERTEMP", [STOP_ABOVE_TARGET] = "ABOVE_TARGET",
-        [STOP_NO_RISE] = "NO_RISE", [STOP_STUCK] = "STUCK", [STOP_DISAGREE] = "DISAGREE",
-        [STOP_PROBE] = "PROBE", [STOP_CJ] = "CJ", [STOP_TIME] = "TIME",
-        [STOP_WATCHDOG] = "WATCHDOG", [STOP_NMI] = "NMI", [STOP_HARDFAULT] = "HARDFAULT",
-        [STOP_MEMMANAGE] = "MEMMANAGE", [STOP_BUSFAULT] = "BUSFAULT",
-        [STOP_USAGEFAULT] = "USAGEFAULT", [STOP_ERROR] = "ERROR",
-        [STOP_CANNOT_FOLLOW] = "CANNOT_FOLLOW",
-    };
-    static const char *const sides[] = {
-        [SIDE_BOTH] = "BOTH", [SIDE_LEFT] = "LEFT", [SIDE_RIGHT] = "RIGHT", [SIDE_CJ] = "CJ",
-    };
     char line[128];
     while (boot_step < 3U) {
         const char *message = boot_step == 0U ? LOG_HEADER : "# boot\n";
@@ -243,7 +240,7 @@ static bool send_events(void)
         case STOP:
         case ACK:
             snprintf(line, sizeof line, "# %s %s %s\n", event->kind == STOP ? "stop" : "ack",
-                     causes[event->safety.cause], sides[event->safety.side]);
+                     stop_cause_name(event->safety.cause), stop_side_name(event->safety.side));
             if (!enqueue_text(line))
                 return false;
             break;
@@ -285,29 +282,27 @@ static void format_row(uint32_t now, const profile_status_t *profile)
              FAN_CTRL_GPIO_Port->ODR & FAN_CTRL_Pin ? 255U : 0U, cj, mode_names[mode]);
 }
 
-static void send_dump_chunk(void)
+serial_dump_result_t serial_log_dump_chunk(uint16_t offset, bool command)
 {
     static const char hex[] = "0123456789ABCDEF";
-    static const char error[] = "# eeprom read failed\n";
     uint8_t data[STORAGE_DUMP_CHUNK_BYTES];
     char line[] = "# eeprom AA:" " xx xx xx xx xx xx xx xx\n";
-    if (dump_offset == STORAGE_EEPROM_TOTAL_SIZE_BYTES || tx_free() < sizeof line - 1U)
-        return;
+    if (row_pending || tx_free() < sizeof line - 1U)
+        return SERIAL_DUMP_WAIT;
 
     /* The ISR can only free TX space. This chunk or its error will fit. */
-    if (!storage_read_dump_chunk(dump_offset, data)) {
-        enqueue_text(error);
-        dump_failed = true;
-        return;
+    if (!storage_read_dump_chunk(offset, data)) {
+        enqueue_text(command ? "# error: eeprom read failed\n" : "# eeprom read failed\n");
+        return SERIAL_DUMP_FAILED;
     }
-    line[9] = hex[dump_offset >> 4];
-    line[10] = hex[dump_offset & 15U];
+    line[9] = hex[offset >> 4];
+    line[10] = hex[offset & 15U];
     for (unsigned i = 0; i < sizeof data; ++i) {
         line[13U + 3U * i] = hex[data[i] >> 4];
         line[14U + 3U * i] = hex[data[i] & 15U];
     }
-    if (enqueue(line, sizeof line - 1U))
-        dump_offset += sizeof data;
+    enqueue(line, sizeof line - 1U);
+    return SERIAL_DUMP_SENT;
 }
 
 void serial_log_mode_update(uint32_t now)
@@ -329,12 +324,20 @@ void serial_log_task(uint32_t now, bool eeprom_time)
     if (row_periods) {
         last_row += row_periods * 1000U;
         /* Keep the latest due row when TX is busy. Give it room to catch up. */
-        format_row(now, profiles_get_status());
-        row_pending = true;
+        if (!quiet || mode != STANDBY) {
+            format_row(now, profiles_get_status());
+            row_standby = mode == STANDBY;
+            row_pending = true;
+        }
     }
     if (events_sent && row_pending)
         row_pending = !enqueue_text(row);
     if (events_sent && !row_pending && eeprom_time && mode == STANDBY &&
-        supervisor_stop()->cause == STOP_NONE && !dump_failed)
-        send_dump_chunk();
+        supervisor_stop()->cause == STOP_NONE && !dump_failed &&
+        dump_offset < STORAGE_EEPROM_TOTAL_SIZE_BYTES) {
+        serial_dump_result_t result = serial_log_dump_chunk(dump_offset, false);
+        if (result == SERIAL_DUMP_SENT)
+            dump_offset += STORAGE_DUMP_CHUNK_BYTES;
+        dump_failed = result == SERIAL_DUMP_FAILED;
+    }
 }
