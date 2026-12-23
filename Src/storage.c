@@ -1,4 +1,8 @@
 #include "storage.h"
+#include "board.h"
+#include "control.h"
+#include "profiles.h"
+#include "supervisor.h"
 #include <string.h>
 
 extern I2C_HandleTypeDef hi2c1;
@@ -42,7 +46,7 @@ static uint8_t storage_scan_eeprom_addresses(void)
  *   - 8-bit internal word address works in the 0x00-0xFF range.
  *
  * Read the installed 256-byte EEPROM using 8-bit memory addresses.
- * Firmware changes live in RAM until power-off.
+ * The custom profile is only edited in RAM.
  */
 #define EEPROM_BASE_ADDR        (0x50U << 1)
 #define EEPROM_PAGE_SIZE        8U
@@ -149,12 +153,74 @@ int storage_diag_test(void)
     return storage_read_bytes(test_addr, buf, sizeof buf);
 }
 
-int storage_read_settings(uint8_t *dst, uint32_t len)
+/* Host tests supply a memory mapping for the same MCU addresses. */
+#ifndef STORAGE_FLASH_ADDRESS
+#define STORAGE_FLASH_ADDRESS(address) ((const uint8_t *)(uintptr_t)(address))
+#endif
+
+void storage_read_settings_page(uint32_t address, void *dst, uint32_t len)
 {
-    return storage_read_bytes(0x0000U, dst, len);
+    memcpy(dst, STORAGE_FLASH_ADDRESS(address), len);
 }
 
-int storage_write_settings(const uint8_t *src, uint32_t len)
+int storage_write_settings_page(uint32_t address, const void *body, uint32_t len,
+                                uint16_t valid_mark)
 {
-    return storage_write_bytes(0x0000U, src, len);
+    int result = -1;
+    const profile_status_t *profile = profiles_get_status();
+
+    if ((address != SETTINGS_SLOT_A_ADDR && address != SETTINGS_SLOT_B_ADDR) ||
+        body == NULL || len != SETTINGS_FLASH_BODY_SIZE || valid_mark == UINT16_MAX ||
+        (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) != 0U ||
+        profile->active || profile->paused || control_get_status()->enabled ||
+        supervisor_stop()->cause != STOP_NONE ||
+        (RCC->CR & (RCC_CR_HSION | RCC_CR_HSIRDY)) != (RCC_CR_HSION | RCC_CR_HSIRDY))
+        goto lock;
+
+    /* DS5319 (STM32F103x8/xB): 40 ms max page erase + (46 / 2) half-words
+     * x 70 us max = 41.61 ms. IWDG minimum: 64 x (1249 + 1) / 60000 Hz
+     * = 1.333 s. The supervisor allows a 1000 ms cycle. Charge 42 ms
+     * per save even if SysTick loses ticks while flash stalls the CPU.
+     * The write budget caps time since the last normal feed at 500 ms
+     * through this write, leaving margin for the 250 ms control cadence
+     * and sensing before the next feed. The write never feeds the IWDG.
+     */
+    if (!supervisor_reserve_flash_time(HAL_GetTick(), 42U) || HAL_FLASH_Unlock() != HAL_OK)
+        goto lock;
+
+    FLASH_EraseInitTypeDef erase = {
+        .TypeErase = FLASH_TYPEERASE_PAGES,
+        .Banks = FLASH_BANK_1,
+        .PageAddress = address,
+        .NbPages = 1U
+    };
+    uint32_t page_error;
+    board_heat_off();
+    if (HAL_FLASHEx_Erase(&erase, &page_error) != HAL_OK || page_error != UINT32_MAX)
+        goto lock;
+
+    const uint8_t *bytes = body;
+    for (uint32_t i = 0; i < len; i += 2U)
+    {
+        uint16_t halfword = (uint16_t)bytes[i] | ((uint16_t)bytes[i + 1U] << 8);
+        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + i, halfword) != HAL_OK)
+            goto lock;
+    }
+
+    const uint8_t *flash = STORAGE_FLASH_ADDRESS(address);
+    if (memcmp(flash, body, len) != 0 || flash[len] != 0xFFU || flash[len + 1U] != 0xFFU)
+        goto lock;
+
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + len, valid_mark) != HAL_OK)
+        goto lock;
+
+    flash = STORAGE_FLASH_ADDRESS(address);
+    if (flash[len] == (uint8_t)valid_mark && flash[len + 1U] == (uint8_t)(valid_mark >> 8) &&
+        memcmp(flash, body, len) == 0)
+        result = 0;
+
+lock:
+    if (HAL_FLASH_Lock() != HAL_OK)
+        result = -1;
+    return result;
 }

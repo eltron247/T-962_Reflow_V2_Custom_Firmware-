@@ -2,6 +2,7 @@
 #define TEST_H
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -9,6 +10,8 @@
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); \
     _exit(1); \
 } } while (0)
+
+#define CHECK_BYTES(actual, expected, size) CHECK(memcmp(actual, expected, size) == 0)
 
 static int test_case(const char *name, void (*run)(void))
 {

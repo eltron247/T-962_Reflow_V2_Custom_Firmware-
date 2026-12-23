@@ -506,7 +506,7 @@ static void eeprom(void)
 {
     readings(250, 250);
     app_init();
-    app_save_settings();
+    CHECK(app_save_settings() == SETTINGS_SAVE_WRITTEN);
     profiles_set_edit_step(0);
     profiles_adjust_edit_target_c_x10(10);
     int target = profiles_get_profile()->steps[0].target_c_x10;

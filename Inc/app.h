@@ -3,6 +3,7 @@
 
 #include "main.h"
 #include "profiles.h"
+#include "settings.h"
 #include <stdint.h>
 
 #define APP_RUN_TRACE_MAX_SAMPLES 160U
@@ -95,11 +96,10 @@ void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10);
 void app_adjust_left_cal_gain_x1000(int16_t delta_x1000);
 void app_adjust_right_cal_offset_c_x10(int16_t delta_c_x10);
 void app_adjust_right_cal_gain_x1000(int16_t delta_x1000);
-void app_toggle_display_units_setting(void);
-void app_save_settings(void);
+settings_save_result_t app_save_settings(void);
 void app_toggle_profile(uint32_t now_ms);
 void app_toggle_profile_pause(uint32_t now_ms);
 void app_abort_profile(void);
-void app_factory_reset(void);
+settings_save_result_t app_factory_reset(void);
 
 #endif /* APP_H */

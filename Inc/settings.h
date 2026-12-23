@@ -3,32 +3,13 @@
 
 #include <stdint.h>
 
-/* EEPROM layout for the stock board EEPROM as verified by diagnostics.
- *
- * Hardware findings:
- * - Only I2C slave address 0x50 ACKs.
- * - 8-bit internal addressing works from 0x000-0x0FF.
- * - 16-bit internal addressing corrupts low-address writes.
- * - Addresses above 0x0FF are not usable on this installed EEPROM/board.
- *
- * Therefore this build uses the first 256 bytes only. This will overwrite
- * the OEM table area in external EEPROM, but it stays strictly external
- * EEPROM-only and does not hide failures with STM32 flash fallback.
- *
- * 0x070-0x097 : settings copy A
- * 0x098-0x0BF : settings copy B
- * 0x0C0-0x0FF : custom profile block
- */
-
-#define SETTINGS_VERSION      0x0008U
-#define SETTINGS_SLOT_A_ADDR  0x0070U
-#define SETTINGS_SLOT_B_ADDR  0x0098U
-#define SETTINGS_SLOT_SIZE    0x0028U
+#define SETTINGS_VERSION 0x0009U
 
 typedef struct
 {
   int32_t left_gain_x1000;
   int16_t left_offset_c_x10;
+  uint16_t reserved_alignment;
   int32_t right_gain_x1000;
   int16_t right_offset_c_x10;
   int16_t hold_target_c_x10;
@@ -64,6 +45,13 @@ uint8_t settings_get_graph_time_scale_extra_percent(void);
 uint8_t settings_get_last_builtin_profile_id(void);
 void settings_set_last_builtin_profile_id(uint8_t builtin_id);
 
-void settings_save(void);
+typedef enum
+{
+  SETTINGS_SAVE_FAILED,
+  SETTINGS_SAVE_WRITTEN,
+  SETTINGS_SAVE_UNCHANGED
+} settings_save_result_t;
+
+settings_save_result_t settings_save(void);
 
 #endif

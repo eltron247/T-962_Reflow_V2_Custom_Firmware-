@@ -30,6 +30,7 @@ bool supervisor_init(uint32_t now);
 void safety_factory_reset(void);
 void supervisor_begin_run(uint32_t now, int16_t target);
 bool supervisor_step(uint32_t now, const supervisor_cycle_t *cycle);
+bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms);
 const supervisor_stop_t *supervisor_stop(void);
 bool supervisor_acknowledge(void);
 void safety_early_heat_off(void);

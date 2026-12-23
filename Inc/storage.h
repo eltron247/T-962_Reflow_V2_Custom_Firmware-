@@ -7,6 +7,11 @@
 #define STORAGE_EEPROM_TOTAL_SIZE_BYTES 256U
 #define STORAGE_DIAG_TEST_LEN           8U
 
+#define SETTINGS_SLOT_A_ADDR 0x0800F000U
+#define SETTINGS_SLOT_B_ADDR 0x0800F400U
+#define SETTINGS_PAGE_SIZE   1024U
+#define SETTINGS_FLASH_BODY_SIZE 44U
+
 typedef struct
 {
     int last_result;
@@ -23,8 +28,9 @@ typedef struct
 int storage_read_bytes(uint16_t base_addr, uint8_t *dst, uint32_t len);
 int storage_write_bytes(uint16_t base_addr, const uint8_t *src, uint32_t len);
 
-int storage_read_settings(uint8_t *dst, uint32_t len);
-int storage_write_settings(const uint8_t *src, uint32_t len);
+void storage_read_settings_page(uint32_t address, void *dst, uint32_t len);
+int storage_write_settings_page(uint32_t address, const void *body, uint32_t len,
+                                uint16_t valid_mark);
 
 const storage_status_t *storage_get_status(void);
 void storage_diag_reset(void);

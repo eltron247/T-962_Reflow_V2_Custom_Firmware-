@@ -1,17 +1,147 @@
 #include "main.h"
+#include "storage.h"
 #include <string.h>
 
 GPIO_TypeDef host_gpio[3] = {{.IDR = 0xffff}, {.IDR = 0xffff}, {.IDR = 0xffff}};
 ADC_HandleTypeDef hadc1;
 I2C_HandleTypeDef hi2c1;
-RCC_TypeDef host_rcc;
+RCC_TypeDef host_rcc = {.CR = RCC_CR_HSION | RCC_CR_HSIRDY};
 IWDG_TypeDef host_iwdg;
 DBGMCU_TypeDef host_dbgmcu;
 TIM_TypeDef host_tim4;
 uint32_t host_tick;
 uint16_t host_adc[16];
 uint8_t host_adc_fail[16], host_eeprom[256];
-unsigned host_eeprom_writes, host_resets;
+unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
+
+uint8_t host_lcd[8][128];
+static uint8_t lcd_page[2], lcd_column[2];
+
+static void lcd_latch(void)
+{
+    uint32_t pins = GPIOC->ODR;
+    uint8_t data = (uint8_t)pins; /* LCD DB0 through DB7 are PC0 through PC7. */
+    for (unsigned chip = 0; chip < 2; ++chip) {
+        if (!(pins & (chip == 0 ? LCD_CSA_Pin : LCD_CSB_Pin)))
+            continue;
+        if (pins & LCD_RS_Pin) {
+            host_lcd[lcd_page[chip]][64U * chip + lcd_column[chip]] = data;
+            lcd_column[chip] = (lcd_column[chip] + 1U) & 63U;
+        } else if ((data & 0xF8U) == 0xB8U) {
+            lcd_page[chip] = data & 7U;
+        } else if ((data & 0xC0U) == 0x40U) {
+            lcd_column[chip] = data & 63U;
+        }
+    }
+}
+
+uint8_t host_flash[HOST_FLASH_SIZE] = {[0 ... HOST_FLASH_SIZE - 1] = 0xFF};
+unsigned host_flash_ops, host_flash_cut_at, host_flash_erases, host_flash_programs;
+unsigned host_flash_corrupt_program, host_flash_fail_program;
+uint32_t host_flash_last_erase, host_flash_last_program;
+int host_flash_locked = 1, host_flash_fail_unlock, host_flash_fail_erase;
+int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
+unsigned host_heat_off_writes, host_flash_heat_off_writes_at_erase;
+void (*host_flash_power_cut)(void);
+
+void host_flash_reset_controller(void)
+{
+    host_flash_locked = 1;
+    host_flash_cut_at = 0;
+    host_flash_ops = 0;
+    host_flash_erases = 0;
+    host_flash_programs = 0;
+    host_flash_last_erase = 0;
+    host_flash_last_program = 0;
+    host_flash_corrupt_program = 0;
+    host_flash_fail_program = 0;
+    host_flash_fail_unlock = 0;
+    host_flash_fail_erase = 0;
+}
+
+static int flash_cut_here(void)
+{
+    return ++host_flash_ops == host_flash_cut_at;
+}
+
+const uint8_t *host_flash_address(uint32_t address)
+{
+    if (flash_cut_here())
+        host_flash_power_cut();
+    return host_flash + (address - HOST_FLASH_BASE);
+}
+
+HAL_StatusTypeDef HAL_FLASH_Unlock(void)
+{
+    if (flash_cut_here())
+        host_flash_power_cut();
+    if (host_flash_fail_unlock)
+        return HAL_ERROR;
+    host_flash_locked = 0;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_FLASH_Lock(void)
+{
+    if (flash_cut_here())
+        host_flash_power_cut();
+    host_flash_locked = 1;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *erase, uint32_t *page_error)
+{
+    uint32_t address = erase->PageAddress;
+    if (host_flash_locked || erase->TypeErase != FLASH_TYPEERASE_PAGES ||
+        erase->Banks != FLASH_BANK_1 || erase->NbPages != 1 ||
+        address < HOST_FLASH_BASE || address >= HOST_FLASH_BASE + HOST_FLASH_SIZE ||
+        address % SETTINGS_PAGE_SIZE != 0)
+        return HAL_ERROR;
+
+    ++host_flash_erases;
+    host_flash_last_erase = address;
+    host_flash_heat_low_at_erase = (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) == 0U;
+    host_flash_heat_off_writes_at_erase = host_heat_off_writes;
+    *page_error = address;
+    uint8_t *page = host_flash + (address - HOST_FLASH_BASE);
+    if (flash_cut_here()) {
+        if (host_flash_cut_erase_tail)
+            page += SETTINGS_PAGE_SIZE / 2U;
+        memset(page, 0xFF, SETTINGS_PAGE_SIZE / 2U);
+        host_flash_power_cut();
+    }
+    if (host_flash_fail_erase)
+        return HAL_ERROR;
+    memset(page, 0xFF, SETTINGS_PAGE_SIZE);
+    *page_error = UINT32_MAX;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_FLASH_Program(uint32_t type, uint32_t address, uint64_t value)
+{
+    if (host_flash_locked || type != FLASH_TYPEPROGRAM_HALFWORD || value > UINT16_MAX ||
+        address < HOST_FLASH_BASE || address >= HOST_FLASH_BASE + HOST_FLASH_SIZE ||
+        (address & 1U) != 0U)
+        return HAL_ERROR;
+    uint8_t *bytes = host_flash + (address - HOST_FLASH_BASE);
+    if (bytes[0] != 0xFF || bytes[1] != 0xFF)
+        return HAL_ERROR;
+
+    ++host_flash_programs;
+    host_flash_last_program = address;
+    int cut = flash_cut_here();
+    if (cut)
+        value |= 0xAAAAU; /* Program a subset of the intended zero bits. */
+    if (host_flash_programs == host_flash_fail_program)
+        return HAL_ERROR;
+    if (host_flash_programs == host_flash_corrupt_program)
+        value |= value + 1U; /* Leave the first intended zero bit erased. */
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8);
+    if (cut)
+        host_flash_power_cut();
+    return HAL_OK;
+}
 
 uint32_t HAL_GetTick(void) { return host_tick; }
 void HAL_Delay(uint32_t ms) { host_tick += ms; }
@@ -20,8 +150,13 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState state)
 {
     if (state == GPIO_PIN_SET)
         port->ODR |= pin;
-    else
+    else {
+        if (port == LCD_E_GPIO_Port && pin == LCD_E_Pin && (port->ODR & pin))
+            lcd_latch();
+        if (port == HEAT_CTRL_GPIO_Port && pin == HEAT_CTRL_Pin)
+            ++host_heat_off_writes;
         port->ODR &= ~pin;
+    }
 }
 
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin)
@@ -48,6 +183,7 @@ HAL_StatusTypeDef HAL_I2C_IsDeviceReady(I2C_HandleTypeDef *i2c, uint16_t addr, u
 HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *i2c, uint16_t addr, uint16_t offset,
                                   uint16_t format, uint8_t *data, uint16_t len, uint32_t timeout)
 {
+    ++host_eeprom_reads;
     if (offset + len > sizeof host_eeprom)
         return HAL_ERROR;
     memcpy(data, host_eeprom + offset, len);
@@ -56,9 +192,9 @@ HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *i2c, uint16_t addr, uint16
 HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *i2c, uint16_t addr, uint16_t offset,
                                    uint16_t format, uint8_t *data, uint16_t len, uint32_t timeout)
 {
+    ++host_eeprom_writes;
     if (offset + len > sizeof host_eeprom)
         return HAL_ERROR;
-    ++host_eeprom_writes;
     memcpy(host_eeprom + offset, data, len);
     return HAL_OK;
 }

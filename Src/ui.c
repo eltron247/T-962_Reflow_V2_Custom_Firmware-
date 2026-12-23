@@ -140,6 +140,7 @@ typedef enum
 typedef struct
 {
   char last_button[8];
+  const char *save_message;
   uint32_t last_lcd_update_ms;
   button_debounce_t up;
   button_debounce_t down;
@@ -205,6 +206,22 @@ static void Buzzer_BeepCount(uint8_t count)
   buzzer_count = count;
   buzzer_start = HAL_GetTick();
   board_buzzer_set(count != 0U);
+}
+
+static void UI_ReportSave(settings_save_result_t result)
+{
+  switch (result)
+  {
+    case SETTINGS_SAVE_UNCHANGED:
+    case SETTINGS_SAVE_WRITTEN:
+      g_ui.save_message = "SAV";
+      Buzzer_BeepCount(2U);
+      break;
+    default:
+      g_ui.save_message = "NOT SAVED";
+      Buzzer_BeepCount(3U);
+      break;
+  }
 }
 
 static void Buzzer_Update(uint32_t now_ms)
@@ -1109,7 +1126,7 @@ static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000)
   }
 }
 
-void ui_init(void)
+void ui_init(bool factory_reset, settings_save_result_t reset_result)
 {
   memset(&g_ui, 0, sizeof(g_ui));
   g_ui.page = (uint8_t)UI_PAGE_HOME;
@@ -1125,7 +1142,15 @@ void ui_init(void)
   LCD_Init();
   board_buzzer_init();
   displayed_stop = STOP_NONE;
-  Buzzer_BeepCount(2U);
+  if (factory_reset)
+  {
+    UI_ReportSave(reset_result);
+    UI_Render();
+  }
+  else
+  {
+    Buzzer_BeepCount(2U);
+  }
 }
 
 
@@ -1482,6 +1507,7 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
     [SIDE_BOTH] = "BOTH", [SIDE_LEFT] = "LEFT", [SIDE_RIGHT] = "RIGHT", [SIDE_CJ] = "CJ",
   };
 
+  g_ui.save_message = NULL;
   LCD_BufferClear(g_ui.lcd_back);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U,
                         stop->cause == STOP_STUCK ? "STOP - UNPLUG" : "STOP");
@@ -1608,14 +1634,13 @@ static void UI_Render(void)
       switch (g_ui.custom_edit_item)
       {
         case UI_CUSTOM_EDIT_SAVE:
-          FormatHomeLine(line, strcmp(g_ui.last_button, "PSV") == 0
-                         ? "NOT SAVED" : "KEEP CUSTOM IN RAM", 1U);
+          FormatHomeLine(line, "KEEP CUSTOM IN RAM", 1U);
           break;
         case UI_CUSTOM_EDIT_BACK:
           FormatHomeLine(line, "BACK", 1U);
           break;
         default:
-          FormatHomeLine(line, "SAVE CUSTOM", 0U);
+          FormatHomeLine(line, "KEEP CUSTOM IN RAM", 0U);
           break;
       }
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
@@ -1950,21 +1975,27 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_PROFILE_SAVE:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE SAVE");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE RAM");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK KEEP IN RAM");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "STEP/TGT/DUR");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "NOT SAVED");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "RAM ONLY");
       break;
 
     case UI_PAGE_PROFILE_DEFAULTS:
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE DFLT");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK RESTORE");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "LEADFREE 4STP");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "NOT SAVED");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "RAM ONLY");
       break;
 
     default:
       break;
+  }
+
+  if (g_ui.save_message != NULL)
+  {
+    memset(g_ui.lcd_back[7], 0, sizeof(g_ui.lcd_back[7]));
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, g_ui.save_message);
   }
 
   if (g_ui.force_full_redraw != 0U)
@@ -2121,6 +2152,7 @@ void ui_task(uint32_t now_ms)
     }
     else if ((g_ui.combo_armed != 0U) && ((now_ms - g_ui.combo_start_ms) >= UI_SERVICE_HOLD_MS))
     {
+      g_ui.save_message = NULL;
       UI_SetServiceMode(g_ui.service_mode == 0U);
       g_ui.combo_armed = 0U;
       Buzzer_BeepCount(2U);
@@ -2169,6 +2201,7 @@ void ui_task(uint32_t now_ms)
 
   if (!combo_pressed && (ButtonUpdate(&g_ui.down, down_pressed, now_ms) || ButtonRepeat(&g_ui.down, now_ms)))
   {
+    g_ui.save_message = NULL;
     if (g_ui.edit_mode != 0U)
     {
       switch ((ui_page_t)g_ui.page)
@@ -2209,7 +2242,7 @@ void ui_task(uint32_t now_ms)
           app_adjust_right_cal_gain_x1000(-1);
           break;
         case UI_PAGE_UNITS:
-          app_toggle_display_units_setting();
+          app_toggle_display_units();
           break;
         case UI_PAGE_FAN_DUTY:
           app_adjust_profile_fan_duty_percent(-1);
@@ -2318,6 +2351,7 @@ void ui_task(uint32_t now_ms)
 
   if (!combo_pressed && (ButtonUpdate(&g_ui.up, up_pressed, now_ms) || ButtonRepeat(&g_ui.up, now_ms)))
   {
+    g_ui.save_message = NULL;
     if (g_ui.edit_mode != 0U)
     {
       switch ((ui_page_t)g_ui.page)
@@ -2358,7 +2392,7 @@ void ui_task(uint32_t now_ms)
           app_adjust_right_cal_gain_x1000(1);
           break;
         case UI_PAGE_UNITS:
-          app_toggle_display_units_setting();
+          app_toggle_display_units();
           break;
         case UI_PAGE_FAN_DUTY:
           app_adjust_profile_fan_duty_percent(1);
@@ -2495,6 +2529,7 @@ void ui_task(uint32_t now_ms)
 
   if (ButtonUpdate(&g_ui.ok, ok_pressed, now_ms))
   {
+    g_ui.save_message = NULL;
     switch ((ui_page_t)g_ui.page)
     {
       case UI_PAGE_RUN_GRAPH:
@@ -2532,19 +2567,22 @@ void ui_task(uint32_t now_ms)
         {
           g_ui.page = (uint8_t)UI_PAGE_HOME;
           SafeCopy3(g_ui.last_button, "BAK");
+          Buzzer_BeepCount(1U);
         }
         else
         {
           g_ui.builtin_profile_id = g_ui.builtin_item;
           profiles_select_builtin((profile_builtin_id_t)g_ui.builtin_profile_id);
           settings_set_last_builtin_profile_id(g_ui.builtin_profile_id);
-          settings_save();
+          if (app_save_settings() == SETTINGS_SAVE_FAILED)
+            UI_ReportSave(SETTINGS_SAVE_FAILED);
+          else
+            Buzzer_BeepCount(1U);
           g_ui.profile_kind = (uint8_t)UI_PROFILE_BUILTIN;
           g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
           g_ui.page = (uint8_t)UI_PAGE_PROFILE;
           SafeCopy3(g_ui.last_button, "SEL");
         }
-        Buzzer_BeepCount(1U);
         UI_Render();
         break;
 
@@ -2586,7 +2624,7 @@ void ui_task(uint32_t now_ms)
           case UI_CUSTOM_EDIT_COUNT:
             g_ui.page = (uint8_t)UI_PAGE_PROFILE_COUNT; SafeCopy3(g_ui.last_button, "PCN"); break;
           case UI_CUSTOM_EDIT_SAVE:
-            profiles_save(); SafeCopy3(g_ui.last_button, "PSV"); break;
+            profiles_save(); g_ui.save_message = "RAM ONLY"; break;
           default:
             g_ui.page = (uint8_t)UI_PAGE_CUSTOM_MENU; SafeCopy3(g_ui.last_button, "BAK"); break;
         }
@@ -2652,13 +2690,12 @@ void ui_task(uint32_t now_ms)
         if (g_ui.edit_mode != 0U)
         {
           g_ui.edit_mode = 0U;
-          app_save_settings();
+          UI_ReportSave(app_save_settings());
           if ((g_ui.service_mode == 0U) && ((ui_page_t)g_ui.page == UI_PAGE_TARGET))
           {
             g_ui.page = (uint8_t)UI_PAGE_RUN;
+            g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
           }
-          SafeCopy3(g_ui.last_button, "SAV");
-          Buzzer_BeepCount(2U);
         }
         else
         {
@@ -2681,8 +2718,8 @@ void ui_task(uint32_t now_ms)
           {
             g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
           }
-          SafeCopy3(g_ui.last_button, "PSV");
-          Buzzer_BeepCount(2U);
+          g_ui.save_message = "RAM ONLY";
+          Buzzer_BeepCount(1U);
         }
         else
         {
@@ -2704,9 +2741,8 @@ void ui_task(uint32_t now_ms)
         if (g_ui.edit_mode != 0U)
         {
           g_ui.edit_mode = 0U;
-          app_save_settings();
-          SafeCopy3(g_ui.last_button, "SAV");
-          Buzzer_BeepCount(2U);
+          g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
+          UI_ReportSave(app_save_settings());
         }
         else if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
         {
@@ -2803,8 +2839,8 @@ void ui_task(uint32_t now_ms)
         {
           g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
         }
-        SafeCopy3(g_ui.last_button, "PSV");
-        Buzzer_BeepCount(2U);
+        g_ui.save_message = "RAM ONLY";
+        Buzzer_BeepCount(1U);
         UI_Render();
         break;
 
@@ -2814,8 +2850,8 @@ void ui_task(uint32_t now_ms)
         {
           g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
         }
-        SafeCopy3(g_ui.last_button, "PDF");
-        Buzzer_BeepCount(2U);
+        g_ui.save_message = "RAM ONLY";
+        Buzzer_BeepCount(1U);
         UI_Render();
         break;
 

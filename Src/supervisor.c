@@ -11,6 +11,7 @@ static volatile uint32_t crash_record __attribute__((section(".noinit")));
 static supervisor_stop_t stop;
 static supervisor_cycle_t last;
 static uint32_t last_cycle, run_start, last_rise, off_start, low_start[2];
+static uint32_t last_feed, flash_budget_used;
 static int16_t ceiling[2], low[2], heat_average;
 static unsigned bad[2], bad_cj, disagreement;
 static bool low_valid[2], watchdog_started, heat_on;
@@ -78,6 +79,8 @@ bool supervisor_init(uint32_t now)
     }
     IWDG->KR = 0xaaaa;
     watchdog_started = true;
+    last_feed = now;
+    flash_budget_used = 0U;
     return stop.cause == STOP_NONE && (reset & RCC_CSR_SFTRSTF) &&
            record == FACTORY_RECORD;
 }
@@ -213,8 +216,21 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
     if (watchdog_started && timely && c->control_complete) {
         DBGMCU->CR &= ~DBGMCU_CR_DBG_IWDG_STOP;
         IWDG->KR = 0xaaaa;
+        last_feed = now;
+        flash_budget_used = 0U;
     }
     return enable;
+}
+
+bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms)
+{
+    const uint32_t flash_deadline_ms = 500U;
+    if (!watchdog_started || worst_case_ms > flash_deadline_ms - flash_budget_used ||
+        now - last_feed > flash_deadline_ms - flash_budget_used - worst_case_ms)
+        return false;
+
+    flash_budget_used += worst_case_ms;
+    return true;
 }
 
 const supervisor_stop_t *supervisor_stop(void) { return &stop; }

@@ -38,7 +38,7 @@ typedef struct { uint32_t Channel, Rank, SamplingTime; } ADC_ChannelConfTypeDef;
 #define ADC_SAMPLETIME_239CYCLES_5 0
 #define I2C_MEMADD_SIZE_8BIT 1
 #define __NOP() ((void)0)
-typedef struct { uint32_t APB1ENR, APB2ENR, CSR; } RCC_TypeDef;
+typedef struct { uint32_t APB1ENR, APB2ENR, CSR, CR; } RCC_TypeDef;
 typedef struct { uint32_t KR, PR, RLR, SR; } IWDG_TypeDef;
 typedef struct { uint32_t CR; } DBGMCU_TypeDef;
 typedef struct { uint32_t PSC, ARR, CCR4, CCMR2, CCER, EGR, CR1; } TIM_TypeDef;
@@ -52,6 +52,8 @@ extern TIM_TypeDef host_tim4;
 #define TIM4 (&host_tim4)
 #define RCC_APB2ENR_IOPCEN (1U << 4)
 #define RCC_APB1ENR_TIM4EN (1U << 2)
+#define RCC_CR_HSION 1U
+#define RCC_CR_HSIRDY (1U << 1)
 #define RCC_CSR_RMVF (1U << 24)
 #define RCC_CSR_SFTRSTF (1U << 28)
 #define RCC_CSR_IWDGRSTF (1U << 29)
@@ -65,7 +67,30 @@ extern TIM_TypeDef host_tim4;
 extern uint32_t host_tick;
 extern uint16_t host_adc[16];
 extern uint8_t host_adc_fail[16], host_eeprom[256];
-extern unsigned host_eeprom_writes, host_resets;
+extern unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
+extern uint8_t host_lcd[8][128];
+
+#define HOST_FLASH_BASE 0x0800F000U
+#define HOST_FLASH_SIZE 4096U
+#define FLASH_BANK_1 1U
+#define FLASH_TYPEERASE_PAGES 0U
+#define FLASH_TYPEPROGRAM_HALFWORD 1U
+typedef struct { uint32_t TypeErase, Banks, PageAddress, NbPages; } FLASH_EraseInitTypeDef;
+extern uint8_t host_flash[HOST_FLASH_SIZE];
+extern unsigned host_flash_ops, host_flash_cut_at, host_flash_erases, host_flash_programs;
+extern unsigned host_flash_corrupt_program, host_flash_fail_program;
+extern uint32_t host_flash_last_erase, host_flash_last_program;
+extern int host_flash_locked, host_flash_fail_unlock, host_flash_fail_erase;
+extern int host_flash_cut_erase_tail, host_flash_heat_low_at_erase;
+extern unsigned host_heat_off_writes, host_flash_heat_off_writes_at_erase;
+extern void (*host_flash_power_cut)(void);
+void host_flash_reset_controller(void);
+const uint8_t *host_flash_address(uint32_t address);
+#define STORAGE_FLASH_ADDRESS(address) host_flash_address(address)
+HAL_StatusTypeDef HAL_FLASH_Unlock(void);
+HAL_StatusTypeDef HAL_FLASH_Lock(void);
+HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *, uint32_t *);
+HAL_StatusTypeDef HAL_FLASH_Program(uint32_t, uint32_t, uint64_t);
 uint32_t HAL_GetTick(void);
 void HAL_Delay(uint32_t ms);
 void HAL_GPIO_Init(GPIO_TypeDef *, GPIO_InitTypeDef *);

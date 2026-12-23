@@ -597,12 +597,12 @@ void app_init(void)
     sensors_analog_pins_init();
     sensors_filter_reset();
     g_last_temp_update_ms = HAL_GetTick();
-    if (supervisor_init(g_last_temp_update_ms))
-        app_factory_reset();
+    bool factory_reset = supervisor_init(g_last_temp_update_ms);
+    settings_save_result_t reset_result = factory_reset ? app_factory_reset() : SETTINGS_SAVE_UNCHANGED;
     settings = settings_get();
     g_app.display_units_f = settings->display_units_f;
     app_update_temperature_snapshot();
-    ui_init();
+    ui_init(factory_reset, reset_result);
 }
 
 void app_task(uint32_t now_ms)
@@ -635,7 +635,6 @@ void app_toggle_display_units(void)
 {
     g_app.display_units_f ^= 1U;
     settings_set_display_units_f(g_app.display_units_f);
-    settings_save();
 }
 
 static void app_heat_off(void)
@@ -702,13 +701,6 @@ void app_adjust_case_fan_cj_setpoint_c_x10(int16_t delta_c_x10)
     settings_set_case_fan_cj_setpoint_c_x10(value);
 }
 
-void app_toggle_display_units_setting(void)
-{
-    g_app.display_units_f ^= 1U;
-    settings_set_display_units_f(g_app.display_units_f);
-    settings_save();
-}
-
 void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10)
 {
     const settings_data_t *settings = settings_get();
@@ -745,9 +737,9 @@ void app_adjust_right_cal_gain_x1000(int16_t delta_x1000)
     settings_set_right_calibration(value, settings->right_offset_c_x10);
 }
 
-void app_save_settings(void)
+settings_save_result_t app_save_settings(void)
 {
-    settings_save();
+    return settings_save();
 }
 
 
@@ -817,17 +809,17 @@ void app_abort_profile(void)
     g_app.control_enabled = control_get_status()->enabled;
 }
 
-void app_factory_reset(void)
+settings_save_result_t app_factory_reset(void)
 {
     if (supervisor_stop()->cause != STOP_NONE)
-        return;
+        return SETTINGS_SAVE_FAILED;
     profiles_abort();
     control_set_target_override(0U, 0);
     control_set_enabled(0U);
     g_app.fan_forced_on = 0U;
 
     settings_set_defaults();
-    settings_save();
+    settings_save_result_t result = settings_save();
 
     profiles_restore_defaults();
     profiles_select_saved();
@@ -835,4 +827,5 @@ void app_factory_reset(void)
     sensors_filter_reset();
 
     g_app.display_units_f = settings_get()->display_units_f;
+    return result;
 }

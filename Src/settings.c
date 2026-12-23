@@ -1,6 +1,8 @@
 #include "settings.h"
 #include "profiles.h"
 #include "storage.h"
+#include <stdbool.h>
+#include <stddef.h>
 #include <string.h>
 
 #define SETTINGS_DEFAULT_HOLD_TARGET_C_X10       750
@@ -16,55 +18,63 @@
 #define SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT 10U
 
 static settings_data_t g_settings;
-static uint32_t g_settings_seq = 0U;
-static uint16_t g_active_slot_addr = SETTINGS_SLOT_A_ADDR;
+#define SETTINGS_VALID_MARK 0xA55AU
 
 typedef struct
 {
-    uint16_t version;
-    uint16_t crc;
+    uint32_t version;
     uint32_t sequence;
     settings_data_t data;
+    uint32_t crc;
+    uint16_t valid;
 } settings_block_t;
 
-static uint16_t settings_crc(const uint8_t *data, uint32_t len)
+#define SETTINGS_BODY_SIZE offsetof(settings_block_t, valid)
+#define SETTINGS_RECORD_SIZE (SETTINGS_BODY_SIZE + sizeof(uint16_t))
+
+_Static_assert(sizeof(settings_data_t) == 32U, "settings data layout changed");
+_Static_assert(SETTINGS_BODY_SIZE == SETTINGS_FLASH_BODY_SIZE, "settings record layout changed");
+
+static uint32_t settings_crc(const settings_block_t *block)
 {
-    uint16_t crc = 0xFFFFU;
+    const uint8_t *bytes = (const uint8_t *)block;
+    uint32_t crc = UINT32_MAX;
 
-    for (uint32_t i = 0; i < len; i++)
+    for (size_t i = 0; i < offsetof(settings_block_t, crc); ++i)
     {
-        crc ^= data[i];
-        for (uint8_t j = 0; j < 8U; j++)
-        {
-            if ((crc & 1U) != 0U)
-            {
-                crc = (uint16_t)((crc >> 1) ^ 0xA001U);
-            }
-            else
-            {
-                crc >>= 1;
-            }
-        }
+        crc ^= bytes[i];
+        for (unsigned j = 0; j < 8U; ++j)
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
     }
-
-    return crc;
+    return ~crc;
 }
 
-static int settings_block_is_valid(const settings_block_t *block)
+static bool settings_block_is_valid(const settings_block_t *block)
 {
-    uint16_t crc = settings_crc((const uint8_t *)&block->data, sizeof(block->data));
+    return block->valid == SETTINGS_VALID_MARK && block->version == SETTINGS_VERSION &&
+           block->crc == settings_crc(block);
+}
 
-    if (block->version != SETTINGS_VERSION)
+static uint32_t settings_read_newest(settings_block_t *newest)
+{
+    settings_block_t a, b;
+    storage_read_settings_page(SETTINGS_SLOT_A_ADDR, &a, SETTINGS_RECORD_SIZE);
+    storage_read_settings_page(SETTINGS_SLOT_B_ADDR, &b, SETTINGS_RECORD_SIZE);
+    bool valid_a = settings_block_is_valid(&a);
+    bool valid_b = settings_block_is_valid(&b);
+
+    /* Serial number comparison also handles wrap from UINT32_MAX to zero. */
+    if (valid_b && (!valid_a || b.sequence - a.sequence < 0x80000000U))
     {
-        return 0;
+        memcpy(newest, &b, SETTINGS_RECORD_SIZE);
+        return SETTINGS_SLOT_B_ADDR;
     }
-
-    if (crc != block->crc)
+    if (valid_a)
     {
-        return 0;
+        memcpy(newest, &a, SETTINGS_RECORD_SIZE);
+        return SETTINGS_SLOT_A_ADDR;
     }
-
-    return 1;
+    return 0U;
 }
 
 void settings_set_defaults(void)
@@ -86,44 +96,31 @@ void settings_set_defaults(void)
 }
 
 
-static int32_t clamp_calibration(int32_t value, int32_t low, int32_t high)
+static void settings_load_checked(const settings_data_t *data)
 {
-    return value < low ? low : value > high ? high : value;
-}
-
-static void settings_sanitize(void)
-{
-    g_settings.hold_target_c_x10 = clamp_calibration(g_settings.hold_target_c_x10, 300, 2600);
-    g_settings.left_gain_x1000 = clamp_calibration(g_settings.left_gain_x1000, 800, 1200);
-    g_settings.right_gain_x1000 = clamp_calibration(g_settings.right_gain_x1000, 800, 1200);
-    g_settings.left_offset_c_x10 = clamp_calibration(g_settings.left_offset_c_x10, -200, 200);
-    g_settings.right_offset_c_x10 = clamp_calibration(g_settings.right_offset_c_x10, -200, 200);
-    if (g_settings.profile_fan_duty_percent > 100U)
-    {
-        g_settings.profile_fan_duty_percent = SETTINGS_DEFAULT_PROFILE_FAN_DUTY_PCT;
-    }
-
-    if ((g_settings.case_fan_cj_setpoint_c_x10 < SETTINGS_MIN_CASE_FAN_CJ_C_X10) ||
-        (g_settings.case_fan_cj_setpoint_c_x10 > SETTINGS_MAX_CASE_FAN_CJ_C_X10))
-    {
-        g_settings.case_fan_cj_setpoint_c_x10 = SETTINGS_DEFAULT_CASE_FAN_CJ_C_X10;
-    }
-
-    if (g_settings.graph_temp_scale_extra_percent > SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT)
-    {
-        g_settings.graph_temp_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TEMP_SCALE_EXTRA_PCT;
-    }
-
-    if (g_settings.graph_time_scale_extra_percent > SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT)
-    {
-        g_settings.graph_time_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT;
-    }
-
-    if ((g_settings.last_builtin_profile_plus1 == 0U) ||
-        (g_settings.last_builtin_profile_plus1 > (uint8_t)PROFILE_BUILTIN_COUNT))
-    {
-        g_settings.last_builtin_profile_plus1 = (uint8_t)PROFILE_BUILTIN_SAC305 + 1U;
-    }
+    /* g_settings already contains the defaults for any fields we reject. */
+#define LOAD_FIELD(field, min, max) \
+    do { \
+        int32_t value = data->field; \
+        if (value >= (min) && value <= (max)) \
+            g_settings.field = data->field; \
+    } while (0)
+    LOAD_FIELD(left_gain_x1000, 800, 1200);
+    LOAD_FIELD(right_gain_x1000, 800, 1200);
+    LOAD_FIELD(left_offset_c_x10, -200, 200);
+    LOAD_FIELD(right_offset_c_x10, -200, 200);
+    LOAD_FIELD(calib_left_offset_c_x10, -200, 200);
+    LOAD_FIELD(calib_right_offset_c_x10, -200, 200);
+    LOAD_FIELD(hold_target_c_x10, 300, 2600);
+    LOAD_FIELD(control_deadband_c_x10, 5, 300);
+    LOAD_FIELD(control_cool_margin_c_x10, 10, 500);
+    LOAD_FIELD(display_units_f, 0, 1);
+    LOAD_FIELD(profile_fan_duty_percent, 0, 100);
+    LOAD_FIELD(case_fan_cj_setpoint_c_x10, SETTINGS_MIN_CASE_FAN_CJ_C_X10, SETTINGS_MAX_CASE_FAN_CJ_C_X10);
+    LOAD_FIELD(graph_temp_scale_extra_percent, 0, SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT);
+    LOAD_FIELD(graph_time_scale_extra_percent, 0, SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT);
+    LOAD_FIELD(last_builtin_profile_plus1, 1, PROFILE_BUILTIN_COUNT);
+#undef LOAD_FIELD
 }
 
 const settings_data_t *settings_get(void)
@@ -217,19 +214,16 @@ void settings_set_graph_time_scale_extra_percent(uint8_t extra_percent)
 
 uint8_t settings_get_graph_temp_scale_extra_percent(void)
 {
-    settings_sanitize();
     return g_settings.graph_temp_scale_extra_percent;
 }
 
 uint8_t settings_get_graph_time_scale_extra_percent(void)
 {
-    settings_sanitize();
     return g_settings.graph_time_scale_extra_percent;
 }
 
 uint8_t settings_get_last_builtin_profile_id(void)
 {
-    settings_sanitize();
     return (uint8_t)(g_settings.last_builtin_profile_plus1 - 1U);
 }
 
@@ -246,77 +240,26 @@ void settings_set_last_builtin_profile_id(uint8_t builtin_id)
 
 void settings_init(void)
 {
-    settings_block_t block_a;
-    settings_block_t block_b;
-    int valid_a;
-    int valid_b;
-
-    memset(&block_a, 0, sizeof(block_a));
-    memset(&block_b, 0, sizeof(block_b));
-
-    valid_a = (storage_read_bytes(SETTINGS_SLOT_A_ADDR, (uint8_t *)&block_a, sizeof(block_a)) == 0)
-              && settings_block_is_valid(&block_a);
-
-    valid_b = (storage_read_bytes(SETTINGS_SLOT_B_ADDR, (uint8_t *)&block_b, sizeof(block_b)) == 0)
-              && settings_block_is_valid(&block_b);
-
-    if (valid_a && valid_b)
-    {
-        if (block_b.sequence >= block_a.sequence)
-        {
-            memcpy(&g_settings, &block_b.data, sizeof(g_settings));
-            g_settings_seq = block_b.sequence;
-            g_active_slot_addr = SETTINGS_SLOT_B_ADDR;
-        }
-        else
-        {
-            memcpy(&g_settings, &block_a.data, sizeof(g_settings));
-            g_settings_seq = block_a.sequence;
-            g_active_slot_addr = SETTINGS_SLOT_A_ADDR;
-        }
-        settings_sanitize();
-        return;
-    }
-
-    if (valid_a)
-    {
-        memcpy(&g_settings, &block_a.data, sizeof(g_settings));
-        g_settings_seq = block_a.sequence;
-        g_active_slot_addr = SETTINGS_SLOT_A_ADDR;
-        settings_sanitize();
-        return;
-    }
-
-    if (valid_b)
-    {
-        memcpy(&g_settings, &block_b.data, sizeof(g_settings));
-        g_settings_seq = block_b.sequence;
-        g_active_slot_addr = SETTINGS_SLOT_B_ADDR;
-        settings_sanitize();
-        return;
-    }
-
+    settings_block_t newest;
     settings_set_defaults();
-    g_settings_seq = 0U;
-    g_active_slot_addr = SETTINGS_SLOT_A_ADDR;
+    if (settings_read_newest(&newest) != 0U)
+        settings_load_checked(&newest.data);
 }
 
-void settings_save(void)
+settings_save_result_t settings_save(void)
 {
-    settings_block_t block;
-    uint16_t target_slot_addr;
+    settings_block_t newest;
+    uint32_t active = settings_read_newest(&newest);
+    if (active != 0U && memcmp(&g_settings, &newest.data, sizeof(g_settings)) == 0)
+        return SETTINGS_SAVE_UNCHANGED;
 
-    memset(&block, 0, sizeof(block));
-    block.version = SETTINGS_VERSION;
-    block.sequence = g_settings_seq + 1U;
-    memcpy(&block.data, &g_settings, sizeof(g_settings));
-    block.crc = settings_crc((const uint8_t *)&block.data, sizeof(block.data));
-
-    target_slot_addr = (g_active_slot_addr == SETTINGS_SLOT_A_ADDR) ? SETTINGS_SLOT_B_ADDR : SETTINGS_SLOT_A_ADDR;
-
-    if (storage_write_bytes(target_slot_addr, (const uint8_t *)&block, sizeof(block)) == 0)
-    {
-        g_settings_seq = block.sequence;
-        g_active_slot_addr = target_slot_addr;
-    }
+    settings_block_t next = {
+        .version = SETTINGS_VERSION,
+        .sequence = active != 0U ? newest.sequence + 1U : 1U,
+        .data = g_settings
+    };
+    next.crc = settings_crc(&next);
+    uint32_t target = active == SETTINGS_SLOT_A_ADDR ? SETTINGS_SLOT_B_ADDR : SETTINGS_SLOT_A_ADDR;
+    return storage_write_settings_page(target, &next, SETTINGS_BODY_SIZE, SETTINGS_VALID_MARK) == 0
+           ? SETTINGS_SAVE_WRITTEN : SETTINGS_SAVE_FAILED;
 }
