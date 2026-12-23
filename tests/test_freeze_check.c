@@ -205,8 +205,7 @@ static void custom_save_feedback(void)
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Edit custom. */
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Target page. */
-    tap(OK_START_Pin); /* Edit target. */
+    tap(OK_START_Pin); /* Enter TEMP. */
     tap(UP_Pin);
     host_flash_fail_erase = 1;
     tap(OK_START_Pin);
@@ -214,9 +213,9 @@ static void custom_save_feedback(void)
     check_banner();
 
     host_flash_fail_erase = 0;
-    for (unsigned i = 0; i < 3; ++i)
-        tap(DOWN_Pin);
-    tap(OK_START_Pin); /* SAVE retries the kept edit. */
+    tap(OK_START_Pin); /* Enter TEMP again. */
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Save the next change. */
     CHECK_BYTES(host_lcd[7], saved, sizeof saved);
     check_banner();
 }

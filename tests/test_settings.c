@@ -431,7 +431,11 @@ static void check_profile(const profile_t *expected)
 
 static void change_profile(unsigned generation)
 {
-    profiles_adjust_step_count((generation % 2 == 0) ? -1 : 1);
+    uint8_t last = profiles_get_profile()->count - 1U;
+    if (generation % 2 == 0 && last > 0)
+        CHECK(profiles_delete_step(last));
+    if (generation % 2 != 0 && last + 1U < PROFILE_MAX_STEPS)
+        CHECK(profiles_insert_step_after(last));
     for (uint8_t i = 0; i < profiles_segment_count(profiles_get_profile()); ++i) {
         profiles_set_edit_step(i);
         profiles_adjust_edit_target_c_x10(15);
@@ -443,9 +447,7 @@ static void profile_round_trip(void)
 {
     boot_app();
     profiles_select_slot(0U);
-    profiles_adjust_step_count(1);
-    CHECK(profiles_segment(profiles_get_profile(), 4).target_c_x10 == 300);
-    CHECK(profiles_segment(profiles_get_profile(), 4).duration_ms == 5000);
+    CHECK(profiles_insert_step_after(3));
     profiles_set_edit_step(0);
     profiles_adjust_edit_target_c_x10(1400);
     profiles_adjust_edit_duration_s(510);
@@ -457,8 +459,8 @@ static void profile_round_trip(void)
     profiles_select_slot(0U);
     check_profile(&expected);
     /* Delete and re-add a step with the same values. */
-    profiles_adjust_step_count(-1);
-    profiles_adjust_step_count(1);
+    CHECK(profiles_delete_step(4));
+    CHECK(profiles_insert_step_after(3));
     CHECK(profiles_save() == STORAGE_SAVE_UNCHANGED);
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
     profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
@@ -690,7 +692,8 @@ static void custom_slot_edits(void)
     /* Switching back abandons edits that have not been saved to the session. */
     profiles_select_slot(7);
     CHECK(profiles_segment_count(profiles_get_profile()) == 4U);
-    profiles_adjust_step_count(-3);
+    while (profiles_get_profile()->count > 1U)
+        CHECK(profiles_delete_step(profiles_get_profile()->count - 1U));
     CHECK(profiles_set_step(0, 1800, 60));
     profiles_start(host_tick, 250);
     CHECK(!profiles_set_step(0, 1300, 30));
@@ -934,8 +937,8 @@ static void custom_buttons(void)
         selected_row(6); /* BACK */
         tap(UP_Pin);
         selected_row(4);
-        tap(OK_START_Pin); /* EDIT opens the existing editor. */
-        selected_row(2);
+        tap(OK_START_Pin); /* EDIT opens the graph editor. */
+        CHECK(host_lcd[6][0] == 0x7f); /* P in POINT. */
         tap(UP_Pin); /* Editor BACK. */
         tap(OK_START_Pin);
         selected_row(4); /* Return to EDIT on the action menu. */
@@ -1002,7 +1005,7 @@ static void remembered_profiles(void)
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
     selected_row(4);
     service_menu();
-    CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 1"));
+    CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
     service_menu();
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
     tap(OK_START_Pin);
@@ -1081,8 +1084,7 @@ static void run_named_slot_eight(void)
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* EDIT */
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Target page. */
-    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* Enter TEMP. */
     tap(UP_Pin);
     tap(OK_START_Pin); /* Save slot 8. */
     check_feedback(SETTINGS_SAVE_WRITTEN);
@@ -1143,8 +1145,7 @@ static void custom_target_limit(void)
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Edit custom. */
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Target page. */
-    tap(OK_START_Pin); /* Edit the first target. */
+    tap(OK_START_Pin); /* Enter TEMP. */
 
     const profile_t *profile = profiles_get_profile();
     CHECK(profiles_segment(profile, 0).target_c_x10 == 1200);
@@ -1160,72 +1161,354 @@ static void custom_target_limit(void)
     idle_heat();
 }
 
-static void profile_save_buttons(void)
+enum { POINT, TEMP, TIME, ADD, DELETE, BACK };
+
+static void editor_row(unsigned field, bool entered)
+{
+    static const uint8_t initials[] = {0x7f, 0x01, 0x01, 0x7e, 0x7f, 0x7f};
+    static const uint8_t second[] = {0x3e, 0x7f, 0x00, 0x7f, 0x7f, 0x7e};
+    uint8_t mask = entered ? 0xff : 0;
+    CHECK((host_lcd[6][0] ^ mask) == initials[field]);
+    CHECK((host_lcd[6][6] ^ mask) == second[field]);
+    CHECK(host_lcd[6][127] == mask);
+    idle_heat();
+}
+
+static void editor_open(void)
+{
+    tap(OK_START_Pin); /* Home CUSTOM. */
+    tap(OK_START_Pin); /* Slot 1. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* EDIT. */
+    editor_row(POINT, false);
+}
+
+static void editor_fixture(bool curve, unsigned count)
+{
+    static profile_t slots[PROFILE_CUSTOM_SLOTS];
+    boot_app();
+    snapshot_slots(slots);
+    for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
+        profile_t *profile = &slots[slot];
+        profile->kind = curve ? PROFILE_CURVE : PROFILE_STEPS;
+        profile->count = count;
+        memset(profile->values, 0, sizeof profile->values);
+        for (unsigned i = 0; i < count; ++i) {
+            if (curve)
+                profile->values[i] = i == 0 ? 100 : 150;
+            else {
+                profile->values[2 * i] = 1000 + 100 * i;
+                profile->values[2 * i + 1] = 30;
+            }
+        }
+    }
+    CHECK(storage_save_record(PROFILE_SLOT_A_ADDR, 2U, slots, NULL) != STORAGE_SAVE_FAILED);
+    settings_set_last_profile_id(PROFILE_BUILTIN_COUNT);
+    CHECK(settings_save() != SETTINGS_SAVE_FAILED);
+    idle(); /* Reset the flash controller and instrumentation, preserving pages. */
+    boot_app();
+}
+
+static void editor_button_matrix(void)
+{
+    static const unsigned steps[] = {POINT, TEMP, TIME, ADD, DELETE, BACK};
+    static const unsigned curve[] = {POINT, TEMP, BACK};
+    for (unsigned fixture = 0; fixture < 3; ++fixture) {
+        bool is_curve = fixture == 2;
+        unsigned count = is_curve ? 48 : (fixture == 0 ? 1 : 8);
+        const unsigned *fields = is_curve ? curve : steps;
+        unsigned n = is_curve ? 3 : 6;
+        for (unsigned field = 0; field < n; ++field) {
+            for (unsigned move = 0; move < 2; ++move) {
+                editor_fixture(is_curve, count);
+                editor_open();
+                for (unsigned j = 0; j < field; ++j)
+                    tap(DOWN_Pin);
+                editor_row(fields[field], false);
+                tap(move ? UP_Pin : DOWN_Pin);
+                unsigned next = (field + (move ? n - 1 : 1)) % n;
+                editor_row(fields[next], false);
+                tap(OK_START_Pin);
+                if (fields[next] <= TIME) {
+                    editor_row(fields[next], true);
+                    tap(UP_Pin);
+                    editor_row(fields[next], true);
+                    tap(DOWN_Pin);
+                    editor_row(fields[next], true);
+                    tap(OK_START_Pin); /* Return to browsing. */
+                    editor_row(fields[next], false);
+                    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+                } else if (fields[next] == BACK) {
+                    selected_row(4);
+                    tap(OK_START_Pin); /* Reopen EDIT. */
+                    editor_row(POINT, false);
+                } else {
+                    editor_row(fields[next], false);
+                    bool allowed = fields[next] == ADD ? count < 8 : count > 1;
+                    unsigned expected = fields[next] == ADD ? count + allowed : count - allowed;
+                    CHECK(profiles_get_profile()->count == expected);
+                    CHECK(host_flash_erases == allowed);
+                    if (!allowed)
+                        CHECK(host_lcd[6][(fields[next] == ADD ? 4 : 7) * 6 + 1] == 0x1c); /* '(' */
+                }
+                idle_heat();
+            }
+        }
+    }
+}
+
+static void editor_no_record_on_unchanged_leave(void)
 {
     boot_app();
-    static profile_t defaults;
-    profiles_select_slot(0U);
-    defaults = *profiles_get_profile();
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom list. */
-    tap(OK_START_Pin); /* Select slot 1. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Edit custom. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Target page. */
-    tap(OK_START_Pin);
-    tap(UP_Pin);
-    CHECK(host_flash_erases == 1); /* Slot selection saved settings. */
-    host_flash_fail_erase = 1;
-    tap(OK_START_Pin);
-    check_feedback(SETTINGS_SAVE_FAILED);
-    profile_t kept = *profiles_get_profile();
-    CHECK(profiles_segment(&kept, 0).target_c_x10 == 1205);
-
-    host_flash_fail_erase = 0;
-    for (unsigned i = 0; i < 3; ++i)
-        tap(DOWN_Pin);
-    tap(OK_START_Pin); /* SAVE retries the kept edit. */
-    check_feedback(SETTINGS_SAVE_WRITTEN);
+    tap(DOWN_Pin); /* Home CUSTOM. */
+    editor_open();
     unsigned erases = host_flash_erases;
-    tap(OK_START_Pin);
-    check_feedback(SETTINGS_SAVE_UNCHANGED);
-    CHECK(host_flash_erases == erases);
-
-    for (unsigned i = 0; i < 3; ++i)
-        tap(UP_Pin);
-    tap(OK_START_Pin); /* Target page. */
+    unsigned programs = host_flash_programs;
     tap(OK_START_Pin);
     tap(UP_Pin);
-    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1210);
-    service_menu(); /* Leave the unconfirmed edit using the existing combo. */
-    check_profile(&kept);
-    CHECK(host_flash_erases == erases);
+    tap(OK_START_Pin); /* POINT changed, with no profile record yet. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* Unchanged TEMP. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* Unchanged TIME. */
+    CHECK(host_flash_erases == erases && host_flash_programs == programs);
+    idle_heat();
+}
 
+static void editor_cycle_power(void)
+{
+    static profile_t saved_profile;
+    saved_profile = *profiles_get_profile();
+    CHECK(host_flash_erases == 1);
+    CHECK(host_flash_programs == PROFILE_FLASH_BODY_SIZE / 2U + 1U);
+    check_feedback(SETTINGS_SAVE_WRITTEN);
+    idle();
+    boot_app();
+    check_profile(&saved_profile);
+    editor_open();
+}
+
+static void profile_save_buttons(void)
+{
+    editor_fixture(false, 3);
+    editor_open();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
     tap(UP_Pin);
-    tap(UP_Pin);
-    tap(OK_START_Pin); /* Service profile step page. */
+    unsigned lcd_writes = host_lcd_writes;
+    tap(OK_START_Pin);
+    CHECK(host_lcd_writes_at_erase == lcd_writes);
+    CHECK(host_lcd_writes > lcd_writes);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1005);
+    editor_cycle_power();
+
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 25000);
+    editor_cycle_power();
+
     for (unsigned i = 0; i < 3; ++i)
         tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Edit step count. */
+    tap(OK_START_Pin);
+    CHECK(profiles_get_profile()->count == 4);
+    CHECK(profiles_get_edit_step() == 1);
+    CHECK(profiles_segment(profiles_get_profile(), 1).target_c_x10 == 1005);
+    CHECK(profiles_segment(profiles_get_profile(), 1).duration_ms == 30000);
+    CHECK(profiles_segment(profiles_get_profile(), 2).target_c_x10 == 1100);
+    editor_cycle_power();
+
+    tap(OK_START_Pin);
     tap(UP_Pin);
-    host_flash_fail_erase = 1;
+    tap(OK_START_Pin);
+    CHECK(host_flash_erases == 0);
+    tap(UP_Pin); /* BACK */
+    tap(UP_Pin); /* DELETE */
+    tap(OK_START_Pin);
+    CHECK(profiles_get_profile()->count == 3);
+    CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 25000);
+    CHECK(profiles_segment(profiles_get_profile(), 1).target_c_x10 == 1100);
+    editor_cycle_power();
+}
+
+static void editor_service(void)
+{
+    editor_fixture(false, 3);
+    editor_open();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    host_flash_fail_unlock = 1;
     tap(OK_START_Pin);
     check_feedback(SETTINGS_SAVE_FAILED);
-    CHECK(profiles_segment_count(profiles_get_profile()) == 5);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1005);
+    host_flash_fail_unlock = 0;
+    tap(OK_START_Pin); /* TEMP re-enters. */
+    tap(UP_Pin);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1010);
+    service_menu();
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1005);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    tap(OK_START_Pin); /* DIAGNOSTICS. */
+    idle_heat();
+    service_menu(); /* Home, with slot 1 still selected. */
+    editor_open();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1010);
+    editor_cycle_power();
 
-    host_flash_fail_erase = 0;
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Service save page. */
+    service_menu();
+    tap(UP_Pin);
+    tap(UP_Pin);
+    CHECK(host_lcd[6][12] == 0x80); /* Inverted R. */
+    CHECK(host_lcd[6][12 + 17 * 6] == 0xb9); /* Final S fits. */
+    tap(OK_START_Pin); /* Restore page, then UP goes straight back to service. */
+    CHECK(host_lcd[0][0] == 0x7f && host_lcd[0][6] == 0x7f); /* RE */
+    CHECK(host_lcd[4][0] == 0x7e && host_lcd[4][24] == 0x36); /* ALL 8 */
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* Confirm restore. */
     check_feedback(SETTINGS_SAVE_WRITTEN);
-    CHECK(host_flash_erases == erases + 2); /* Failed erase and successful retry. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Restore profile defaults. */
-    check_feedback(SETTINGS_SAVE_WRITTEN);
-    CHECK(host_flash_erases == erases + 3);
+    idle();
     boot_app();
-    profiles_select_slot(0U);
-    check_profile(&defaults);
+    for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
+        profiles_select_slot(slot);
+        CHECK(profiles_get_profile()->count == 4);
+        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1200);
+    }
+}
+
+static void editor_cancel_point_and_time(void)
+{
+    editor_fixture(false, 3);
+    editor_open();
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(profiles_get_edit_step() == 1);
+    service_menu();
+    CHECK(profiles_get_edit_step() == 0);
+    service_menu();
+    editor_open();
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 35000);
+    button(UP_Pin | DOWN_Pin, true);
+    button(OK_START_Pin, true); /* OK during the shortcut must not save TIME. */
+    for (unsigned i = 0; i < 150 && host_lcd[0][12] != (uint8_t)~0x7f; ++i)
+        step();
+    CHECK(host_lcd[0][12] == (uint8_t)~0x7f); /* Inverted D in DIAGNOSTICS. */
+    button(OK_START_Pin, false);
+    button(UP_Pin | DOWN_Pin, false);
+    CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 30000);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    idle_heat();
+}
+
+static void editor_curve_limits(void)
+{
+    editor_fixture(true, 48);
+    editor_open();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    for (unsigned i = 0; i < 100; ++i)
+        tap(DOWN_Pin);
+    CHECK(profiles_get_profile()->values[0] == 1);
+    for (unsigned i = 0; i < 260; ++i)
+        tap(UP_Pin);
+    CHECK(profiles_get_profile()->values[0] == 260);
+    CHECK(host_flash_erases == 0);
+}
+
+static bool editor_pixel(unsigned x, unsigned y)
+{
+    return (host_lcd[y / 8][x] & (1U << (y % 8))) != 0;
+}
+
+static void editor_marker(unsigned x, unsigned y)
+{
+    for (int dx = -2; dx <= 2; ++dx)
+        for (int dy = -2; dy <= 2; ++dy)
+            CHECK(editor_pixel(x + dx, y + dy));
+}
+
+static void editor_curve_pixels(void)
+{
+    editor_fixture(true, 48);
+    editor_open();
+    editor_marker(2, 29);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(profiles_get_profile()->values[0] == 101);
+    for (unsigned i = 0; i < 29; ++i)
+        tap(UP_Pin);
+    CHECK(profiles_get_profile()->values[0] == 130);
+    editor_marker(2, 24);
+    CHECK(!editor_pixel(0, 29));
+    CHECK(host_flash_erases == 0);
+    tap(OK_START_Pin);
+    editor_cycle_power();
+    tap(OK_START_Pin);
+    for (unsigned i = 0; i < 48; ++i)
+        tap(UP_Pin);
+    CHECK(profiles_get_edit_step() == 47);
+    editor_marker(125, 21);
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    CHECK(profiles_get_profile()->values[47] == 149);
+    CHECK(profiles_get_total_duration_ms(profiles_get_profile()) == 470000U);
+    service_menu(); /* Roll back the last point. */
+    CHECK(profiles_get_profile()->values[47] == 150);
+    CHECK(host_flash_erases == 0);
+}
+
+static void editor_step_pixels(void)
+{
+    editor_fixture(false, 3);
+    editor_open();
+    editor_marker(43, 29);
+    CHECK(editor_pixel(22, 35)); /* First ramp, away from the marker. */
+    settings_set_display_units_f(true);
+    tap(DOWN_Pin);
+    editor_row(TEMP, false);
+    CHECK(host_lcd[6][10 * 6 + 4] == 0x01); /* F in TEMP 212.0F */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 35000U);
+    editor_marker(47, 29);
+    CHECK(!editor_pixel(22, 35) && editor_pixel(22, 36));
+    CHECK(!editor_pixel(41, 27));
+    CHECK(host_flash_erases == 0);
+}
+
+static void editor_navigation_lock(void)
+{
+    for (unsigned run = 0; run < 2; ++run) {
+        editor_fixture(false, 3);
+        editor_open();
+        tap(OK_START_Pin);
+        if (run)
+            app_toggle_profile(host_tick);
+        else
+            app_toggle_heat_force(host_tick);
+        step();
+        CHECK(host_lcd[6][0] != (uint8_t)~0x7f); /* No entered POINT field. */
+        tap(DOWN_Pin);
+        tap(OK_START_Pin);
+        CHECK(!profiles_get_status()->active && !control_get_status()->enabled);
+    }
 }
 
 static void manual_feedback(void)
@@ -1721,7 +2004,15 @@ int main(void)
     failed |= test_case("out-of-range remembered profile boots to SAC305", invalid_remembered_profile);
     failed |= test_case("slot 8 keeps all 18 name characters on LCD and serial and leaves slots 1-7 unchanged", run_named_slot_eight);
     failed |= test_case("custom target editor saves 260 C and clamps higher edits", custom_target_limit);
-    failed |= test_case("profile save buttons report outcomes, discard abandoned edit and persist defaults", profile_save_buttons);
+    failed |= test_case("editor button matrix on one step, eight steps and 48 curve points", editor_button_matrix);
+    failed |= test_case("POINT and unchanged TEMP or TIME never create a flash record", editor_no_record_on_unchanged_leave);
+    failed |= test_case("editor save points write one record and survive reboot", profile_save_buttons);
+    failed |= test_case("editor refuses saves, rolls back on service entry and restores all eight slots", editor_service);
+    failed |= test_case("service shortcut cancels POINT and TIME even with OK held", editor_cancel_point_and_time);
+    failed |= test_case("curve edits clamp to whole degrees 1 through 260", editor_curve_limits);
+    failed |= test_case("curve marker tracks point zero, temperature and the last point", editor_curve_pixels);
+    failed |= test_case("step marker follows time changes and temperature uses display units", editor_step_pixels);
+    failed |= test_case("run and hold navigation bypass the editor", editor_navigation_lock);
     failed |= test_case("manual save feedback and safe next OK", manual_feedback);
     failed |= test_case("manual target moves both ways, persists and is used by START HOLD", manual_target);
     failed |= test_case("MAN HOLD idle buttons and the next OK in every selection", manual_buttons);

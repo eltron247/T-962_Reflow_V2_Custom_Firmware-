@@ -476,7 +476,7 @@ bool profiles_delete_step(uint8_t index)
 
 void profiles_set_edit_step(uint8_t step_index)
 {
-    uint8_t count = profiles_segment_count(g_selected);
+    uint8_t count = g_selected->count;
     g_edit_step = 0U;
     if (count != 0U)
         g_edit_step = step_index < count ? step_index : count - 1U;
@@ -496,6 +496,13 @@ static uint16_t clamp_edit(int32_t value, uint16_t min, uint16_t max)
 
 void profiles_adjust_edit_target_c_x10(int16_t delta_c_x10)
 {
+    if (g_selected->kind == PROFILE_CURVE)
+    {
+        profiles_set_curve_point(g_edit_step,
+                                 clamp_edit(g_selected->values[g_edit_step] + (int32_t)delta_c_x10 / 10,
+                                            1U, PROFILE_TARGET_MAX_C_X10 / 10U));
+        return;
+    }
     profile_step_t step = profiles_segment(g_selected, g_edit_step);
     profiles_set_step(g_edit_step,
                       clamp_edit(step.target_c_x10 + (int32_t)delta_c_x10,
@@ -509,17 +516,6 @@ void profiles_adjust_edit_duration_s(int16_t delta_s)
     profiles_set_step(g_edit_step, step.target_c_x10,
                       clamp_edit((int32_t)(step.duration_ms / 1000U) + delta_s,
                                  PROFILE_DURATION_MIN_S, PROFILE_MAX_STEP_SECONDS));
-}
-
-void profiles_adjust_step_count(int8_t delta)
-{
-    if (!can_edit(PROFILE_STEPS))
-        return;
-    uint8_t count = clamp_edit(g_profile.count + (int32_t)delta, 1U, PROFILE_MAX_STEPS);
-    while (g_profile.count < count)
-        insert_step(g_profile.count, PROFILE_TARGET_MIN_C_X10, PROFILE_DURATION_MIN_S);
-    while (g_profile.count > count)
-        profiles_delete_step(g_profile.count - 1U);
 }
 
 storage_save_result_t profiles_save(void)

@@ -52,6 +52,7 @@ int host_usart_step(void)
 }
 
 uint8_t host_lcd[8][128];
+unsigned host_lcd_writes, host_lcd_writes_at_erase;
 static uint8_t lcd_page[2], lcd_column[2];
 
 static void lcd_latch(void)
@@ -62,6 +63,7 @@ static void lcd_latch(void)
         if (!(pins & (chip == 0 ? LCD_CSA_Pin : LCD_CSB_Pin)))
             continue;
         if (pins & LCD_RS_Pin) {
+            ++host_lcd_writes;
             host_lcd[lcd_page[chip]][64U * chip + lcd_column[chip]] = data;
             lcd_column[chip] = (lcd_column[chip] + 1U) & 63U;
         } else if ((data & 0xF8U) == 0xB8U) {
@@ -136,6 +138,7 @@ HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *erase, uint32_t *pag
         return HAL_ERROR;
 
     ++host_flash_erases;
+    host_lcd_writes_at_erase = host_lcd_writes;
     host_flash_last_erase = address;
     host_flash_heat_low_at_erase = (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin) == 0U;
     host_flash_heat_off_writes_at_erase = host_heat_off_writes;

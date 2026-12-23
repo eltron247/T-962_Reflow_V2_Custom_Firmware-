@@ -25,10 +25,14 @@ firmware; see NOTICE and LICENSE.
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
 - CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
   either profile list saves the choice and restores it and its menu position at the next power-on.
-- The eight custom profiles share two flash pages at 0x0800F800 and 0x0800FC00. OK to finish an edit and SAVE
-  write the selected slot's changes. Factory reset restores CUSTOM 1 through CUSTOM 8 and selects SAC305.
-  If a save fails, the current choice or edit stays available for the session and the LCD shows NOT SAVED.
-  The LCD displays profile names in capitals.
+- EDIT shows the graph and marks the selected point. UP/DOWN selects a field and OK enters or leaves
+  POINT, TEMP or TIME. While entered, UP/DOWN changes the value. Leaving a changed TEMP or TIME saves.
+  ADD inserts a 30 s step with the selected target and selects it. DELETE removes the selected step.
+  Both save immediately and respect the one-to-eight-step limits. CURVE profiles offer POINT, TEMP and BACK
+  and keep their 10 s spacing. A stop or the UP+DOWN service shortcut cancels the value currently being edited.
+- The eight custom profiles share two flash pages at 0x0800F800 and 0x0800FC00. NOT SAVED means the edit
+  remains available for the session. Service RESTORE 8 PROFILES restores CUSTOM 1 through CUSTOM 8.
+  Factory reset also selects SAC305. The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The LCD target and serial
   Set column show the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the

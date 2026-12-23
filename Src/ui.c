@@ -29,7 +29,7 @@ typedef enum
   UI_PAGE_BUILTIN_MENU,
   UI_PAGE_CUSTOM_LIST,
   UI_PAGE_CUSTOM_MENU,
-  UI_PAGE_CUSTOM_EDIT_MENU,
+  UI_PAGE_EDITOR,
   UI_PAGE_RUN,
   UI_PAGE_PROFILE,
   UI_PAGE_PROFILE_STATUS,
@@ -51,11 +51,6 @@ typedef enum
   UI_PAGE_GRAPH_TIME_SCALE,
   UI_PAGE_CONTROL,
   UI_PAGE_FAN,
-  UI_PAGE_PROFILE_STEP,
-  UI_PAGE_PROFILE_TARGET,
-  UI_PAGE_PROFILE_DURATION,
-  UI_PAGE_PROFILE_COUNT,
-  UI_PAGE_PROFILE_SAVE,
   UI_PAGE_PROFILE_DEFAULTS,
   UI_PAGE_FACTORY_RESET,
   UI_PAGE_COUNT
@@ -90,14 +85,14 @@ typedef enum
 
 typedef enum
 {
-  UI_CUSTOM_EDIT_STEP = 0,
-  UI_CUSTOM_EDIT_TARGET,
-  UI_CUSTOM_EDIT_DURATION,
-  UI_CUSTOM_EDIT_COUNT,
-  UI_CUSTOM_EDIT_SAVE,
-  UI_CUSTOM_EDIT_BACK,
-  UI_CUSTOM_EDIT_COUNT_ITEMS
-} ui_custom_edit_item_t;
+  UI_EDITOR_POINT = 0,
+  UI_EDITOR_TEMP,
+  UI_EDITOR_TIME,
+  UI_EDITOR_ADD,
+  UI_EDITOR_DELETE,
+  UI_EDITOR_BACK,
+  UI_EDITOR_COUNT
+} ui_editor_field_t;
 
 typedef enum
 {
@@ -157,7 +152,8 @@ typedef struct
   uint8_t builtin_item;
   uint8_t custom_slot;
   uint8_t custom_item;
-  uint8_t custom_edit_item;
+  uint8_t editor_field;
+  uint16_t editor_before;
   uint8_t run_item;
   uint8_t profile_item;
   bool profile_pause_visible;
@@ -268,7 +264,6 @@ static void LCD_BufferWriteString(uint8_t buffer[8][128], uint8_t x, uint8_t pag
 static void LCD_BufferWriteStringClipped(uint8_t buffer[8][128], uint8_t x, uint8_t page, const char *s);
 static void LCD_BufferInvertPage(uint8_t buffer[8][128], uint8_t page);
 static void LCD_BufferSetPixel(uint8_t buffer[8][128], uint8_t x, uint8_t y);
-static void LCD_BufferDrawDot(uint8_t buffer[8][128], uint8_t x, uint8_t y);
 static void LCD_BufferDrawLine(uint8_t buffer[8][128], uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1);
 static void LCD_FlushFull(void);
 static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_ms, int16_t start_c_x10);
@@ -286,10 +281,6 @@ static void FormatValueLine(char *dst, const char *label, int16_t value_x10, uin
 static void FormatSimpleStateLine(char *dst, const char *label, const char *value);
 static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000);
 static void FormatProfileLine(char *dst, const app_status_t *status);
-static void FormatProfileEditStepLine(char *dst);
-static void FormatProfileEditTargetLine(char *dst, const app_status_t *status);
-static void FormatProfileEditDurationLine(char *dst);
-static void FormatProfileEditCountLine(char *dst);
 static void FormatHeaderLine(char *dst, const char *title, const app_status_t *status);
 static void FormatHomeLine(char *dst, const char *label, uint8_t selected);
 static void FormatActionLine(char *dst, const char *label, uint8_t selected);
@@ -606,15 +597,6 @@ static void LCD_BufferSetPixel(uint8_t buffer[8][128], uint8_t x, uint8_t y)
 static int16_t UI_AbsI16(int16_t v)
 {
   return (v < 0) ? (int16_t)(-v) : v;
-}
-
-static void LCD_BufferDrawDot(uint8_t buffer[8][128], uint8_t x, uint8_t y)
-{
-  LCD_BufferSetPixel(buffer, x, y);
-  if (x > 0U) { LCD_BufferSetPixel(buffer, (uint8_t)(x - 1U), y); }
-  if (x < 127U) { LCD_BufferSetPixel(buffer, (uint8_t)(x + 1U), y); }
-  if (y > 0U) { LCD_BufferSetPixel(buffer, x, (uint8_t)(y - 1U)); }
-  if (y < 63U) { LCD_BufferSetPixel(buffer, x, (uint8_t)(y + 1U)); }
 }
 
 static void LCD_BufferDrawLine(uint8_t buffer[8][128], uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1)
@@ -1232,7 +1214,6 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
     g_ui.builtin_item = id;
   }
   g_ui.custom_item = (uint8_t)UI_CUSTOM_RUN;
-  g_ui.custom_edit_item = (uint8_t)UI_CUSTOM_EDIT_STEP;
   g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
   g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
   SafeCopy3(g_ui.last_button, "---");
@@ -1306,40 +1287,84 @@ static void FormatManualPvTargetLine(char *dst, const app_status_t *status)
 }
 
 
-static void FormatProfileEditStepLine(char *dst)
+static uint16_t UI_EditorValue(void)
 {
-  uint8_t step = profiles_get_edit_step();
   const profile_t *profile = profiles_get_profile();
-  (void)snprintf(dst, 20U, "STEP %u OF %u",
-                 (unsigned int)(step + 1U),
-                 (unsigned int)profiles_segment_count(profile));
+  uint8_t point = profiles_get_edit_step();
+  if (g_ui.editor_field == UI_EDITOR_POINT)
+    return point;
+  if (profile->kind == PROFILE_CURVE)
+    return profile->values[point];
+  profile_step_t step = profiles_segment(profile, point);
+  return g_ui.editor_field == UI_EDITOR_TEMP ? step.target_c_x10 : step.duration_ms / 1000U;
 }
 
-static void FormatProfileEditTargetLine(char *dst, const app_status_t *status)
+static void UI_DrawEditor(void)
 {
   const profile_t *profile = profiles_get_profile();
-  uint8_t step = profiles_get_edit_step();
-  int16_t value_c_x10 = profiles_segment(profile, step).target_c_x10;
-  int16_t value_disp_x10 = status->display_units_f ? temps_c_to_f_x10(value_c_x10) : value_c_x10;
-  uint16_t absv = (value_disp_x10 < 0) ? 0U : (uint16_t)value_disp_x10;
-  (void)snprintf(dst, 20U, "TG %u.%u%c",
-                 (unsigned int)(absv / 10U),
-                 (unsigned int)(absv % 10U),
-                 status->display_units_f ? 'F' : 'C');
-}
+  bool curve = profile->kind == PROFILE_CURVE;
+  uint8_t point = profiles_get_edit_step();
+  uint32_t total_ms = profiles_get_total_duration_ms(profile);
+  uint32_t elapsed_ms = 0U;
+  uint8_t x = 2U;
+  uint8_t y = UI_GraphY(curve ? profile->values[0] * 10U : PROFILE_AMBIENT_C_X10,
+                        0, 2600, 2U, 45U);
+  uint8_t marker_x = x;
+  uint8_t marker_y = y;
 
-static void FormatProfileEditDurationLine(char *dst)
-{
-  const profile_t *profile = profiles_get_profile();
-  uint8_t step = profiles_get_edit_step();
-  uint32_t secs = profiles_segment(profile, step).duration_ms / 1000U;
-  (void)snprintf(dst, 20U, "DU %lus", (unsigned long)secs);
-}
+  for (uint8_t i = 0; i < profiles_segment_count(profile); ++i)
+  {
+    profile_step_t step = profiles_segment(profile, i);
+    elapsed_ms += step.duration_ms;
+    uint8_t next_x = 2U + elapsed_ms * 123U / total_ms;
+    uint8_t next_y = UI_GraphY(step.target_c_x10, 0, 2600, 2U, 45U);
+    LCD_BufferDrawLine(g_ui.lcd_back, x, y, next_x, next_y);
+    x = next_x;
+    y = next_y;
+    if (point == i + (curve ? 1U : 0U))
+    {
+      marker_x = x;
+      marker_y = y;
+    }
+  }
 
-static void FormatProfileEditCountLine(char *dst)
-{
-  const profile_t *profile = profiles_get_profile();
-  (void)snprintf(dst, 20U, "COUNT %u", (unsigned int)profiles_segment_count(profile));
+  for (int dy = -2; dy <= 2; ++dy)
+    for (int dx = -2; dx <= 2; ++dx)
+      LCD_BufferSetPixel(g_ui.lcd_back, marker_x + dx, marker_y + dy);
+
+  char line[20];
+  const char *label = line;
+  switch (g_ui.editor_field)
+  {
+    case UI_EDITOR_POINT:
+      snprintf(line, sizeof line, "POINT %u/%u", (unsigned)(point + !curve),
+               (unsigned)(profile->count - curve));
+      break;
+    case UI_EDITOR_TEMP:
+    {
+      uint16_t temp = UI_EditorValue() * (curve ? 10U : 1U);
+      bool fahrenheit = settings_get()->display_units_f;
+      if (fahrenheit)
+        temp = temps_c_to_f_x10(temp);
+      snprintf(line, sizeof line, "TEMP %u.%u%c", temp / 10U, temp % 10U, fahrenheit ? 'F' : 'C');
+      break;
+    }
+    case UI_EDITOR_TIME:
+      snprintf(line, sizeof line, "TIME %uS", (unsigned)UI_EditorValue());
+      break;
+    case UI_EDITOR_ADD:
+      label = profile->count == PROFILE_MAX_STEPS ? "ADD (MAX 8)" : "ADD";
+      break;
+    case UI_EDITOR_DELETE:
+      label = profile->count == 1U ? "DELETE (MIN 1)" : "DELETE";
+      break;
+    default:
+      label = "BACK";
+      break;
+  }
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, label);
+  if (g_ui.edit_mode == UI_EDIT_PROFILE)
+    LCD_BufferInvertPage(g_ui.lcd_back, 6U);
 }
 
 static void FormatHeaderLine(char *dst, const char *title, const app_status_t *status)
@@ -1452,7 +1477,7 @@ static const char *UI_GetServiceItemLabel(uint8_t item)
     case UI_SERVICE_CAL: return "CALIBRATION";
     case UI_SERVICE_MANUAL: return "MANUAL OUT";
     case UI_SERVICE_SETTINGS: return "SETTINGS";
-    case UI_SERVICE_PROFILE: return "PROFILE EDIT";
+    case UI_SERVICE_PROFILE: return "RESTORE 8 PROFILES";
     case UI_SERVICE_RESET: return "FACTORY RESET";
     default: return "SERVICE";
   }
@@ -1466,7 +1491,7 @@ static uint8_t UI_GetServiceItemStartPage(uint8_t item)
     case UI_SERVICE_CAL: return (uint8_t)UI_PAGE_CALIB;
     case UI_SERVICE_MANUAL: return (uint8_t)UI_PAGE_CONTROL;
     case UI_SERVICE_SETTINGS: return (uint8_t)UI_PAGE_TARGET;
-    case UI_SERVICE_PROFILE: return (uint8_t)UI_PAGE_PROFILE_STEP;
+    case UI_SERVICE_PROFILE: return (uint8_t)UI_PAGE_PROFILE_DEFAULTS;
     case UI_SERVICE_RESET: return (uint8_t)UI_PAGE_FACTORY_RESET;
     default: return (uint8_t)UI_PAGE_SERVICE;
   }
@@ -1497,11 +1522,6 @@ static uint8_t UI_GetServicePageGroup(uint8_t page)
     case UI_PAGE_GRAPH_TEMP_SCALE:
     case UI_PAGE_GRAPH_TIME_SCALE:
       return UI_SERVICE_SETTINGS;
-    case UI_PAGE_PROFILE_STEP:
-    case UI_PAGE_PROFILE_TARGET:
-    case UI_PAGE_PROFILE_DURATION:
-    case UI_PAGE_PROFILE_COUNT:
-    case UI_PAGE_PROFILE_SAVE:
     case UI_PAGE_PROFILE_DEFAULTS:
       return UI_SERVICE_PROFILE;
     case UI_PAGE_FACTORY_RESET:
@@ -1519,7 +1539,7 @@ static uint8_t UI_GetFirstServiceSubPage(uint8_t group)
     case UI_SERVICE_CAL:      return (uint8_t)UI_PAGE_CALIB;
     case UI_SERVICE_MANUAL:   return (uint8_t)UI_PAGE_CONTROL;
     case UI_SERVICE_SETTINGS: return (uint8_t)UI_PAGE_TARGET;
-    case UI_SERVICE_PROFILE:  return (uint8_t)UI_PAGE_PROFILE_STEP;
+    case UI_SERVICE_PROFILE:  return (uint8_t)UI_PAGE_PROFILE_DEFAULTS;
     case UI_SERVICE_RESET:    return (uint8_t)UI_PAGE_FACTORY_RESET;
     default:                  return (uint8_t)UI_PAGE_SERVICE;
   }
@@ -1685,55 +1705,8 @@ static void UI_Render(void)
       if (g_ui.custom_item == UI_CUSTOM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
       break;
 
-    case UI_PAGE_CUSTOM_EDIT_MENU:
-      FormatHeaderLine(line, "EDIT CUSTOM", status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
-
-      FormatHomeLine(line, "STEP SELECT", (g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_STEP) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      if (g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_STEP) LCD_BufferInvertPage(g_ui.lcd_back, 2U);
-
-      switch (g_ui.custom_edit_item)
-      {
-        case UI_CUSTOM_EDIT_TARGET:
-          FormatHomeLine(line, "EDIT TARGET", 1U);
-          break;
-        case UI_CUSTOM_EDIT_DURATION:
-          FormatHomeLine(line, "EDIT TIME", 1U);
-          break;
-        case UI_CUSTOM_EDIT_COUNT:
-          FormatHomeLine(line, "STEP COUNT", 1U);
-          break;
-        default:
-          FormatHomeLine(line, "EDIT TARGET", 0U);
-          break;
-      }
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      if ((g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_TARGET) ||
-          (g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_DURATION) ||
-          (g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_COUNT))
-      {
-        LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-      }
-
-      switch (g_ui.custom_edit_item)
-      {
-        case UI_CUSTOM_EDIT_SAVE:
-          FormatHomeLine(line, "SAVE CUSTOM", 1U);
-          break;
-        case UI_CUSTOM_EDIT_BACK:
-          FormatHomeLine(line, "BACK", 1U);
-          break;
-        default:
-          FormatHomeLine(line, "SAVE CUSTOM", 0U);
-          break;
-      }
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
-      if ((g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_SAVE) ||
-          (g_ui.custom_edit_item == (uint8_t)UI_CUSTOM_EDIT_BACK))
-      {
-        LCD_BufferInvertPage(g_ui.lcd_back, 6U);
-      }
+    case UI_PAGE_EDITOR:
+      UI_DrawEditor();
       break;
 
     case UI_PAGE_SERVICE:
@@ -1752,8 +1725,7 @@ static void UI_Render(void)
         row_item = (uint8_t)(first_item + row);
         if (row_item < UI_SERVICE_COUNT)
         {
-          FormatHomeLine(line, UI_GetServiceItemLabel(row_item), (g_ui.service_item == row_item) ? 1U : 0U);
-          LCD_BufferWriteString(g_ui.lcd_back, 0U, (uint8_t)(row * 2U), line);
+          LCD_BufferWriteString(g_ui.lcd_back, 12U, (uint8_t)(row * 2U), UI_GetServiceItemLabel(row_item));
           if (g_ui.service_item == row_item)
           {
             LCD_BufferInvertPage(g_ui.lcd_back, (uint8_t)(row * 2U));
@@ -2048,52 +2020,10 @@ static void UI_Render(void)
       if (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
       break;
 
-    case UI_PAGE_PROFILE_STEP:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE STEP");
-      FormatProfileEditStepLine(line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, g_ui.edit_mode ? "UPDN SELECT" : "OK EDIT");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "MENU PSTEP");
-      break;
-
-    case UI_PAGE_PROFILE_TARGET:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE TGT");
-      FormatProfileEditTargetLine(line, status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      FormatProfileEditStepLine(line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      if (g_ui.edit_mode) LCD_BufferWriteString(g_ui.lcd_back, 72U, 4U, "UPDN ADJ");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "OK EDIT");
-      break;
-
-    case UI_PAGE_PROFILE_DURATION:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE DUR");
-      FormatProfileEditDurationLine(line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      FormatProfileEditStepLine(line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      if (g_ui.edit_mode) LCD_BufferWriteString(g_ui.lcd_back, 72U, 4U, "UPDN ADJ");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "OK EDIT");
-      break;
-
-    case UI_PAGE_PROFILE_COUNT:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE CNT");
-      FormatProfileEditCountLine(line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, g_ui.edit_mode ? "UPDN ADJST" : "OK EDIT");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, g_ui.edit_mode ? "OK SAVE" : "MENU PCNT");
-      break;
-
-    case UI_PAGE_PROFILE_SAVE:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE SAVE");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK SAVE");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "STEP/TGT/DUR");
-      break;
-
     case UI_PAGE_PROFILE_DEFAULTS:
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "PROFILE DFLT");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "RESTORE DEFAULTS");
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "OK RESTORE");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "LEADFREE 4STP");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "ALL 8 PROFILES");
       break;
 
     default:
@@ -2139,11 +2069,6 @@ static bool UI_IsServicePage(ui_page_t page)
     case UI_PAGE_GRAPH_TIME_SCALE:
     case UI_PAGE_CONTROL:
     case UI_PAGE_FAN:
-    case UI_PAGE_PROFILE_STEP:
-    case UI_PAGE_PROFILE_TARGET:
-    case UI_PAGE_PROFILE_DURATION:
-    case UI_PAGE_PROFILE_COUNT:
-    case UI_PAGE_PROFILE_SAVE:
     case UI_PAGE_PROFILE_DEFAULTS:
     case UI_PAGE_FACTORY_RESET:
       return true;
@@ -2188,15 +2113,103 @@ static void UI_AbandonSettingsEdit(void)
   }
 }
 
+static void UI_AbandonProfileEdit(void)
+{
+  if (g_ui.edit_mode != UI_EDIT_PROFILE)
+    return;
+
+  const profile_t *profile = profiles_get_profile();
+  uint8_t point = profiles_get_edit_step();
+  if (g_ui.editor_field == UI_EDITOR_POINT)
+    profiles_set_edit_step(g_ui.editor_before);
+  else if (profile->kind == PROFILE_CURVE)
+    profiles_set_curve_point(point, g_ui.editor_before);
+  else
+  {
+    profile_step_t step = profiles_segment(profile, point);
+    if (g_ui.editor_field == UI_EDITOR_TEMP)
+      profiles_set_step(point, g_ui.editor_before, step.duration_ms / 1000U);
+    else
+      profiles_set_step(point, step.target_c_x10, g_ui.editor_before);
+  }
+  g_ui.edit_mode = UI_EDIT_NONE;
+}
+
+static void UI_MoveEditor(int direction)
+{
+  const profile_t *profile = profiles_get_profile();
+  uint8_t point = profiles_get_edit_step();
+  if (g_ui.edit_mode == UI_EDIT_PROFILE)
+  {
+    switch (g_ui.editor_field)
+    {
+      case UI_EDITOR_POINT:
+        if (point > 0U || direction > 0)
+          profiles_set_edit_step(point + direction);
+        break;
+      case UI_EDITOR_TEMP:
+        profiles_adjust_edit_target_c_x10(direction * (profile->kind == PROFILE_CURVE ? 10 : 5));
+        break;
+      case UI_EDITOR_TIME:
+        profiles_adjust_edit_duration_s(direction * 5);
+        break;
+      default:
+        break;
+    }
+    return;
+  }
+
+  ui_editor_field_t next = (g_ui.editor_field + UI_EDITOR_COUNT - direction) % UI_EDITOR_COUNT;
+  if (profile->kind == PROFILE_CURVE && next >= UI_EDITOR_TIME && next <= UI_EDITOR_DELETE)
+    next = direction < 0 ? UI_EDITOR_BACK : UI_EDITOR_TEMP;
+  g_ui.editor_field = next;
+}
+
+static void UI_EditorOk(void)
+{
+  uint8_t point = profiles_get_edit_step();
+  if (g_ui.edit_mode == UI_EDIT_PROFILE)
+  {
+    g_ui.edit_mode = UI_EDIT_NONE;
+    if (g_ui.editor_field != UI_EDITOR_POINT && UI_EditorValue() != g_ui.editor_before)
+      UI_ReportSave(profiles_save());
+    return;
+  }
+
+  switch (g_ui.editor_field)
+  {
+    case UI_EDITOR_POINT:
+    case UI_EDITOR_TEMP:
+    case UI_EDITOR_TIME:
+      g_ui.editor_before = UI_EditorValue();
+      g_ui.edit_mode = UI_EDIT_PROFILE;
+      break;
+    case UI_EDITOR_ADD:
+      if (profiles_insert_step_after(point))
+      {
+        profiles_set_edit_step(point + 1U);
+        UI_ReportSave(profiles_save());
+      }
+      break;
+    case UI_EDITOR_DELETE:
+      if (profiles_delete_step(point))
+        UI_ReportSave(profiles_save());
+      break;
+    default:
+      g_ui.page = UI_PAGE_CUSTOM_MENU;
+      break;
+  }
+}
+
 static void UI_SetServiceMode(bool enabled)
 {
   UI_AbandonSettingsEdit();
+  UI_AbandonProfileEdit();
   g_ui.service_mode = enabled ? 1U : 0U;
   g_ui.edit_mode = UI_EDIT_NONE;
 
   if (g_ui.service_mode != 0U)
   {
-    profiles_select_slot(0U);
     g_ui.service_item = (uint8_t)UI_SERVICE_DIAG;
     g_ui.page = (uint8_t)UI_PAGE_SERVICE;
     SafeCopy3(g_ui.last_button, "SRV");
@@ -2264,6 +2277,7 @@ void ui_task(uint32_t now_ms)
     if (changed)
     {
       UI_AbandonSettingsEdit();
+      UI_AbandonProfileEdit();
       displayed_stop = stop->cause;
       stop_ok_armed = false;
       g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
@@ -2305,6 +2319,15 @@ void ui_task(uint32_t now_ms)
   bool nav_locked = UI_IsNavigationLocked(status);
   uint8_t locked_page = UI_GetLockedPage(status);
 
+  if (nav_locked && g_ui.page == UI_PAGE_EDITOR)
+  {
+    UI_AbandonProfileEdit();
+    g_ui.page = locked_page;
+    UI_UpdateOkButton(ok_pressed, now_ms);
+    UI_Render();
+    return;
+  }
+
   if ((nav_locked != 0U) && (g_ui.page != locked_page) && (g_ui.edit_mode == UI_EDIT_NONE))
   {
     g_ui.page = locked_page;
@@ -2327,16 +2350,44 @@ void ui_task(uint32_t now_ms)
     else if ((g_ui.combo_armed != 0U) && ((now_ms - g_ui.combo_start_ms) >= UI_SERVICE_HOLD_MS))
     {
       g_ui.save_message = NULL;
+      bool leaving_editor = g_ui.page == UI_PAGE_EDITOR;
       UI_SetServiceMode(g_ui.service_mode == 0U);
       g_ui.combo_armed = 0U;
       Buzzer_BeepCount(2U);
       UI_Render();
+      if (leaving_editor)
+      {
+        /* Require release before OK can act on the service menu. */
+        g_ui.ok = (button_debounce_t){.stable_pressed = 1U, .last_sample_pressed = 1U,
+                                      .last_change_ms = now_ms};
+        return;
+      }
     }
   }
   else
   {
     g_ui.combo_start_ms = 0U;
     g_ui.combo_armed = 0U;
+  }
+
+  if (g_ui.page == UI_PAGE_EDITOR)
+  {
+    bool ok = UI_UpdateOkButton(ok_pressed, now_ms);
+    if (combo_pressed)
+      return;
+    bool down = ButtonUpdate(&g_ui.down, down_pressed, now_ms) || ButtonRepeat(&g_ui.down, now_ms);
+    bool up = ButtonUpdate(&g_ui.up, up_pressed, now_ms) || ButtonRepeat(&g_ui.up, now_ms);
+    if (ok || up || down)
+    {
+      g_ui.save_message = NULL;
+      /* Reserve flash time before doing any LCD work in this pass. */
+      if (ok)
+        UI_EditorOk();
+      else
+        UI_MoveEditor(up ? 1 : -1);
+      UI_Render();
+    }
+    return;
   }
 
   if (g_ui.page == (uint8_t)UI_PAGE_RUN_GRAPH)
@@ -2442,18 +2493,6 @@ void ui_task(uint32_t now_ms)
           settings_set_graph_time_scale_extra_percent(value);
           break;
         }
-        case UI_PAGE_PROFILE_STEP:
-          profiles_set_edit_step((uint8_t)(profiles_get_edit_step() > 0U ? (profiles_get_edit_step() - 1U) : 0U));
-          break;
-        case UI_PAGE_PROFILE_TARGET:
-          profiles_adjust_edit_target_c_x10(-5);
-          break;
-        case UI_PAGE_PROFILE_DURATION:
-          profiles_adjust_edit_duration_s(-5);
-          break;
-        case UI_PAGE_PROFILE_COUNT:
-          profiles_adjust_step_count(-1);
-          break;
         default:
           break;
       }
@@ -2493,12 +2532,6 @@ void ui_task(uint32_t now_ms)
     else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_MENU)
     {
       g_ui.custom_item = (uint8_t)((g_ui.custom_item + 1U) % UI_CUSTOM_COUNT);
-      SafeCopy3(g_ui.last_button, "NXT");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU)
-    {
-      g_ui.custom_edit_item = (uint8_t)((g_ui.custom_edit_item + 1U) % UI_CUSTOM_EDIT_COUNT_ITEMS);
       SafeCopy3(g_ui.last_button, "NXT");
       UI_Render();
     }
@@ -2603,25 +2636,6 @@ void ui_task(uint32_t now_ms)
           settings_set_graph_time_scale_extra_percent(value);
           break;
         }
-        case UI_PAGE_PROFILE_STEP:
-        {
-          const profile_t *profile = profiles_get_profile();
-          uint8_t step = profiles_get_edit_step();
-          if ((step + 1U) < profiles_segment_count(profile))
-          {
-            profiles_set_edit_step((uint8_t)(step + 1U));
-          }
-          break;
-        }
-        case UI_PAGE_PROFILE_TARGET:
-          profiles_adjust_edit_target_c_x10(5);
-          break;
-        case UI_PAGE_PROFILE_DURATION:
-          profiles_adjust_edit_duration_s(5);
-          break;
-        case UI_PAGE_PROFILE_COUNT:
-          profiles_adjust_step_count(1);
-          break;
         default:
           break;
       }
@@ -2668,12 +2682,6 @@ void ui_task(uint32_t now_ms)
     else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_MENU)
     {
       if (g_ui.custom_item > 0U) g_ui.custom_item--; else g_ui.custom_item = (uint8_t)(UI_CUSTOM_COUNT - 1U);
-      SafeCopy3(g_ui.last_button, "PRV");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU)
-    {
-      if (g_ui.custom_edit_item > 0U) g_ui.custom_edit_item--; else g_ui.custom_edit_item = (uint8_t)(UI_CUSTOM_EDIT_COUNT_ITEMS - 1U);
       SafeCopy3(g_ui.last_button, "PRV");
       UI_Render();
     }
@@ -2812,32 +2820,12 @@ void ui_task(uint32_t now_ms)
         }
         else
         {
-          g_ui.custom_edit_item = (uint8_t)UI_CUSTOM_EDIT_STEP;
-          g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
+          g_ui.editor_field = UI_EDITOR_POINT;
+          profiles_set_edit_step(0U);
+          g_ui.page = (uint8_t)UI_PAGE_EDITOR;
           SafeCopy3(g_ui.last_button, "EDT");
         }
         Buzzer_BeepCount(1U);
-        UI_Render();
-        break;
-
-      case UI_PAGE_CUSTOM_EDIT_MENU:
-        switch (g_ui.custom_edit_item)
-        {
-          case UI_CUSTOM_EDIT_STEP:
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE_STEP; SafeCopy3(g_ui.last_button, "PST"); break;
-          case UI_CUSTOM_EDIT_TARGET:
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE_TARGET; SafeCopy3(g_ui.last_button, "PTG"); break;
-          case UI_CUSTOM_EDIT_DURATION:
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE_DURATION; SafeCopy3(g_ui.last_button, "PDU"); break;
-          case UI_CUSTOM_EDIT_COUNT:
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE_COUNT; SafeCopy3(g_ui.last_button, "PCN"); break;
-          case UI_CUSTOM_EDIT_SAVE:
-            UI_ReportSave(profiles_save()); break;
-          default:
-            g_ui.page = (uint8_t)UI_PAGE_CUSTOM_MENU; SafeCopy3(g_ui.last_button, "BAK"); break;
-        }
-        if (g_ui.save_message == NULL)
-          Buzzer_BeepCount(1U);
         UI_Render();
         break;
 
@@ -2909,28 +2897,6 @@ void ui_task(uint32_t now_ms)
         else
         {
           UI_BeginSettingsEdit();
-          SafeCopy3(g_ui.last_button, "EDT");
-          Buzzer_BeepCount(1U);
-        }
-        UI_Render();
-        break;
-
-      case UI_PAGE_PROFILE_STEP:
-      case UI_PAGE_PROFILE_TARGET:
-      case UI_PAGE_PROFILE_DURATION:
-      case UI_PAGE_PROFILE_COUNT:
-        if (g_ui.edit_mode != UI_EDIT_NONE)
-        {
-          g_ui.edit_mode = UI_EDIT_NONE;
-          UI_ReportSave(profiles_save());
-          if (g_ui.service_mode == 0U)
-          {
-            g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
-          }
-        }
-        else
-        {
-          g_ui.edit_mode = UI_EDIT_PROFILE;
           SafeCopy3(g_ui.last_button, "EDT");
           Buzzer_BeepCount(1U);
         }
@@ -3038,21 +3004,8 @@ void ui_task(uint32_t now_ms)
         break;
       }
 
-      case UI_PAGE_PROFILE_SAVE:
-        UI_ReportSave(profiles_save());
-        if (g_ui.service_mode == 0U)
-        {
-          g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
-        }
-        UI_Render();
-        break;
-
       case UI_PAGE_PROFILE_DEFAULTS:
         UI_ReportSave(profiles_restore_defaults());
-        if (g_ui.service_mode == 0U)
-        {
-          g_ui.page = (uint8_t)UI_PAGE_CUSTOM_EDIT_MENU;
-        }
         UI_Render();
         break;
 

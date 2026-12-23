@@ -38,7 +38,10 @@ static void tap(uint16_t pin)
 static void select_steps(const profile_step_t *steps, uint8_t count)
 {
     profiles_select_slot(0U);
-    profiles_adjust_step_count(count - profiles_segment_count(profiles_get_profile()));
+    while (profiles_get_profile()->count > count)
+        CHECK(profiles_delete_step(profiles_get_profile()->count - 1U));
+    while (profiles_get_profile()->count < count)
+        CHECK(profiles_insert_step_after(profiles_get_profile()->count - 1U));
     for (uint8_t i = 0; i < count; ++i)
         CHECK(profiles_set_step(i, steps[i].target_c_x10, steps[i].duration_ms / 1000U));
 }
@@ -521,8 +524,7 @@ static void stop_ack_clears_profile_edit(void)
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Edit custom. */
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Target page. */
-    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* Enter TEMP. */
     int target = profiles_segment(profiles_get_profile(), 0).target_c_x10;
     tap(UP_Pin);
     CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == target + 5);
@@ -531,6 +533,8 @@ static void stop_ack_clears_profile_edit(void)
     while (supervisor_stop()->cause == STOP_NONE)
         cycles(1);
     CHECK(supervisor_stop()->cause == STOP_PROBE);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == target);
+    CHECK(host_flash_erases == 1); /* Only choosing the slot saved settings. */
     host_adc_fail[0] = 0;
     while (!supervisor_stop()->ready)
         cycles(1);
@@ -538,7 +542,9 @@ static void stop_ack_clears_profile_edit(void)
 
     uint8_t home_item[sizeof host_lcd[4]];
     memcpy(home_item, host_lcd[4], sizeof home_item);
-    tap(DOWN_Pin); /* Home selection moves from CUSTOM PROFILE to MANUAL TARGET. */
+    tap(OK_START_Pin); /* A fresh OK opens the custom list. */
+    CHECK(!heat() && !control_get_status()->enabled);
+    tap(DOWN_Pin);
     CHECK(memcmp(home_item, host_lcd[4], sizeof home_item) != 0);
 }
 

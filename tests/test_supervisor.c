@@ -699,7 +699,8 @@ static void profile_finish_sound(void)
     readings(1000, 1000);
     app_init();
     profiles_select_slot(0);
-    profiles_adjust_step_count(1 - profiles_segment_count(profiles_get_profile()));
+    while (profiles_get_profile()->count > 1U)
+        CHECK(profiles_delete_step(profiles_get_profile()->count - 1U));
     CHECK(profiles_set_step(0, 1000, 5));
     app_toggle_profile(host_tick);
     for (unsigned i = 0; i < 24 && profiles_get_status()->active; ++i)

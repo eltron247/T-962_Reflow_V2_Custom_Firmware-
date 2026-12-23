@@ -98,6 +98,7 @@ void NVIC_ClearPendingIRQ(int irq);
 void NVIC_SetPriority(int irq, unsigned priority);
 void NVIC_EnableIRQ(int irq);
 extern uint8_t host_lcd[8][128];
+extern unsigned host_lcd_writes, host_lcd_writes_at_erase;
 
 #define HOST_FLASH_BASE 0x0800F000U
 #define HOST_FLASH_SIZE 4096U
