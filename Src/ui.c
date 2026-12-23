@@ -469,6 +469,7 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case 'U': return (uint8_t[]){0x3F,0x40,0x40,0x40,0x3F}[col];
     case 'V': return (uint8_t[]){0x1F,0x20,0x40,0x20,0x1F}[col];
     case 'W': return (uint8_t[]){0x3F,0x40,0x38,0x40,0x3F}[col];
+    case 'X': return (uint8_t[]){0x63,0x14,0x08,0x14,0x63}[col];
     default: return 0x00;
   }
 }
@@ -1903,6 +1904,7 @@ static void UI_Render(void)
       if (g_ui.profile_kind == (uint8_t)UI_PROFILE_BUILTIN)
       {
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, profiles_get_builtin_name((profile_builtin_id_t)g_ui.builtin_profile_id));
+        LCD_BufferWriteString(g_ui.lcd_back, 80U, 0U, "UNTESTED");
       }
       else
       {

@@ -94,6 +94,44 @@ static void no_automatic_restart(void)
     }
 }
 
+static void builtin_curve_steps(void)
+{
+    static const profile_t expected[PROFILE_BUILTIN_COUNT] = {
+        [PROFILE_BUILTIN_SN63PB37] = {
+            .step_count = 4,
+            .steps = {{1100, 90000U}, {1400, 90000U}, {2050, 35000U}, {1700, 50000U}}
+        },
+        [PROFILE_BUILTIN_SN60PB40] = {
+            .step_count = 4,
+            .steps = {{1100, 90000U}, {1450, 90000U}, {2100, 40000U}, {1700, 50000U}}
+        },
+        [PROFILE_BUILTIN_SAC305] = {
+            .step_count = 4,
+            .steps = {{1200, 90000U}, {1500, 90000U}, {2150, 45000U}, {1800, 60000U}}
+        },
+        [PROFILE_BUILTIN_LOWTEMP] = {
+            .step_count = 4,
+            .steps = {{1000, 90000U}, {1300, 90000U}, {1800, 50000U}, {1500, 50000U}}
+        },
+        [PROFILE_BUILTIN_NC191AX50] = {
+            .step_count = 5,
+            .steps = {{1000, 30000U}, {1500, 90000U}, {1830, 30000U}, {2150, 60000U}, {1830, 30000U}}
+        }
+    };
+
+    profiles_init();
+    for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
+        profiles_select_builtin((profile_builtin_id_t)id);
+        const profile_t *profile = profiles_get_profile();
+        CHECK(expected[id].step_count > 0 && profile->step_count == expected[id].step_count);
+        for (unsigned i = 0; i < PROFILE_MAX_STEPS; ++i) {
+            CHECK(profile->steps[i].target_c_x10 <= 2150);
+            CHECK(profile->steps[i].target_c_x10 == expected[id].steps[i].target_c_x10);
+            CHECK(profile->steps[i].duration_ms == expected[id].steps[i].duration_ms);
+        }
+    }
+}
+
 static void custom_profile_boot_defaults(void)
 {
     /* Version 3, CRC-16 0x020e over the 56-byte payload, sequence 1. */
@@ -105,7 +143,7 @@ static void custom_profile_boot_defaults(void)
         [60] = 1                       /* Step count. */
     };
     static const profile_step_t default_steps[] = {
-        {1200, 90000U}, {1500, 90000U}, {2200, 45000U}, {1800, 60000U}
+        {1200, 90000U}, {1500, 90000U}, {2150, 45000U}, {1800, 60000U}
     };
 
     memcpy(host_eeprom + 0x00c0U, legacy_record, sizeof legacy_record);
@@ -128,6 +166,7 @@ int main(void)
     int failed = test_case("calibration cannot mask 320 C", masked_overtemp);
     failed |= test_case("disconnected probe in hold and profile", disconnected_probe);
     failed |= test_case("no automatic restart after over-temperature", no_automatic_restart);
+    failed |= test_case("built-in curve steps are preserved with peaks at or below 215 C", builtin_curve_steps);
     failed |= test_case("custom profile boots with defaults despite valid legacy EEPROM record",
                         custom_profile_boot_defaults);
     return failed;

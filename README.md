@@ -30,8 +30,8 @@ firmware; see NOTICE and LICENSE.
 ## What does not work yet, or is not known
 
 - **The custom profile is kept only until power-off.** The screen says it is in RAM.
-- **The built-in profiles are not qualified.** The curve control that limits the peak is not written. Several built-ins
-  ask for 220 to 235 C at the sensors. Until that is done, only the leaded SN63PB37 profile (205 C) is meant to be
+- **All built-in profiles are marked UNTESTED on the preview screen and await qualification.** Their peak setpoints
+  are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
   run, and only attended.
 - The temperature shown is at the air sensors, not on the board.
 - The serial output pin, PA9, comes from documents and has not been confirmed on a real T-962 V2 board. Measure the

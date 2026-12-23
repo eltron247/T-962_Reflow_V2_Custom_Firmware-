@@ -17,7 +17,7 @@ static const profile_t g_default_profile =
     {
         { 1200, 90000U },
         { 1500, 90000U },
-        { 2200, 45000U },
+        { 2150, 45000U },
         { 1800, 60000U },
         {    0,     0U }
     },
@@ -77,11 +77,12 @@ static const profile_t g_nc191ax50_profile =
          * 235C @ 210s, then 183C @ 240s. With the current 5-step
          * profile engine, the ambient start point is implicit. Durations
          * are the datasheet time deltas between plotted target points.
+         * The firmware peak setpoint is capped at 215 C.
          */
         { 1000, 30000U },
         { 1500, 90000U },
         { 1830, 30000U },
-        { 2350, 60000U },
+        { 2150, 60000U },
         { 1830, 30000U }
     },
     .step_count = PROFILE_MAX_STEPS

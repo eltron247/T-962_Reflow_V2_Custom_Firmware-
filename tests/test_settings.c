@@ -447,6 +447,63 @@ static void builtin_feedback(void)
     CHECK(host_eeprom_writes == 0);
 }
 
+static void builtin_preview_label(void)
+{
+    static const uint8_t untested[] = {
+        0x3F,0x40,0x40,0x40,0x3F,0, 0x7F,0x02,0x0C,0x10,0x7F,0, 0x01,0x01,0x7F,0x01,0x01,0,
+        0x7F,0x49,0x49,0x49,0x41,0, 0x46,0x49,0x49,0x49,0x31,0, 0x01,0x01,0x7F,0x01,0x01,0,
+        0x7F,0x49,0x49,0x49,0x41,0, 0x7F,0x41,0x41,0x22,0x1C,0
+    };
+    static const uint8_t glyph_x[] = {0x63,0x14,0x08,0x14,0x63,0};
+
+    boot_app();
+    tap(OK_START_Pin); /* Built-in menu. */
+    for (unsigned id = settings_get_last_builtin_profile_id(); id > 0; --id)
+        tap(UP_Pin);
+
+    for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
+        tap(OK_START_Pin);
+        CHECK(settings_get_last_builtin_profile_id() == id);
+        CHECK_BYTES(&host_lcd[0][80], untested, sizeof untested);
+        if (id == PROFILE_BUILTIN_NC191AX50)
+            CHECK_BYTES(&host_lcd[0][36], glyph_x, sizeof glyph_x);
+        tap(DOWN_Pin); /* Highlight BACK. */
+        tap(OK_START_Pin);
+        tap(DOWN_Pin); /* Next built-in or menu BACK. */
+    }
+
+    tap(OK_START_Pin); /* Home. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Custom menu. */
+    tap(OK_START_Pin); /* Custom preview. */
+    CHECK_BYTES(&host_lcd[0][80], blank_row, sizeof untested);
+    idle_heat();
+}
+
+static void custom_target_limit(void)
+{
+    boot_app();
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Custom menu. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Edit custom. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Target page. */
+    tap(OK_START_Pin); /* Edit the first target. */
+
+    const profile_t *profile = profiles_get_profile();
+    CHECK(profile->steps[0].target_c_x10 == 1200);
+    for (unsigned i = 0; i < 280; ++i) /* 0.5 C per tap from 120 to 260 C. */
+        tap(UP_Pin);
+    CHECK(profile->steps[0].target_c_x10 == 2600);
+    tap(UP_Pin);
+    CHECK(profile->steps[0].target_c_x10 == 2600);
+    tap(OK_START_Pin);
+    profiles_select_saved();
+    CHECK(profile->steps[0].target_c_x10 == 2600);
+    idle_heat();
+}
+
 static void manual_feedback(void)
 {
     boot_app();
@@ -581,6 +638,8 @@ int main(void)
     failed |= test_case("each invalid loaded field falls back independently", range_checks);
     failed |= test_case("flash budget accounts for stalls without feeding the watchdog", flash_feed_budget);
     failed |= test_case("built-in selection feedback and guarded START", builtin_feedback);
+    failed |= test_case("UNTESTED appears in every built-in preview and is absent from custom", builtin_preview_label);
+    failed |= test_case("custom target editor saves 260 C and clamps higher edits", custom_target_limit);
     failed |= test_case("manual save feedback and safe next OK", manual_feedback);
     failed |= test_case("failed save guards START and stop screen clears feedback", stop_clears_save_feedback);
     failed |= test_case("holding UP in UNITS saves only on OK", units_hold_saves_on_confirm);
