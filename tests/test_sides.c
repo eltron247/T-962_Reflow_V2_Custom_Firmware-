@@ -353,6 +353,51 @@ static void begins_just_after_the_fan(void)
     while (supervisor_stop()->cause == STOP_NONE)
         step_with(false, false, true);
     CHECK(supervisor_stop()->cause == STOP_DISAGREE && !supervisor_sides_apart() && !heating_pin());
+    /* So is heat given once and off again before the gap opens. */
+    start_run();
+    cool(19);
+    left = right - 570.0;
+    CHECK(!feed(true) && !apart());
+    CHECK(feed(false));
+    CHECK(!step_with(false, false, false) && !apart());
+    passes_with_no_window(40.0);
+    /* The fan comes back while a probe cannot be read: that fall is not seen, and the window from before is gone. */
+    for (unsigned side = 0; side < 2; ++side) {
+        start_run();
+        cool(19);
+        left = right - 570.0;
+        CHECK(!feed(true) && !apart());
+        CHECK(!step_with(false, false, false));
+        c.valid[side] = false;
+        CHECK(!step_with(true, true, false));
+        c.valid[side] = true;
+        CHECK(!step_with(false, false, false) && !apart());
+        passes_with_no_window(40.0);
+    }
+    /* An earlier alert whose gap closed leaves nothing behind: in the next window the gap may still widen, and
+     * closing counts from its widest. A new low 15 s in keeps the alert past the 30 s from where it began. */
+    start_excused();
+    left += 10.0;
+    CHECK(!step_with(false, false, false) && supervisor_sides_apart());
+    left = right - 590.0;
+    for (unsigned i = 0; i < 3; ++i)
+        CHECK(!step_with(false, false, false) && !apart());
+    CHECK(!supervisor_sides_apart());
+    for (unsigned i = 0; i < 10; ++i) {
+        left -= 3.0;
+        right -= 3.0;
+        CHECK(!step_with(true, true, false) && !apart());
+    }
+    CHECK(!step_with(false, false, false));
+    left -= 20.0;
+    CHECK(!step_with(false, false, false) && supervisor_sides_apart());
+    left -= 50.0; /* 66 C apart, from 61 C. */
+    CHECK(!step_with(false, false, false) && supervisor_sides_apart());
+    for (unsigned i = 0; i < 60; ++i)
+        CHECK(!step_with(false, false, false));
+    left += 10.0; /* 65 C. */
+    for (unsigned i = 0; i < 100; ++i)
+        CHECK(!step_with(false, false, false) && supervisor_sides_apart() && supervisor_stop()->cause == STOP_NONE);
     /* A run's end and the next run do not remember it. */
     start_run();
     cool(19);

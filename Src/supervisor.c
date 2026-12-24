@@ -24,9 +24,8 @@
 #define FALL_SIDE_MS 20000U      /* For each side: the right went 8 s without a new low. */
 #define FALL_AVERAGE_MS 8000U    /* The average: 3 s in the fall, 4.9 s when the fan came back after 8 s off. */
 #define GAP_CLOSE_MS 30000U      /* Without the fan the gap must go on closing. No log shows how fast it does. */
-/* A side whose raw code stays put is not falling. The longest a printed reading stood in the logged cooldowns with
- * the fan on: over 60 C, left 3.9 s and right 7 s. The cold side under a wide gap can be below that, where one stood
- * 11 s at 48 C and one 14 s at 41 C. */
+/* A side whose raw code stays put is not falling. The longest a printed reading over 60 C stood in the logged
+ * cooldowns: 7 s with the fan on, 11 s with fan and heat off, as in an alert after the fan has stopped. */
 #define FALL_STILL_MS SUPERVISOR_STILL_HEAT_MS
 /* The probes lag the fan: a gap may first pass 60 C this long after a fan that was cooling has stopped. The logged
  * fall's gap widened by 10 C in the 8 s after it. A requirement time. */
@@ -274,8 +273,10 @@ static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t avera
         fan_fall = false;
     }
     fan_lag &= !heat_on && !c->heat_request;
-    if (!c->cj_valid || !c->valid[0] || !c->valid[1])
+    if (!c->cj_valid || !c->valid[0] || !c->valid[1]) {
+        fan_lag &= !fan; /* A fan that cannot be watched leaves no window. */
         return false;
+    }
     bool apart = sides_disagree(c);
     bool falling = fan;
     if (fan) {
