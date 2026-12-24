@@ -221,7 +221,7 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   run started cold stopped that way.
 - **A pause in the middle of a ramp can end the run.** This is a known open limit. Pause turns the heater off, but
   the elements still hold heat. On some simulated ovens a side then coasts, with the heater off, more than 30 C above
-  the highest temperature asked for, and the run stops with ABOVE TARGET.
+  the highest temperature asked for, and the run stops with ABOVE SETPOINT.
 - The temperature shown is at the air sensors, not on the board.
 - The serial pins, PA9 (TX) and PA10 (RX), have not been confirmed on a real T-962 V2 board. Measure the
   connector's voltage and isolation before connecting anything to it.
