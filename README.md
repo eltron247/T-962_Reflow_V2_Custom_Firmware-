@@ -46,7 +46,8 @@ firmware; see NOTICE and LICENSE.
   RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, GRAPH TIME scale, MANUAL FAN, DIAGNOSTICS, FACTORY RESET and BACK.
   OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL
   FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature. DIAGNOSTICS has
-  the raw readings and the EEPROM test, and FACTORY RESET asks first.
+  the raw readings and the EEPROM test, and FACTORY RESET asks first. GRAPH TEMP scale stretches the graphs'
+  temperature axis; GRAPH TIME scale is still stored, but no screen uses it.
 - SELECT PROFILE graphs one profile at a time. UP/DOWN goes through the built-ins and all eight custom slots;
   looking at a profile selects nothing. OK chooses a built-in. On a custom slot OK offers USE, EDIT and BACK.
   The choice is saved and restored at the next power-on. UNTESTED marks a built-in here and on MAIN MENU.
@@ -187,7 +188,7 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   requested target with a valid, cool cold junction. The supervisor allows up to one hour plus
   that duration from the start. Omitting seconds leaves the timer off and limits the hold to
   one hour. The target and timer apply only to that run. START on the oven still uses the
-  saved target and TIME. Before `# ok`, a successful start replies with `# reflow <profile name>`,
+  saved setpoint and timer. Before `# ok`, a successful start replies with `# reflow <profile name>`,
   `# bake <C> C <seconds> s`, or `# bake <C> C no timer`.
 - A start requires a prior line ending since boot, idle heat, a valid cold junction reading, healthy probes and
   no active oven edit or latched stop. Commands are case-sensitive and require a complete
