@@ -222,35 +222,37 @@ static void lowtemp_clock(void)
     const profile_status_t *profile = profiles_get_status();
     profiles_update(0, 1, 1000);
     CHECK(!profiles_can_pause(0));
-    profiles_update(30000, 1, 1000);
-    CHECK(profile->elapsed_ms == 30000 && profile->current_target_c_x10 == 1200);
-    CHECK(!profiles_can_pause(30000));
-    profiles_update(30500, 1, 1049);
-    CHECK(profile->elapsed_ms == 30500 && profile->current_target_c_x10 == 1199);
-    CHECK(profiles_can_pause(30500));
-    profiles_update(31000, 1, 1000);
-    CHECK(profile->elapsed_ms == 31000); /* Exactly 15 C behind did not wait. */
-    profiles_update(31301, 1, 1000);
-    CHECK(profile->elapsed_ms == 31000);
-    profiles_update(151007, 1, 1000);
-    CHECK(profile->elapsed_ms == 31007); /* Cap within a non-aligned interval. */
-    profiles_update(151509, 1, 1000);
-    CHECK(profile->elapsed_ms == 31509);
+    profiles_update(56250, 1, 800); /* The setpoint falls from 130 C to 90 C in 90 s: here it is at 105 C. */
+    CHECK(profile->elapsed_ms == 56250 && profile->current_target_c_x10 == 1050);
+    CHECK(!profiles_can_pause(56250));
+    profiles_update(56750, 1, 898);
+    CHECK(profile->elapsed_ms == 56750 && profile->current_target_c_x10 == 1048);
+    CHECK(profiles_can_pause(56750));
+    profiles_update(57250, 1, 800);
+    CHECK(profile->elapsed_ms == 57250); /* Exactly 15 C behind did not wait. */
+    profiles_update(57551, 1, 800);
+    CHECK(profile->elapsed_ms == 57250);
+    profiles_update(177257, 1, 800);
+    CHECK(profile->elapsed_ms == 57257); /* Cap within a non-aligned interval. */
+    profiles_update(177759, 1, 800);
+    CHECK(profile->elapsed_ms == 57759);
 }
 
 static void high_peak_wait_limit(void)
 {
     profiles_init();
-    clock_start(0, 1600); /* SAC305 starts by falling toward 120 C. */
+    clock_start(0, 1300); /* SAC305 starts by rising to 150 C in 100 s. */
     const profile_status_t *profile = profiles_get_status();
-    profiles_update(0, 1, 1300);
-    profiles_update(20000, 1, 1300);
-    profiles_update(22500, 1, 1300);
-    CHECK(profile->elapsed_ms == 22500 && profile->current_target_c_x10 == 1500);
-    CHECK(!profiles_can_pause(22500));
-    profiles_update(23000, 1, 1300);
-    profiles_update(23250, 1, 1300);
-    CHECK(profile->elapsed_ms == 23000 && profile->current_target_c_x10 < 1500);
+    profiles_update(99000, 1, 1300);
+    CHECK(profile->elapsed_ms == 99000 && profile->current_target_c_x10 == 1498);
+    CHECK(profiles_can_pause(99000));
+    profiles_update(99500, 1, 1400); /* That sample waited: the clock stood still. */
+    CHECK(profile->elapsed_ms == 99000);
+    profiles_update(100500, 1, 1300);
+    CHECK(profile->elapsed_ms == 100000 && profile->current_target_c_x10 == 1500);
+    CHECK(!profiles_can_pause(100500));
+    profiles_update(101000, 1, 1300);
+    CHECK(profile->elapsed_ms == 100500); /* At 150 C, 20 C behind did not wait. */
 }
 
 static void check_action(unsigned x, const uint8_t glyph[5], bool highlighted)
@@ -928,12 +930,14 @@ static void simulate_profile(uint32_t duration_ms, bool expect_markers)
 
 static void built_in_profiles(void)
 {
-    static const uint32_t durations[] = {265000U, 270000U, 285000U, 280000U, 240000U};
+    static const uint32_t durations[] = {255000U, 220000U, 265000U, 270000U, 230000U};
+    /* A straight ramp's only rising target is its peak, and this oven ends the peak a few degrees under it. */
+    static const bool markers[] = {true, false, true, true, false};
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         readings(250);
         app_init();
         profiles_select_builtin(id);
-        simulate_profile(durations[id], true);
+        simulate_profile(durations[id], markers[id]);
     }
 }
 
@@ -1241,7 +1245,7 @@ static void check_summary_samples(int16_t melt, uint32_t duration,
 
 static void builtin_run_summary(void)
 {
-    static const int16_t melt[] = {1830, 1830, 2170, 1380, 1830};
+    static const int16_t melt[] = {1830, 1830, 2170, 1380, 2170};
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         readings(melt[id]);
         app_init();

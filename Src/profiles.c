@@ -15,84 +15,53 @@
 _Static_assert(PROFILE_CUSTOM_SLOTS * sizeof(profile_t) + 3U * sizeof(uint32_t) ==
                PROFILE_FLASH_BODY_SIZE, "profile record layout changed");
 
-static const profile_t g_default_profile =
+typedef struct
 {
-    .name = "SAC305",
-    .kind = PROFILE_STEPS,
-    .count = 4U,
-    .values =
+    profile_t profile;
+    int16_t melting_c_x10;
+    uint8_t stored_code;
+} builtin_t;
+
+/* The setpoints are at the air sensors and stop at 215 C. docs/PROFILES.md has the source of every number. */
+static const builtin_t g_builtins[PROFILE_BUILTIN_COUNT] =
+{
+    [PROFILE_BUILTIN_SN63PB37] =
     {
-        1200, 90,
-        1500, 90,
-        2150, 45,
-        1800, 60,
-    }
+        .profile = {.name = "SN63PB37", .kind = PROFILE_STEPS, .count = 4U,
+                    .values = {1300, 90, 1600, 80, 2050, 45, 1700, 40}},
+        .melting_c_x10 = 1830, .stored_code = 0U,
+    },
+    [PROFILE_BUILTIN_SN63PB37_RAMP] =
+    {
+        .profile = {.name = "SN63PB37 RAMP", .kind = PROFILE_STEPS, .count = 2U,
+                    .values = {2050, 180, 1700, 40}},
+        .melting_c_x10 = 1830, .stored_code = 13U,
+    },
+    [PROFILE_BUILTIN_SAC305] =
+    {
+        .profile = {.name = "SAC305", .kind = PROFILE_STEPS, .count = 4U,
+                    .values = {1500, 100, 1700, 80, 2150, 45, 1800, 40}},
+        .melting_c_x10 = 2170, .stored_code = 2U,
+    },
+    [PROFILE_BUILTIN_LOWTEMP] =
+    {
+        .profile = {.name = "LOWTEMP SNBI", .kind = PROFILE_STEPS, .count = 5U,
+                    .values = {900, 90, 1300, 90, 1380, 30, 1650, 30, 1380, 30}},
+        .melting_c_x10 = 1380, .stored_code = 3U,
+    },
+    [PROFILE_BUILTIN_SAC305_RAMP] =
+    {
+        .profile = {.name = "SAC305 RAMP", .kind = PROFILE_STEPS, .count = 2U,
+                    .values = {2150, 190, 1800, 40}},
+        .melting_c_x10 = 2170, .stored_code = 14U,
+    },
 };
 
-static const profile_t g_sn63pb37_profile =
-{
-    .name = "SN63PB37",
-    .kind = PROFILE_STEPS,
-    .count = 4U,
-    .values =
-    {
-        1100, 90,
-        1400, 90,
-        2050, 35,
-        1700, 50,
-    }
-};
-
-static const profile_t g_sn60pb40_profile =
-{
-    .name = "SN60PB40",
-    .kind = PROFILE_STEPS,
-    .count = 4U,
-    .values =
-    {
-        1100, 90,
-        1450, 90,
-        2100, 40,
-        1700, 50,
-    }
-};
-
-static const profile_t g_lowtemp_profile =
-{
-    .name = "LOWTEMP",
-    .kind = PROFILE_STEPS,
-    .count = 4U,
-    .values =
-    {
-        1000, 90,
-        1300, 90,
-        1800, 50,
-        1500, 50,
-    }
-};
-
-
-static const profile_t g_nc191ax50_profile =
-{
-    .name = "NC191AX50",
-    .kind = PROFILE_STEPS,
-    .count = 5U,
-    .values =
-    {
-        /* Chip Quik NC191AX50 recommended Sn63/Pb37 curve points:
-         * 25C @ 0s, 100C @ 30s, 150C @ 120s, 183C @ 150s,
-         * 235C @ 210s, then 183C @ 240s. The first ramp starts
-         * at the measured oven temperature.
-         * Durations are the datasheet time deltas between plotted target points.
-         * The firmware peak setpoint is capped at 215 C.
-         */
-        1000, 30,
-        1500, 90,
-        1830, 30,
-        2150, 60,
-        1830, 30
-    }
-};
+/* A stored number never changes meaning: 0 to 4 were the built-ins of firmware 9295408, 5 to 12 are CUSTOM 1
+ * to 8, and a later built-in takes 13 or up. */
+#define STORED_SN60PB40     1U /* Retired: loads as SN63PB37. */
+#define STORED_NC191AX50    4U /* Retired: loads as SN63PB37. */
+#define STORED_CUSTOM_FIRST 5U
 
 static profile_t g_profile;
 static profile_t g_slots[PROFILE_CUSTOM_SLOTS];
@@ -109,24 +78,28 @@ static uint8_t g_edit_step;
 
 static const profile_t *profiles_get_builtin_profile(profile_builtin_id_t builtin_id)
 {
-    switch (builtin_id)
-    {
-        case PROFILE_BUILTIN_SN63PB37:
-            return &g_sn63pb37_profile;
+    if ((unsigned)builtin_id >= PROFILE_BUILTIN_COUNT)
+        builtin_id = PROFILE_BUILTIN_SAC305;
+    return &g_builtins[builtin_id].profile;
+}
 
-        case PROFILE_BUILTIN_SN60PB40:
-            return &g_sn60pb40_profile;
+uint8_t profiles_stored_code(uint8_t id)
+{
+    if (id < PROFILE_BUILTIN_COUNT)
+        return g_builtins[id].stored_code;
+    return (uint8_t)(id - PROFILE_BUILTIN_COUNT + STORED_CUSTOM_FIRST);
+}
 
-        case PROFILE_BUILTIN_LOWTEMP:
-            return &g_lowtemp_profile;
-
-        case PROFILE_BUILTIN_NC191AX50:
-            return &g_nc191ax50_profile;
-
-        case PROFILE_BUILTIN_SAC305:
-        default:
-            return &g_default_profile;
-    }
+uint8_t profiles_id_from_stored(uint8_t code)
+{
+    if (code >= STORED_CUSTOM_FIRST && code < STORED_CUSTOM_FIRST + PROFILE_CUSTOM_SLOTS)
+        return (uint8_t)(PROFILE_BUILTIN_COUNT + code - STORED_CUSTOM_FIRST);
+    if (code == STORED_SN60PB40 || code == STORED_NC191AX50)
+        return PROFILE_BUILTIN_SN63PB37;
+    for (uint8_t id = 0; id < PROFILE_BUILTIN_COUNT; ++id)
+        if (g_builtins[id].stored_code == code)
+            return id;
+    return PROFILE_BUILTIN_SAC305;
 }
 
 uint8_t profiles_segment_count(const profile_t *profile)
@@ -215,7 +188,7 @@ static void reset_slots(void)
 {
     for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
     {
-        g_slots[i] = g_default_profile;
+        g_slots[i] = g_builtins[PROFILE_BUILTIN_SAC305].profile;
         memcpy(g_slots[i].name, "CUSTOM 1", sizeof "CUSTOM 1");
         g_slots[i].name[7] += i;
     }
@@ -434,11 +407,10 @@ const profile_t *profiles_get_profile(void)
 
 int16_t profiles_get_melting_c_x10(int16_t peak_target_c_x10)
 {
-    if (g_selected == &g_profile)
-        return peak_target_c_x10 >= 2300 ? 2170 : peak_target_c_x10 >= 1900 ? 1830 : 1380;
-    if (g_selected == &g_default_profile)
-        return 2170;
-    return g_selected == &g_lowtemp_profile ? 1380 : 1830;
+    for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id)
+        if (g_selected == &g_builtins[id].profile)
+            return g_builtins[id].melting_c_x10;
+    return peak_target_c_x10 >= 2300 ? 2170 : peak_target_c_x10 >= 1900 ? 1830 : 1380;
 }
 
 uint32_t profiles_get_total_duration_ms(const profile_t *profile)

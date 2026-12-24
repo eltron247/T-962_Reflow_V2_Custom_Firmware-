@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "main.h"
+#include "profiles.h"
 #include "settings.h"
 #include "supervisor.h"
 #include "storage.h"
@@ -64,5 +65,40 @@ int main(void)
     for (size_t i = 0; i < end; ++i)
         printf("%s0x%02x,", i % 16 ? " " : "\n    ", host_flash[i]);
     printf("\n};\n");
+
+    /* One record for each profile choice the firmware had, saved by its own setter. */
+    printf("/* For each choice 0 to %u: what 9295408 called it, and the record it saved for it. */\n",
+           PROFILE_ID_COUNT - 1U);
+    printf("static const char *const CHOICE_NAMES_9295408[%u] = {", PROFILE_ID_COUNT);
+    memset(host_flash, 0xff, sizeof host_flash);
+    profiles_init();
+    for (unsigned id = 0; id < PROFILE_ID_COUNT; ++id)
+        printf("%s\"%s\",", id % 5 ? " " : "\n    ", profiles_get_by_id(id)->name);
+    printf("\n};\n");
+    size_t length = 0;
+    for (unsigned id = 0; id < PROFILE_ID_COUNT; ++id) {
+        memset(host_flash, 0xff, sizeof host_flash);
+        host_flash_reset_controller();
+        (void)supervisor_init(host_tick); /* A new boot: the flash time between watchdog feeds is bounded. */
+        settings_init();
+        settings_restore(&second);
+        settings_set_last_profile_id((uint8_t)id);
+        if (settings_save() != SETTINGS_SAVE_WRITTEN)
+            return 1;
+        end = sizeof host_flash;
+        while (end && host_flash[end - 1] == 0xff)
+            --end;
+        if (!id) {
+            length = end;
+            printf("static const uint8_t CHOICE_9295408[%u][%zu] = {\n", PROFILE_ID_COUNT, length);
+        }
+        if (end != length)
+            return 1;
+        printf("    {");
+        for (size_t i = 0; i < end; ++i)
+            printf("%s0x%02x,", i && i % 16 == 0 ? "\n     " : i ? " " : "", host_flash[i]);
+        printf("},\n");
+    }
+    printf("};\n");
     return 0;
 }

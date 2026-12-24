@@ -83,7 +83,7 @@ static void preheat_waits_for_the_elements(void)
     const profile_status_t *profile = profiles_get_status();
     CHECK(profile->preheating);
     float need = profiles_first_rise_c_s();
-    CHECK(need > 1.0f && need < 1.2f); /* SAC305: to 120 C in 90 s. */
+    CHECK(need > 1.2f && need < 1.4f); /* SAC305: to 150 C in 100 s. */
     uint32_t start = host_tick;
     float before = 0.0f, last = 0.0f;
     while (profile->preheating) {
@@ -100,7 +100,7 @@ static void preheat_waits_for_the_elements(void)
     }
     /* It ended because the elements were ready, not because the time ran out. */
     CHECK(before < 0.8f * need && last >= 0.8f * need && host_tick - start < PROFILE_PREHEAT_MAX_MS);
-    /* SAC305's preheat on this oven stays about 13 s. */
+    /* SAC305's preheat on this oven stays about 14.5 s. */
     CHECK(host_tick - start > 10000U && host_tick - start < 16000U);
     printf("  preheat of a cold oven for SAC305: %.1f s\n", (host_tick - start) * 0.001);
     uint32_t began = host_tick;

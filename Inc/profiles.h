@@ -45,14 +45,16 @@ _Static_assert(sizeof(profile_t) == 118U, "profile layout changed");
 typedef enum
 {
     PROFILE_BUILTIN_SN63PB37 = 0,
-    PROFILE_BUILTIN_SN60PB40,
+    PROFILE_BUILTIN_SN63PB37_RAMP,
     PROFILE_BUILTIN_SAC305,
     PROFILE_BUILTIN_LOWTEMP,
-    PROFILE_BUILTIN_NC191AX50,
+    PROFILE_BUILTIN_SAC305_RAMP,
     PROFILE_BUILTIN_COUNT
 } profile_builtin_id_t;
 
 #define PROFILE_ID_COUNT (PROFILE_BUILTIN_COUNT + PROFILE_CUSTOM_SLOTS)
+/* The highest number a settings record can hold for a profile. Every number up to it has a meaning. */
+#define PROFILE_STORED_CODE_MAX 14U
 
 typedef struct
 {
@@ -92,6 +94,10 @@ const profile_t *profiles_get_profile(void);
 /* Built-ins and the slot table, independent of selection and unsaved edits. */
 const profile_t *profiles_get_by_id(unsigned id);
 bool profiles_select_id(uint8_t id); /* Returns true for a custom slot. */
+/* A settings record holds a stored code, not the list id: the ids move when the built-ins change and a stored
+ * code does not. The first takes an id below PROFILE_ID_COUNT; the second takes any number. */
+uint8_t profiles_stored_code(uint8_t id);
+uint8_t profiles_id_from_stored(uint8_t code);
 storage_save_result_t profiles_replace_slot(uint8_t slot, const profile_t *replacement);
 int16_t profiles_get_melting_c_x10(int16_t peak_target_c_x10);
 uint8_t profiles_segment_count(const profile_t *profile);

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rewrites tests/settings_9295408.h: builds gen_settings_image.c against commit 9295408's own sources, so that
-# the image is what that firmware really wrote. Needed again only if the image's values should change.
+# the images are what that firmware really wrote. Needed again only if the images' values should change.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

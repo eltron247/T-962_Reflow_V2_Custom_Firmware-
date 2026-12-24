@@ -87,7 +87,7 @@ static void normal_run(unsigned index, void *out)
     if (own)
         load_own_constants(oven);
     start_scenario(scenario);
-    float target = scenario <= HOLD_200 ? (float)HOLDS[scenario] : scenario == SAC305 ? 215.0f : 180.0f;
+    float target = scenario <= HOLD_200 ? (float)HOLDS[scenario] : scenario == SAC305 ? 215.0f : 165.0f;
     float high = -1000.0f, low = 1000.0f, top = -1000.0f;
     periods_t periods = {0};
     for (unsigned k = 0; k < 3600; ++k) {
@@ -149,7 +149,7 @@ static void normal_runs(void)
                      * oven that loses more than it can give at this line voltage never gets there. */
                     const oven_t *oven = &OVENS[plausible_ovens[i / 9U]];
                     float reach = AMBIENT_C + oven->rate * MAINS[i % 3U] / oven->loss;
-                    float peak = scenario <= HOLD_200 ? HOLDS[scenario] : scenario == SAC305 ? 215 : 180;
+                    float peak = scenario <= HOLD_200 ? HOLDS[scenario] : scenario == SAC305 ? 215 : 165;
                     bool sides = (r[i].cause == STOP_ABOVE_TARGET || r[i].cause == STOP_DISAGREE) &&
                                  RATIOS[i / 3U % 3U] > 1.3f;
                     bool weak = (r[i].cause == STOP_NO_RISE || r[i].cause == STOP_CANNOT_FOLLOW) &&
