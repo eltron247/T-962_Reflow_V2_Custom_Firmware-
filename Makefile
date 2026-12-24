@@ -60,9 +60,11 @@ build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h
 build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Itests/host -IInc $(filter %.c,$^) $(HOST_LDFLAGS) -lm -o $@
-test: $(TESTS) build/host/oven build/host/hold_log
+# The image marker test reads both built images, so the tests need the Arm toolchain too.
+test: $(TESTS) build/host/oven build/host/hold_log build/fw.bin build-freeze/fw-FREEZE-CHECK.bin
 	@status=0; for test in $(TESTS); do $$test || status=1; done; exit $$status
 	python3 tests/check_lcd_font.py $(HOSTCC)
+	python3 tests/test_image_marker.py STM32F103RBTX_FLASH.ld build/fw.bin build-freeze/fw-FREEZE-CHECK.bin
 	python3 tests/test_t962.py build/host/oven
 	python3 tests/test_fit_heat_model.py build/host/hold_log
 clean:

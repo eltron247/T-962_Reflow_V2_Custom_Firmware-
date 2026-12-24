@@ -12,7 +12,8 @@
 bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BYTES]);
 #define STORAGE_DIAG_TEST_LEN           8U
 
-/* The store is the last four 1 KB pages of the 128 KB flash. The linker script keeps the program below it. */
+/* The store is the last four 1 KB pages of the 128 KB flash. The linker script keeps the program below it, and
+ * the image marker (storage.c) carries these two values for the script that flashes the image. */
 #define STORAGE_STORE_ADDR 0x0801F000U
 #define STORAGE_STORE_SIZE 0x1000U
 

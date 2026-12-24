@@ -10,6 +10,16 @@ extern I2C_HandleTypeDef hi2c1;
 
 static storage_status_t g_storage_status = {0};
 
+/* The image marker, which the flash script reads at file offset 0x110 to learn where this image keeps its store:
+ * "T962", the store's address and size, and the NOT of the XOR of those three. The linker script places it at
+ * 0x08000110, just after the vector table. */
+#define IMAGE_MARKER_MAGIC 0x32363954U
+const uint32_t storage_image_marker[4] __attribute__((section(".image_marker"), used)) = {
+    IMAGE_MARKER_MAGIC, STORAGE_STORE_ADDR, STORAGE_STORE_SIZE,
+    ~(IMAGE_MARKER_MAGIC ^ STORAGE_STORE_ADDR ^ STORAGE_STORE_SIZE)
+};
+_Static_assert(STORAGE_STORE_SIZE == 4U * SETTINGS_PAGE_SIZE, "the store is four pages");
+
 static void storage_set_status(int result, uint8_t op, uint16_t offset, uint16_t dev_addr, uint16_t mem_addr, uint16_t len)
 {
     g_storage_status.last_result = result;

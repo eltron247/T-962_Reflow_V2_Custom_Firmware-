@@ -60,6 +60,12 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
+  /* 16 bytes at a fixed address for the script that flashes the image: see Src/storage.c. */
+  .image_marker 0x08000110 :
+  {
+    KEEP(*(.image_marker))
+  } >FLASH
+
   /* The program code and other data into "FLASH" Rom type memory */
   .text :
   {
@@ -193,3 +199,7 @@ SECTIONS
 
   .ARM.attributes 0 : { *(.ARM.attributes) }
 }
+
+ASSERT(g_pfnVectors == 0x08000000, "the vector table must be at 0x08000000")
+ASSERT(storage_image_marker == 0x08000110 && SIZEOF(.image_marker) == 16,
+       "the image marker must be 16 bytes at 0x08000110")

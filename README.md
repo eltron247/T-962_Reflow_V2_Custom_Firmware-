@@ -205,8 +205,11 @@ Point CROSS at the toolchain's prefix:
     make test                                     # host tests, no hardware needed
     make clean
 
+`make test` also builds both firmware images, to check the marker in each, so it needs the Arm toolchain too.
+
 The chip is a 128 KB part and the program must stay under 124 KB. The last 4 KB, from 0x0801F000, are the store:
-settings use 2 KB of it and the custom profile record uses the other 2 KB.
+settings use 2 KB of it and the custom profile record uses the other 2 KB. Each image says where its store is in
+16 bytes at file offset 0x110: "T962", the address, the size, and the NOT of the XOR of those three.
 
 Earlier builds kept the store at 0x0800F000. Flashing this firmware does not move it. Copy those 4 KB, byte for
 byte, to 0x0801F000 once when upgrading, or calibration, model constants and custom profiles start from their
