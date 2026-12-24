@@ -20,6 +20,16 @@ const uint32_t storage_image_marker[4] __attribute__((section(".image_marker"), 
 };
 _Static_assert(STORAGE_STORE_SIZE == 4U * SETTINGS_PAGE_SIZE, "the store is four pages");
 
+uint16_t storage_flash_size_kb(void)
+{
+    return *(const volatile uint16_t *)FLASH_SIZE_DATA_REGISTER;
+}
+
+bool storage_flash_too_small(void)
+{
+    return storage_flash_size_kb() < STORAGE_FLASH_MIN_KB;
+}
+
 static void storage_set_status(int result, uint8_t op, uint16_t offset, uint16_t dev_addr, uint16_t mem_addr, uint16_t len)
 {
     g_storage_status.last_result = result;
@@ -276,7 +286,7 @@ static int write_page(uint32_t address, const void *body, uint32_t len, const ui
 {
     int result = -1;
     if (len == 0U || len != flash_body_size(address) || (tail_len && tail_len != flash_tail_size(address)) ||
-        body == NULL || valid_mark == UINT16_MAX || !flash_allowed())
+        body == NULL || valid_mark == UINT16_MAX || !flash_allowed() || storage_flash_too_small())
         goto lock;
     uint32_t tail_address = address + len + sizeof(uint16_t);
 

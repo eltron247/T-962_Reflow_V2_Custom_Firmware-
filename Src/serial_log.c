@@ -297,9 +297,18 @@ void serial_log_profile_start(uint32_t now, const char *name)
 static bool send_events(void)
 {
     char line[128];
-    while (boot_step < 3U) {
+    /* The boot lines fit the empty buffer, so they leave before any reply. */
+    while (boot_step < 4U) {
         const char *message = boot_step == 0U ? LOG_HEADER : "# boot\n";
         if (boot_step == 2U) {
+            if (!storage_flash_too_small()) {
+                ++boot_step;
+                continue;
+            }
+            snprintf(line, sizeof line, "# flash %u KB, under %u: settings and profiles are not saved\n",
+                     (unsigned)storage_flash_size_kb(), STORAGE_FLASH_MIN_KB);
+            message = line;
+        } else if (boot_step == 3U) {
             uint32_t reset = supervisor_reset_flags();
             snprintf(line, sizeof line, "# reset 0x%08lX%s%s%s%s%s%s\n", (unsigned long)reset,
                      reset & RCC_CSR_PORRSTF ? " power-on" : "",

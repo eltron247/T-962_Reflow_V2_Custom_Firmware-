@@ -141,6 +141,9 @@ extern unsigned host_lcd_writes, host_lcd_writes_at_erase;
 #define FLASH_TYPEERASE_PAGES 0U
 #define FLASH_TYPEPROGRAM_HALFWORD 1U
 typedef struct { uint32_t TypeErase, Banks, PageAddress, NbPages; } FLASH_EraseInitTypeDef;
+/* The chip's flash size register, in KB. */
+extern uint16_t host_flash_size_kb;
+#define FLASH_SIZE_DATA_REGISTER ((uintptr_t)&host_flash_size_kb)
 extern uint8_t host_flash[HOST_FLASH_SIZE];
 extern unsigned host_flash_ops, host_flash_cut_at, host_flash_erases, host_flash_programs;
 extern unsigned host_flash_corrupt_program, host_flash_fail_program;

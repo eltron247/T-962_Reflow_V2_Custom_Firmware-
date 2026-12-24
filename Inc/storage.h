@@ -16,6 +16,8 @@ bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BY
  * the image marker (storage.c) carries these two values for the script that flashes the image. */
 #define STORAGE_STORE_ADDR 0x0801F000U
 #define STORAGE_STORE_SIZE 0x1000U
+/* A chip that reports less flash than this gets no store write. */
+#define STORAGE_FLASH_MIN_KB 128U
 
 #define SETTINGS_PAGE_SIZE   1024U
 #define SETTINGS_SLOT_A_ADDR STORAGE_STORE_ADDR
@@ -68,6 +70,10 @@ storage_save_result_t storage_save_record_with_extension(uint32_t slot_a, uint32
                                                          storage_record_check_t check);
 int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
                              uint16_t valid_mark);
+
+/* The flash size the chip reports, in KB. When it is too small every write above returns a failure. */
+uint16_t storage_flash_size_kb(void);
+bool storage_flash_too_small(void);
 
 const storage_status_t *storage_get_status(void);
 void storage_diag_reset(void);

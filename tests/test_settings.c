@@ -2283,6 +2283,79 @@ static void factory_reset_profile_save_failure(void)
     CHECK(result == SETTINGS_SAVE_FAILED);
 }
 
+/* A chip that reports under 128 KB gets no store write by any route. What it holds still loads. */
+static void small_flash_refuses_every_write(void)
+{
+    static const uint32_t measured[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
+    static const uint16_t small[] = {0U, 64U, 127U};
+    static uint8_t body[PROFILE_FLASH_BODY_SIZE];
+    static uint8_t before[HOST_FLASH_SIZE];
+    boot_app();
+    change_settings(1);
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    profiles_select_slot(0U);
+    change_profile(1);
+    CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
+    settings_data_t settings = *settings_get();
+    profile_t slot = *profiles_get_by_id(PROFILE_BUILTIN_COUNT);
+    profile_t other = slot;
+    memcpy(other.name, "REFUSED", sizeof "REFUSED");
+    memset(other.name + sizeof "REFUSED", 0, sizeof other.name - sizeof "REFUSED");
+    memcpy(before, host_flash, sizeof before);
+
+    for (unsigned i = 0; i < sizeof small / sizeof small[0]; ++i) {
+        host_flash_size_kb = small[i];
+        CHECK(storage_flash_too_small() && storage_flash_size_kb() == small[i]);
+        idle();
+        settings_init();
+        profiles_init();
+        CHECK_BYTES(settings_get(), &settings, sizeof settings);
+        CHECK_BYTES(profiles_get_by_id(PROFILE_BUILTIN_COUNT), &slot, sizeof slot);
+
+        change_settings(2);
+        CHECK(settings_save() == SETTINGS_SAVE_FAILED);
+        CHECK(settings_set_heat_model(measured));
+        CHECK(settings_save() == SETTINGS_SAVE_FAILED);
+        profiles_select_slot(0U);
+        change_profile(2);
+        CHECK(profiles_save() == STORAGE_SAVE_FAILED);
+        CHECK(profiles_replace_slot(1U, &other) == STORAGE_SAVE_FAILED);
+        CHECK(profiles_restore_defaults() == STORAGE_SAVE_FAILED);
+        CHECK(app_factory_reset() == SETTINGS_SAVE_FAILED);
+        static const uint32_t pages[] = {SETTINGS_SLOT_A_ADDR, SETTINGS_SLOT_B_ADDR,
+                                         PROFILE_SLOT_A_ADDR, PROFILE_SLOT_B_ADDR};
+        for (unsigned page = 0; page < 4U; ++page)
+            CHECK(storage_write_flash_page(pages[page], body,
+                                           page < 2U ? SETTINGS_FLASH_BODY_SIZE : PROFILE_FLASH_BODY_SIZE,
+                                           VALID_MARK) != 0);
+        CHECK(host_flash_erases == 0 && host_flash_programs == 0 && host_flash_locked);
+        CHECK_BYTES(host_flash, before, sizeof before);
+    }
+
+    host_flash_size_kb = STORAGE_FLASH_MIN_KB;
+    CHECK(!storage_flash_too_small());
+    idle();
+    settings_init();
+    change_settings(2);
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+}
+
+/* The panel's saves and its factory reset show NOT SAVED on a small chip. */
+static void small_flash_shows_not_saved(void)
+{
+    host_flash_size_kb = 64U;
+    boot_app();
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* Manual hold menu. */
+    tap(OK_START_Pin); /* Edit target. */
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    check_feedback(SETTINGS_SAVE_FAILED);
+    boot_app();
+    reset_through_buttons(SETTINGS_SAVE_FAILED);
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+}
+
 static void idle_diagnostics_prompt(void)
 {
     static const uint8_t ok_test_eeprom[128] = {
@@ -2305,6 +2378,8 @@ int main(void)
     int failed = test_case("power cut at every save operation across both pages", power_loss);
     failed |= test_case("a store written by 9295408 loads unchanged", previous_firmware_image);
     failed |= test_case("a store written by stage6 loads unchanged", stage6_image);
+    failed |= test_case("a small flash size refuses every store write", small_flash_refuses_every_write);
+    failed |= test_case("the panel shows NOT SAVED on a small flash size", small_flash_shows_not_saved);
     failed |= test_case("the heater model is stored whole, range checked and defaulted", heat_model_record);
     failed |= test_case("power loss while the model is saved leaves the old set or the new", heat_model_power_loss);
     failed |= test_case("flash selects newest, validates metadata, handles wrap and avoids wear", newest_and_no_wear);

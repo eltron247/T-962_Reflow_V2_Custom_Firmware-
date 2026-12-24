@@ -114,6 +114,7 @@ static void lcd_latch(void)
 }
 
 uint8_t host_flash[HOST_FLASH_SIZE] = {[0 ... HOST_FLASH_SIZE - 1] = 0xFF};
+uint16_t host_flash_size_kb = 128;
 unsigned host_flash_ops, host_flash_cut_at, host_flash_erases, host_flash_programs;
 unsigned host_flash_corrupt_program, host_flash_fail_program;
 uint32_t host_flash_last_erase, host_flash_last_program;

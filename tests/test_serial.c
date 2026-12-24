@@ -13,12 +13,13 @@
 #define HEADER "# Time, Temp0, Temp1, Temp2, Temp3, Set, Actual, Heat, Fan, ColdJ, Mode"
 #define START "Starting reflow with profile: "
 #define RUN_END 8000U
+#define FLASH_SMALL "# flash 64 KB, under 128: settings and profiles are not saved"
 
 static char wire[4096];
 static size_t wire_len;
 
 typedef struct {
-    unsigned headers, boots, resets, starts, rows, errors, dumped, overflows;
+    unsigned headers, boots, resets, starts, rows, errors, dumped, overflows, flash;
     const char *reset, *start, *stop, *replacement, *ack;
 } capture_t;
 
@@ -139,6 +140,9 @@ static capture_t parse_capture(const row_t *rows, unsigned row_count, unsigned e
             capture.ack = line;
         } else if (!strcmp(line, "# log event overflow")) {
             ++capture.overflows;
+        } else if (!strncmp(line, "# flash ", 8)) {
+            CHECK(!strcmp(line, FLASH_SMALL));
+            ++capture.flash;
         } else if (!strcmp(line, "# eeprom read failed")) {
             ++capture.errors;
         } else if (!strncmp(line, "# eeprom ", 9)) {
@@ -162,6 +166,7 @@ static capture_t parse_capture(const row_t *rows, unsigned row_count, unsigned e
     }
     CHECK(!rows || capture.rows == row_count);
     CHECK(capture.boots == 1 && capture.resets == 1 && capture.headers >= 1);
+    CHECK(capture.flash == (host_flash_size_kb < 128U));
     CHECK(capture.overflows == expected_overflows);
     return capture;
 }
@@ -2734,6 +2739,40 @@ static void serial_screen_change_restarts_start_guard(void)
     CHECK(profiles_get_status()->active);
 }
 
+/* A chip that reports 64 KB: the log says why at boot, once and ahead of any reply, and every write answers as a
+ * failed save does. */
+static void small_flash(void)
+{
+    host_flash_size_kb = 64U;
+    boot(RCC_CSR_PORRSTF, false);
+    passes(40);
+    const char *said = strstr(wire, "# boot\n" FLASH_SMALL "\n# reset ");
+    CHECK(said != NULL);
+    CHECK(parse_capture(NULL, 0, 0).flash == 1);
+
+    boot(RCC_CSR_PORRSTF, false);
+    send("about\n"); /* Arrives before the first pass. */
+    passes(40);
+    const char *flash = strstr(wire, FLASH_SMALL "\n"), *reply = strstr(wire, "# T-962 V2 firmware ");
+    CHECK(flash && reply && flash < reply);
+    CHECK(strstr(flash + 1, "# flash ") == NULL);
+    clear_wire();
+
+    static uint8_t before[sizeof host_flash];
+    memcpy(before, host_flash, sizeof before);
+    settings_data_t settings = *settings_get();
+    profile_t slot = *profiles_get_by_id(5);
+    command("setting 4 1\nselect profile 5\n", NOT_SAVED NOT_SAVED);
+    command("import steps 1 30/5\nimport profile 1 25,100,130\nname profile 1 refused\n",
+            NOT_SAVED NOT_SAVED NOT_SAVED);
+    command("model 31 6.5 2.1 0.0032 0.25\nmodel default\n", NOT_SAVED NOT_SAVED);
+    CHECK_BYTES(settings_get(), &settings, sizeof settings);
+    CHECK_BYTES(profiles_get_by_id(5), &slot, sizeof slot);
+    CHECK_BYTES(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t));
+    CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    CHECK_BYTES(host_flash, before, sizeof before);
+}
+
 int main(void)
 {
     host_preheat_off = 1; /* These cases time things from the profile's clock; preheat has its own. */
@@ -2766,6 +2805,7 @@ int main(void)
     failed |= test_case("seeded serial backup factory reset replay and full-curve export", serial_replay);
     failed |= test_case("serial flash deadline, deferred lines and bounded passes", write_timing);
     failed |= test_case("serial flash refuses safely and rolls back both records", write_refusals);
+    failed |= test_case("a small flash size is logged at boot and every serial write is refused", small_flash);
     failed |= test_case("serial reception during flash and run recheck", write_rx_and_recheck);
     failed |= test_case("RX IRQ is guarded during body and commit flash programming", flash_program_irq_guard);
     failed |= test_case("flash damages a partial reflow before a clean LF arrives", flash_damages_open_line);
