@@ -2,6 +2,8 @@
  * the real button and serial paths, and writes what the LCD driver latched. tests/host/screens.py makes the PNGs.
  * Each output record is a 64-byte name and the 8 pages of 128 columns. Time is the simulated tick. */
 #include "app.h"
+#include "profiles.h"
+#include "storage.h"
 #include "sensors.h"
 #include "settings.h"
 #include "supervisor.h"
@@ -28,6 +30,8 @@ static void shot(const char *name)
     memset(&record, 0, sizeof record);
     snprintf(record.name, sizeof record.name, "%s%s", name, fahrenheit ? " F" : "");
     memcpy(record.lcd, host_lcd, sizeof record.lcd);
+    /* A scene that ran into a stop would picture the stop screen under another name. */
+    NEED(supervisor_stop()->cause == STOP_NONE || !strcmp(scene, "latched stop"));
     NEED(write(out, &record, sizeof record) == (ssize_t)sizeof record);
 }
 
@@ -86,7 +90,8 @@ static void oven(unsigned count)
     }
 }
 
-static void boot_at(int c_x10)
+/* Power-on; the start screen is up. */
+static void power_on(int c_x10)
 {
     host_adc_flicker = 1;
     host_model_lost_off = 1;
@@ -97,7 +102,14 @@ static void boot_at(int c_x10)
         settings_set_display_units_f(1);
         app_refresh_settings_display();
     }
-    cycles(4);
+}
+
+static void boot_at(int c_x10)
+{
+    power_on(c_x10);
+    cycles(2);
+    tap(UP_Pin); /* Past the start screen. */
+    cycles(2);
 }
 
 static void boot(void) { boot_at(250); }
@@ -105,6 +117,15 @@ static void boot(void) { boot_at(250); }
 /* The main menu's rows are ABOUT, SETUP, BAKE, SELECT PROFILE and RUN; the cursor starts on SELECT PROFILE. */
 static void choose_setup(void) { taps(UP_Pin, 2); tap(OK_START_Pin); }
 static void open_bake(void) { tap(UP_Pin); tap(OK_START_Pin); }
+
+static void serial_line(const char *line)
+{
+    for (; *line; ++line) {
+        host_usart_receive((uint8_t)*line, USART_SR_RXNE);
+        if (*line == '\n')
+            cycles(2);
+    }
+}
 
 /* A profile of 48 points and an 18 character name, in the last custom slot. */
 static void seed_long_curve(void)
@@ -245,10 +266,7 @@ static void run_and_results(void)
         NEED(i < 4000 && supervisor_stop()->cause == STOP_NONE);
     }
     cycles(2);
-    shot("result, actual graph");
-    tap(DOWN_Pin);
-    cycles(2);
-    shot("result, profile graph");
+    shot("result");
 }
 
 static void run_extremes(void)
@@ -280,56 +298,222 @@ static void run_paused_long(void)
     shot("run, paused, long profile");
 }
 
-static void hold_screens(void)
+static void start_screen(void)
 {
-    boot();
-    open_bake();
-    shot("manual hold, idle");
-    taps(DOWN_Pin, 2);
-    cycles(3);
-    tap(OK_START_Pin);
-    NEED(app_get_status()->control_enabled);
-    oven(120);
-    shot("manual hold, active");
+    power_on(250);
+    step(10U);
+    shot("start");
 }
 
-static void service(void)
+static void about(void)
 {
     boot();
-    choose_setup();
-    shot("service menu");
-    taps(DOWN_Pin, 3);
+    taps(UP_Pin, 3);
     tap(OK_START_Pin);
-    shot("settings page, target");
+    shot("about");
 }
 
-static void calibration(void)
+/* The longest last-reset line, and the line a small flash adds. */
+static void about_longest(void)
+{
+    host_flash_size_kb = 64U;
+    RCC->CSR = RCC_CSR_PORRSTF | RCC_CSR_PINRSTF | RCC_CSR_SFTRSTF | RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF |
+               RCC_CSR_LPWRRSTF;
+    boot();
+    /* A watchdog reset boots into its stop; acknowledge it. */
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        NEED(i < 100U);
+        cycles(1);
+    }
+    tap(OK_START_Pin);
+    NEED(supervisor_stop()->cause == STOP_NONE);
+    taps(UP_Pin, 3);
+    tap(OK_START_Pin);
+    shot("about, small flash and many reset flags");
+}
+
+/* Every SETUP value at both ends, selected and being edited. */
+static void setup_values(unsigned high)
+{
+    boot_at(high ? 1800 : 250); /* Probes that the largest gain and offset keep below the over-temperature stop. */
+    settings_set_profile_fan_duty_percent(high ? 100U : 0U);
+    settings_set_case_fan_cj_setpoint_c_x10(high ? 700 : 200);
+    settings_set_left_calibration(high ? 1200 : 800, high ? 200 : -200);
+    settings_set_right_calibration(high ? 1200 : 800, high ? 200 : -200);
+    settings_set_control_deadband_c_x10(high ? 300 : 5);
+    settings_set_graph_temp_scale_extra_percent(high ? 100U : 0U);
+    settings_set_graph_time_scale_extra_percent(high ? 100U : 0U);
+    app_refresh_settings_display();
+    choose_setup();
+    static const char *const rows[] = {
+        "units", "profile fan", "case fan", "left gain", "left offset", "right gain", "right offset",
+        "fan deadband", "graph temp", "graph time", "manual fan", "diagnostics", "factory reset", "back"
+    };
+    for (unsigned row = 0; row < sizeof rows / sizeof rows[0]; ++row) {
+        char name[64];
+        cycles(2);
+        snprintf(name, sizeof name, "setup %s, %s", high ? "max" : "min", rows[row]);
+        shot(name);
+        if (row < 10U) {
+            tap(OK_START_Pin);
+            cycles(2);
+            snprintf(name, sizeof name, "setup %s, %s edited", high ? "max" : "min", rows[row]);
+            shot(name);
+            tap(OK_START_Pin);
+            cycles(2);
+        }
+        if (row == 10U) {
+            tap(OK_START_Pin);
+            cycles(2);
+            snprintf(name, sizeof name, "setup %s, %s on", high ? "max" : "min", rows[row]);
+            shot(name);
+            tap(OK_START_Pin);
+        }
+        tap(DOWN_Pin);
+    }
+}
+
+static void setup_low(void) { setup_values(0U); }
+static void setup_high(void) { setup_values(1U); }
+
+static void editor_steps(void)
 {
     boot();
-    choose_setup();
+    seed_longest();
+    use_slot_8();
+    tap(UP_Pin); /* SELECT PROFILE, at slot 8. */
+    tap(OK_START_Pin);
+    tap(OK_START_Pin);
     tap(DOWN_Pin);
     tap(OK_START_Pin);
-    shot("calibration page, live");
+    shot("editor, longest steps, point");
+    tap(OK_START_Pin);
+    taps(UP_Pin, 7);
+    shot("editor, last point entered");
+    tap(OK_START_Pin);
     tap(DOWN_Pin);
-    shot("calibration page, left offset");
+    tap(OK_START_Pin);
+    shot("editor, highest temperature entered");
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    shot("editor, time entered");
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    shot("editor, ADD at eight steps");
+    tap(DOWN_Pin);
+    for (unsigned i = 0; i < 7; ++i)
+        tap(OK_START_Pin);
+    shot("editor, DEL at one step");
+    tap(DOWN_Pin);
+    shot("editor, BACK");
+}
+
+static void editor_curve(void)
+{
+    boot();
+    seed_long_curve();
+    use_slot_8();
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    shot("editor, curve");
+    tap(OK_START_Pin);
+    taps(UP_Pin, 47);
+    shot("editor, curve last point");
 }
 
 static void diagnostics(void)
 {
     boot();
     choose_setup();
+    taps(UP_Pin, 3);
     tap(OK_START_Pin);
     cycles(2);
     shot("diagnostics");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("diagnostics, after the EEPROM test");
+    tap(DOWN_Pin);
+    shot("diagnostics, BACK");
 }
 
 static void factory_reset(void)
 {
     boot();
     choose_setup();
-    tap(UP_Pin);
+    taps(UP_Pin, 2);
     tap(OK_START_Pin);
     shot("factory reset");
+    tap(UP_Pin);
+    shot("factory reset, RESET chosen");
+}
+
+static void bake(void)
+{
+    boot();
+    open_bake();
+    shot("bake, setpoint");
+    tap(OK_START_Pin);
+    shot("bake, setpoint edited");
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    shot("bake, timer off");
+    taps(DOWN_Pin, 2);
+    shot("bake, BACK");
+    taps(UP_Pin, 1);
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(app_get_status()->control_enabled);
+    oven(120);
+    shot("bake, running, no timer");
+}
+
+static void bake_longest(void)
+{
+    boot_at(2799);
+    settings_set_hold_target_c_x10(2600);
+    settings_set_bake_minutes(720U);
+    app_refresh_settings_display();
+    open_bake();
+    tap(DOWN_Pin);
+    shot("bake, hottest, 720 minutes");
+    tap(OK_START_Pin);
+    shot("bake, timer edited");
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(app_get_status()->control_enabled);
+    readings(2600); /* At the setpoint, so that the countdown runs. */
+    oven_mc = 260000;
+    cycles(20);
+    shot("bake, running, 12 hours left");
+}
+
+static void bake_warming(void)
+{
+    boot();
+    settings_set_bake_minutes(30U);
+    open_bake();
+    taps(DOWN_Pin, 2);
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(app_get_status()->control_enabled);
+    cycles(2);
+    shot("bake, warming up");
+}
+
+static void tune(void)
+{
+    boot();
+    serial_line("\n");
+    serial_line("tune\n");
+    cycles(4);
+    NEED(app_get_status()->control_enabled);
+    shot("tune");
 }
 
 static void latched_stop(void)
@@ -358,9 +542,17 @@ static const struct {
     {"run", run_and_results, true},
     {"run, extremes", run_extremes, true},
     {"run, paused long", run_paused_long, true},
-    {"hold", hold_screens, false},
-    {"service", service, false},
-    {"calibration", calibration, false},
+    {"start", start_screen, false},
+    {"about", about, false},
+    {"about, longest", about_longest, false},
+    {"bake", bake, true},
+    {"bake, longest", bake_longest, true},
+    {"bake, warming", bake_warming, true},
+    {"tune", tune, true},
+    {"setup, low", setup_low, true},
+    {"setup, high", setup_high, true},
+    {"editor, steps", editor_steps, true},
+    {"editor, curve", editor_curve, true},
     {"diagnostics", diagnostics, false},
     {"factory reset", factory_reset, false},
     {"latched stop", latched_stop, false},
