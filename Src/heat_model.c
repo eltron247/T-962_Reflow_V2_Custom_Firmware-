@@ -124,7 +124,9 @@ void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readabl
     g_state.chamber += GAIN_CHAMBER * error;
     g_state.probe += GAIN_PROBE * error;
     g_state.reading += GAIN_READING * error;
-    if (!g_running)
+    /* With the fan on, what the readings say is not learned as drift or judged: the fan loss above is a guess,
+     * far too strong for a real fan after its first minute, and drift learned against it unwinds as a lost model. */
+    if (!g_running || fan_on)
         return;
     /* A drift beyond the heat rate would mean that full power could not hold the oven at all. */
     g_state.drift = limit(g_state.drift + GAIN_DRIFT * error, -g_model.heat_rate, g_model.heat_rate);

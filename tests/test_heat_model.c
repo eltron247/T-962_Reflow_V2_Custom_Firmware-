@@ -514,6 +514,136 @@ static void unreadable_probe(void)
     CHECK(heat_pin() && supervisor_stop()->cause == STOP_NONE);
 }
 
+/* A real fan cools less than the model's fan loss says, above all after its first minute. */
+static const float FAN_LOSSES[] = {0.008f, 0.010f};
+/* A deadband this wide puts the fan's threshold 60 C over the target: the same run with no fan. */
+#define NO_FAN_DEADBAND_C_X10 300
+
+typedef struct { uint8_t cause, cause_without; bool fanned; } fanned_t;
+enum { LOWERED, HELD };
+
+static uint8_t fanned_hold(plant_t *p, int scenario, bool fan, bool *fanned)
+{
+    if (!fan)
+        settings_set_control_deadband_c_x10(NO_FAN_DEADBAND_C_X10);
+    start_hold_at(150);
+    for (unsigned k = 0; k < 4800 && supervisor_stop()->cause == STOP_NONE; ++k) {
+        if (scenario == LOWERED && k == 2400)
+            app_adjust_hold_target_c_x10(-500); /* Down to 100 C: the fan brings it there. */
+        plant_cycle(p);
+        if (supervisor_stop()->cause != STOP_NONE)
+            break; /* A stop may run the fan by itself. */
+        *fanned |= fan_pin();
+        CHECK(fan || !fan_pin());
+    }
+    uint8_t cause = supervisor_stop()->cause;
+    app_stop_hold(host_tick);
+    return cause;
+}
+
+#define FANNED_OVENS (26U * 3U * 3U) /* Ovens, side ratios, line voltages. */
+
+static void fanned_run(unsigned index, void *out)
+{
+    fanned_t *result = out;
+    unsigned one = index % FANNED_OVENS;
+    unsigned kind = index / FANNED_OVENS; /* Fan loss, constants, scenario. */
+    oven_t oven = OVENS[plausible_ovens[one / 9U]];
+    oven.fan_loss = FAN_LOSSES[kind % 2U];
+
+    for (int fan = 0; fan < 2; ++fan) {
+        plant_t p;
+        bool fanned = false;
+        plant_reset(&p, &oven, RATIOS[one / 3U % 3U], MAINS[one % 3U]);
+        app_init();
+        if (kind / 2U % 2U)
+            load_own_constants(&oven);
+        uint8_t cause = fanned_hold(&p, (int)(kind / 4U), fan != 0, &fanned);
+        if (fan)
+            result->cause = cause, result->fanned = fanned;
+        else
+            result->cause_without = cause;
+    }
+}
+
+static void fan_gives_no_false_stop(void)
+{
+    fanned_t *all = run_parallel(8U * FANNED_OVENS, sizeof *all, fanned_run);
+    unsigned bad = 0;
+    printf("  scenario          fan loss  constants  fan ran  NO_RISE with the fan  without  only with\n");
+    for (unsigned kind = 0; kind < 8; ++kind) {
+        unsigned fanned = 0, with = 0, without = 0, only = 0;
+        for (unsigned i = 0; i < FANNED_OVENS; ++i) {
+            const fanned_t *r = &all[kind * FANNED_OVENS + i];
+            fanned += r->fanned;
+            with += r->cause == STOP_NO_RISE;
+            without += r->cause_without == STOP_NO_RISE;
+            only += r->cause == STOP_NO_RISE && r->cause_without != STOP_NO_RISE;
+        }
+        printf("  %-16s  %.3f     %-9s  %3u      %3u                   %3u      %3u\n",
+               kind / 4U == LOWERED ? "150 then 100" : "hold 150", FAN_LOSSES[kind % 2U],
+               kind / 2U % 2U ? "own" : "default", fanned, with, without, only);
+        /* An oven's own constants rarely overshoot a cold 150 C hold as far as the fan. */
+        CHECK(fanned > 0 || (kind / 4U == HELD && kind / 2U % 2U));
+        bad += only;
+    }
+    CHECK(bad == 0);
+}
+
+/* The fan cycling changes nothing about two probes that freeze: the run still stops, and in time. */
+typedef struct { float hottest; uint8_t cause; bool fan_on; } fan_frozen_t;
+static const unsigned FAN_FREEZE_AFTER[] = {0, 40, 100, 160, 240, 400, 700, 1200};
+#define FAN_FREEZE_TIMES (sizeof FAN_FREEZE_AFTER / sizeof FAN_FREEZE_AFTER[0])
+
+static void fan_frozen_run(unsigned index, void *out)
+{
+    fan_frozen_t *result = out;
+    unsigned oven_at = index % 26U;
+    unsigned kind = index / 26U; /* Freeze time, fan loss, start target. */
+    oven_t oven = OVENS[plausible_ovens[oven_at]];
+    oven.fan_loss = FAN_LOSSES[kind / FAN_FREEZE_TIMES % 2U];
+    int target = kind / FAN_FREEZE_TIMES / 2U ? 200 : 150;
+    plant_t p;
+    plant_reset(&p, &oven, 1.25f, 1.15f);
+    app_init();
+    load_own_constants(&oven);
+    start_hold_at(target);
+    for (unsigned k = 0; k < 2400; ++k)
+        plant_cycle(&p);
+    app_adjust_hold_target_c_x10(-500);
+    for (unsigned k = 0; k < FAN_FREEZE_AFTER[kind % FAN_FREEZE_TIMES]; ++k)
+        plant_cycle(&p);
+    result->cause = supervisor_stop()->cause;
+    if (result->cause != STOP_NONE) {
+        result->cause = 0xffU; /* Stopped before the freeze: nothing to show. */
+        return;
+    }
+    result->fan_on = fan_pin();
+    frozen_t frozen;
+    run_until_stopped(&p, host_adc[0], host_adc[2], false, &frozen);
+    result->cause = frozen.cause;
+    result->hottest = frozen.hottest;
+}
+
+static void frozen_probes_with_the_fan(void)
+{
+    unsigned count = 26U * FAN_FREEZE_TIMES * 4U, tried = 0, fan_on = 0, by_probe = 0;
+    fan_frozen_t *all = run_parallel(count, sizeof *all, fan_frozen_run);
+    float hottest = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (all[i].cause == 0xffU)
+            continue;
+        ++tried;
+        CHECK(all[i].cause != STOP_NONE);
+        fan_on += all[i].fan_on;
+        by_probe += all[i].cause == STOP_PROBE;
+        hottest = all[i].hottest > hottest ? all[i].hottest : hottest;
+    }
+    printf("  both probes frozen around a lowered target: %u cases, %u with the fan on, all stopped, %u by the "
+           "probe rule, hottest chamber %.0f C\n", tried, fan_on, by_probe, hottest);
+    CHECK(fan_on > 100 && hottest < 280.0f);
+}
+
 /* Rule F and the model's stop, directly. */
 static supervisor_cycle_t heating_cycle(void)
 {
@@ -674,6 +804,8 @@ int main(void)
     failed |= test_case("random constants and random freezes stay below 280 C up to 200 C", random_freezes);
     failed |= test_case("one probe frozen alone still stops", one_probe_frozen);
     failed |= test_case("cold inputs that have not moved yet do not stop", cold_starts);
+    failed |= test_case("a fan weaker than the model's causes no false stop", fan_gives_no_false_stop);
+    failed |= test_case("both probes frozen with the fan cycling still stop", frozen_probes_with_the_fan);
     failed |= test_case("a warm restart", warm_restart);
     failed |= test_case("a hold target changed up and down", target_changes);
     failed |= test_case("a profile paused and resumed", pause_resume);
