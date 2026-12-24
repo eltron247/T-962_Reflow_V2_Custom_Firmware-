@@ -175,7 +175,7 @@ project owner can decide whether the setpoints may follow the board curve, or ho
 
 - **Chip Quik NC191AX50** (the earlier built-in). It is Sn63/Pb37 paste, so SN63PB37 covers it. Its 235 C peak is at
   or above every other maker's top, its first ramp of 2.5 C/s is over Kester's, AIM's and Loctite's limits, and held
-  to 215 C it is nearly a duplicate. To run Chip Quik's curve anyway, enter it as a custom profile; see below.
+  to 215 C it is nearly a duplicate. To run it anyway, held to 215 C, enter it as a custom profile; see below.
 - **A separate SN60PB40 entry** (the other earlier built-in): no maker's profile for it was found.
 - **A low-peak SAC305 profile:** nobody we read publishes one.
 - **A second low-temperature shape:** only Indium publishes a straight ramp.
@@ -190,14 +190,14 @@ project owner can decide whether the setpoints may follow the board curve, or ho
 ### Chip Quik NC191AX50 as a custom profile
 
 The sheet's labeled points, as board temperatures: 25 C at 0 s, 100 C at 30 s, 150 C at 120 s, 183 C at 150 s,
-235 C at 210 s, 183 C at 240 s. As serial steps for slot 1:
+235 C at 210 s, 183 C at 240 s. As serial steps for slot 1, with the peak entered as 215 C:
 
-    import steps 1 100.0/30,150.0/90,183.0/30,235.0/60,183.0/30
+    import steps 1 100.0/30,150.0/90,183.0/30,215.0/60,183.0/30
 
-Those are **board** temperatures. Entered as setpoints, 235 C is well above the 215 C the built-ins stop at, and
-nothing here has been tested on an oven. Writing 215.0 in place of 235.0 gives the curve of the earlier built-in.
-The run summary takes a custom profile's melting point from its peak, so it shows 217 C with a peak of 230 C or
-more, although this paste is leaded and melts at 183 C.
+The sheet's 235 C peak is a **board** temperature; 215 C is the most any built-in asks for at the sensors. This is
+exactly the curve of the earlier built-in. Nothing here has been tested on an oven. The run summary takes a custom
+profile's melting point from its peak: with this 215 C peak it shows 183 C, which is right for this paste. A peak of
+230 C or more would show 217 C.
 
 ## After an update from the earlier firmware
 
@@ -287,7 +287,8 @@ power, on 26 ovens:
 The straight ramps stop more often under a pause than the curves they replace, though on fewer ovens.
 
 To repeat both tables: `make build/host/builtin_ovens && build/host/builtin_ovens` (source:
-`tests/builtin_ovens.c`). It exits with an error while a curve stops more often than the one it replaces.
+`tests/builtin_ovens.c`). It prints where a curve stops more often than the one it replaces, and exits with an
+error only if a new curve, with own constants, stops for something the oven's limit does not explain.
 
 ## Sources
 
