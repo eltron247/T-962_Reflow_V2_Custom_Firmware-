@@ -1080,6 +1080,20 @@ static void set_average(int16_t target)
     app_adjust_right_cal_offset_c_x10(target - temps->right_c_x10);
 }
 
+/* A five-minute profile keeps its 5 at the end of the time axis while nothing has added to the run. */
+static void live_last_time_label(void)
+{
+    static const profile_step_t steps[] = {{1500, 150000}, {1500, 150000}};
+    readings(1500);
+    app_init();
+    select_steps(steps, 2U);
+    app_toggle_profile(host_tick);
+    for (unsigned i = 0; i < 40U; ++i) {
+        cycles(1);
+        CHECK(small_text(104, 59, "5", false));
+    }
+}
+
 static void steep_live_pixels(void)
 {
     static profile_t curve = {.name = "STEEP", .kind = PROFILE_CURVE, .count = 48};
@@ -1826,6 +1840,7 @@ int main(void)
     failed |= test_case("all run buttons, selections and next OK", run_action_matrix);
     failed |= test_case("navigation chords block heat starts and preserve stops", heat_start_chords);
     failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
+    failed |= test_case("the running graph keeps its last time label", live_last_time_label);
     failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
     failed |= test_case("live and ACTUAL measured graphs leave invalid samples blank", measured_graph_gaps);
     failed |= test_case("invalid cold junction leaves a gap and no target hit", invalid_cj_target_marker);

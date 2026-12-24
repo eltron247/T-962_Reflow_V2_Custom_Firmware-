@@ -999,6 +999,9 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace, bool fahrenheit)
   uint32_t now = trace->live_latest.elapsed_ds * 100U;
   uint32_t remaining = trace->nominal_duration_ms - trace->live_profile_ms;
   uint32_t total = now + remaining;
+  /* The sampled time can trail the profile's clock by part of a second. That must not cost the last time label. */
+  if (total < trace->nominal_duration_ms)
+    total = trace->nominal_duration_ms;
   if (total == 0U)
     total = 1U;
   UI_DrawGraphFrame(min_c_x10, max_c_x10, total, fahrenheit);
