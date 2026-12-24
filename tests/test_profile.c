@@ -1138,20 +1138,20 @@ static void measured_graph_gaps(void)
         CHECK(trace->live_latest.elapsed_ds <= 50U);
         cycles(1);
     }
-    CHECK(trace->completed);
-    unsigned actual_y = 63U - measured * 55U / 2040U;
-    CHECK(graph_pixel(0, actual_y) && graph_pixel(2, actual_y));
-    CHECK(!graph_pixel(1, actual_y) && !graph_pixel(1, 63));
+    CHECK(trace->completed && lcd_text(0, 0, "PK", false));
+    CHECK(graph_pixel(16, live_y) && graph_pixel(31, live_y)); /* The result screen leaves the same gap. */
+    CHECK(!graph_pixel(27, live_y));
+    CHECK(!graph_pixel(22, 55) && !graph_pixel(25, 55));
 }
 
-static void actual_graph_after_pause(void)
+/* The result screen keeps the pause: it runs over the run's real length, on the run screen's frame. */
+static void result_after_pause(void)
 {
     static const profile_step_t steps[] = {{1500, 5000}, {2080, 5000}};
     readings(1510);
     app_init();
     select_steps(steps, 2);
     settings_set_graph_temp_scale_extra_percent(20);
-    settings_set_graph_time_scale_extra_percent(20);
     set_average(1450);
     cycles(1);
     app_toggle_profile(host_tick);
@@ -1172,24 +1172,22 @@ static void actual_graph_after_pause(void)
     CHECK(trace->completed && trace->total_elapsed_ms == 610000U);
     CHECK(trace->target_hit_valid[0] && !trace->target_hit_valid[1]);
     unsigned final = trace->live_latest.measured_c_x10;
-    unsigned mark_x = trace->target_hit_elapsed_ms[0] * 127U / 610000U;
-    unsigned mark_y = 63U - 1500U * 55U / 2496U - 2U;
-    CHECK(mark_x > 60 && mark_x < 65);
-    CHECK(graph_pixel(0, 63U - start * 55U / 2496U));
-    CHECK(graph_pixel(40, 63U - start * 55U / 2496U));
-    CHECK(graph_pixel(95, 63U - final * 55U / 2496U));
-    CHECK(graph_pixel(127, 63U - final * 55U / 2496U));
-    CHECK(graph_pixel(mark_x - 15U, mark_y) && !graph_pixel(mark_x - 16U, mark_y));
+    CHECK(lcd_text(0, 0, "PK", false));
+    CHECK(graph_pixel(13, 55U - start * 46U / 2496U));
+    CHECK(graph_pixel(35, 55U - start * 46U / 2496U));
+    CHECK(graph_pixel(80, 55U - final * 46U / 2496U));
+    CHECK(graph_pixel(105, 55U - final * 46U / 2496U));
 }
 
-static void actual_graph_planned_scale(void)
+/* The time axis ends where the run ended, whatever the planned time scale says. */
+static void result_spans_the_run(void)
 {
     static const profile_step_t steps[] = {{1700, 60000}};
     readings(1650);
     app_init();
     select_steps(steps, 1);
     settings_set_graph_temp_scale_extra_percent(20);
-    settings_set_graph_time_scale_extra_percent(20);
+    settings_set_graph_time_scale_extra_percent(100);
     app_toggle_profile(host_tick);
     const app_run_trace_t *trace = app_get_run_trace();
     while (profiles_get_status()->active) {
@@ -1197,8 +1195,61 @@ static void actual_graph_planned_scale(void)
         cycles(1);
     }
     CHECK(trace->completed && trace->total_elapsed_ms == 60000);
-    unsigned y = 63U - trace->live_latest.measured_c_x10 * 55U / 2040U;
-    CHECK(graph_pixel(105, y) && !graph_pixel(106, y)); /* 60 s on a 72 s axis. */
+    unsigned y = 55U - trace->live_latest.measured_c_x10 * 46U / 2040U;
+    CHECK(graph_pixel(106, y) && graph_pixel(105, y));
+    CHECK(small_text(104, 59, "1", false)); /* One minute, at the right end. */
+}
+
+/* A finished five-second run, its result screen up. */
+static void finish_for_result(void)
+{
+    static const profile_step_t steps[] = {{1800, 5000}};
+    readings(1800);
+    app_init();
+    select_steps(steps, 1);
+    app_toggle_profile(host_tick);
+    while (profiles_get_status()->active)
+        cycles(1);
+    CHECK(profiles_get_status()->completed && lcd_text(0, 0, "PK", false));
+    CHECK(side_box(49, 63, true));
+    CHECK(small_text(115, 51, "OK", true) && small_text(111, 57, "MENU", true));
+}
+
+static void result_screen_keys(void)
+{
+    static const uint16_t pins[] = {UP_Pin, DOWN_Pin, OK_START_Pin};
+    for (unsigned i = 0; i < 3U; ++i) {
+        finish_for_result();
+        unsigned on = host_heat_on_writes;
+        tap(pins[i]);
+        CHECK(main_menu(MENU_SELECT));
+        cycles(8);
+        CHECK(main_menu(MENU_SELECT) && host_heat_on_writes == on && !profiles_get_status()->active);
+    }
+    /* A key already held when the screen appears is ignored, held or let go; its next press is not. It goes down
+     * either in the run's last quarter second or, for UP and DOWN, long before and stays down while it repeats. */
+    for (unsigned i = 0; i < 5U; ++i) {
+        static const profile_step_t steps[] = {{1800, 5000}};
+        uint16_t pin = i < 3U ? pins[i] : pins[i - 3U];
+        readings(1800);
+        app_init();
+        select_steps(steps, 1);
+        app_toggle_profile(host_tick);
+        cycles(i < 3U ? 19U : 2U);
+        GPIOB->IDR &= ~pin;
+        advance(230);
+        CHECK(profiles_get_status()->active);
+        while (profiles_get_status()->active)
+            advance(20);
+        cycles(8);
+        CHECK(lcd_text(0, 0, "PK", false));
+        GPIOB->IDR |= pin;
+        advance(10);
+        advance(20);
+        CHECK(lcd_text(0, 0, "PK", false));
+        tap(pin);
+        CHECK(main_menu(MENU_SELECT));
+    }
 }
 
 static void check_summary_samples(int16_t melt, uint32_t duration,
@@ -1403,8 +1454,8 @@ static void cooling_summary(void)
     CHECK_BYTES(&host_lcd[1], graph, sizeof graph);
 
     uint32_t last_sample = host_tick;
-    tap(OK_START_Pin); /* Leaving ACTUAL does not end the summary. */
-    CHECK(host_lcd[0][1] != 0x09); /* ACTUAL begins with P. */
+    tap(OK_START_Pin); /* Leaving the result screen does not end the summary. */
+    CHECK(main_menu(MENU_SELECT));
     cycles(1);
     uint32_t final_ms = 6000 + host_tick - last_sample;
     CHECK(trace->above_melt_ms == final_ms);
@@ -1485,10 +1536,10 @@ static void full_curve(void)
     tap(OK_START_Pin); /* RUN, previewing slot 1. */
     CHECK(graph_pixel(0, 47 - 250 * 39 / 2400));
     simulate_profile(470000U, false);
-    tap(DOWN_Pin); /* Planned graph after the ACTUAL screen. */
-    unsigned end_y = 63U - 1550U * 55U / 2400U;
-    CHECK(graph_pixel(127U, end_y));
-    CHECK(!graph_pixel(127U, end_y + 2U)); /* No final-point marker. */
+    CHECK(lcd_text(0, 0, "PK", false));
+    unsigned end_y = 55U - 1550U * 46U / 2400U;
+    CHECK(graph_pixel(106U, end_y));       /* What was asked reaches the right end at the last point, */
+    CHECK(!graph_pixel(106U, end_y - 2U)); /* with no marker on it. */
 }
 
 static void longest_steps(void)
@@ -1639,11 +1690,14 @@ static void graph_start(void)
         oven_step(&temp, 250, 2800, 2400);
         CHECK(host_tick - start < 450000 && supervisor_stop()->cause == STOP_NONE);
     }
-    tap(DOWN_Pin); /* Switch the post-run graph from actual temperatures to the planned curve. */
     int current_temp = app_get_status()->temps.oven_avg_c_x10;
     CHECK(current_temp > start_temp + 300);
-    CHECK(graph_pixel(0, 63 - start_temp * 55 / scale));
-    CHECK(!graph_pixel(0, 63 - current_temp * 55 / scale));
+    /* The result screen's measured line begins at the first sample, on the scale the preview used. */
+    const app_run_trace_t *trace = app_get_run_trace();
+    if (trace->peak_c_x10 > scale)
+        scale = trace->peak_c_x10;
+    CHECK(graph_pixel(13, 55 - trace->live[0].measured_c_x10 * 46 / scale));
+    CHECK(!graph_pixel(13, 55 - current_temp * 46 / scale));
 }
 
 static void ok_on_completion(void)
@@ -1765,29 +1819,6 @@ static void check_cooldown_marker(bool reached)
     }
     CHECK(trace->completed && trace->target_hit_valid[1] == reached);
 
-    static const uint8_t glyph_one[] = {0x00, 0x42, 0x7f, 0x40, 0x00};
-    unsigned x = trace->target_hit_elapsed_ms[0] * 127U / 60000U;
-    unsigned tick_start = x > 15U ? x - 15U : 0U;
-    unsigned y = 63U - 1900U * 55U / 2280U;
-    CHECK(graph_pixel(tick_start, y - 2U));
-    CHECK(!graph_pixel(tick_start, y + 2U));
-    CHECK_BYTES(&host_lcd[1][tick_start], glyph_one, sizeof glyph_one);
-
-    if (reached) {
-        static const uint8_t label_160[] = {
-            0x00, 0x42, 0x7f, 0x40, 0x00, 0x00,
-            0x3c, 0x4a, 0x49, 0x49, 0x30, 0x00,
-            0x3e, 0x51, 0x49, 0x45, 0x3e, 0x00
-        };
-        CHECK(trace->target_hit_c_x10[1] == 1600);
-        unsigned final_x = trace->target_hit_elapsed_ms[1] * 127U / 60000U;
-        unsigned final_tick_start = final_x > 15U ? final_x - 15U : 0U;
-        unsigned final_y = 63U - 1600U * 55U / 2280U;
-        for (unsigned col = final_tick_start; col <= final_x; ++col)
-            CHECK(graph_pixel(col, final_y + 2U));
-        CHECK(!graph_pixel(final_tick_start, final_y - 2U));
-        CHECK_BYTES(&host_lcd[4][final_tick_start], label_160, sizeof label_160);
-    }
 }
 
 static void cooldown_markers(void)
@@ -1823,8 +1854,8 @@ int main(void)
     failed |= test_case("eight 600-second steps finish under the supervisor", longest_steps);
     failed |= test_case("supervisor clamps profile and hold ceilings at start and during runs", supervisor_target_clamp);
     failed |= test_case("curve point editing validates and saves the working slot", curve_point_edits);
-    failed |= test_case("preview uses current average and post-run graph retains start", graph_start);
-    failed |= test_case("OK on completion preserves the graph until the next press", ok_on_completion);
+    failed |= test_case("preview and result graphs start at the oven's temperature", graph_start);
+    failed |= test_case("OK on completion preserves the result until the next press", ok_on_completion);
     failed |= test_case("25 C is used at start when neither probe is valid", invalid_start);
     failed |= test_case("post-run trace marks a target reached after its segment", late_graph_marker);
     failed |= test_case("missing final peak sample can recover and complete", peak_recovery_completes);
@@ -1836,16 +1867,17 @@ int main(void)
     failed |= test_case("hold after profile abort has fresh heat, deadline and ceiling", hold_after_abort);
     failed |= test_case("stop acknowledgement clears custom profile edit mode", stop_ack_clears_profile_edit);
     failed |= test_case("a 177 C oven completes with no 215 C marker", missed_single_step_marker);
-    failed |= test_case("cool-down markers reflect hits and keep earlier labels above", cooldown_markers);
+    failed |= test_case("the trace records targets reached in cool-down, and missed ones", cooldown_markers);
     failed |= test_case("all run buttons, selections and next OK", run_action_matrix);
     failed |= test_case("navigation chords block heat starts and preserve stops", heat_start_chords);
     failed |= test_case("live pixels and sampled aims through pause and wait", live_wait_pause);
     failed |= test_case("the running graph keeps its last time label", live_last_time_label);
     failed |= test_case("steep target and measured jumps span LCD pages", steep_live_pixels);
-    failed |= test_case("live and ACTUAL measured graphs leave invalid samples blank", measured_graph_gaps);
+    failed |= test_case("live and result graphs leave invalid samples blank", measured_graph_gaps);
     failed |= test_case("invalid cold junction leaves a gap and no target hit", invalid_cj_target_marker);
-    failed |= test_case("ACTUAL spreads samples and target hits over a ten-minute pause", actual_graph_after_pause);
-    failed |= test_case("ACTUAL honors a longer planned time scale", actual_graph_planned_scale);
+    failed |= test_case("the result screen keeps a ten-minute pause", result_after_pause);
+    failed |= test_case("the result screen spans the run's real length", result_spans_the_run);
+    failed |= test_case("any fresh key leaves the result screen, a held one does not", result_screen_keys);
     failed |= test_case("cooling summary follows valid samples and updates only the header", cooling_summary);
     failed |= test_case("starting a hold ends the cooling summary", cooling_summary_ends_on_hold);
     failed |= test_case("new runs replace the cooling summary and aborts leave none", cooling_summary_ends_on_run_or_abort);

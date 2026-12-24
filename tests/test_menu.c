@@ -279,12 +279,13 @@ static void cursor_leaves_run_after_power_on_and_results(void)
         cycles(1U);
     }
     CHECK(profiles_get_status()->completed && lcd_text(0, 0, "PK", false));
-    press(DOWN_Pin); /* Held on the result screen, and through the OK that leaves it. */
+    press(DOWN_Pin); /* A fresh key leaves the result screen; held on, it moves nothing and opens nothing. */
+    CHECK(main_menu(MENU_SELECT));
     press(OK_START_Pin);
     release(OK_START_Pin);
-    CHECK(main_menu(MENU_SELECT));
+    CHECK(lcd_text(0, 0, name_of(PROFILE_BUILTIN_COUNT), false)); /* A fresh OK then opens SELECT PROFILE. */
     cycles(12U);
-    CHECK(main_menu(MENU_SELECT));
+    CHECK(lcd_text(0, 0, name_of(PROFILE_BUILTIN_COUNT), false));
     release(DOWN_Pin);
 }
 
