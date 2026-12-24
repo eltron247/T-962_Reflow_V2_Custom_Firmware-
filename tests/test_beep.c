@@ -699,6 +699,26 @@ static void the_menu_steps_through_the_tunes_and_plays_them(void)
     CHECK(settings_get()->finish_beep == 200U && setup_value(2U, "20.0S", true) && sounded(0U, 0U));
 }
 
+/* A key already down when the tune starts is not a new press: it does what it does, and its own beep does not take the
+ * tune's place. The run's end is called here directly, between the key going down and the press registering; a run
+ * that ends by itself changes the screen, which holds such a key over. */
+static void a_key_beep_does_not_overwrite_a_tune(void)
+{
+    boot();
+    settings_set_finish_beep(RULED[R_ZELDA].number);
+    GPIOB->IDR &= ~OK_START_Pin;
+    pass();
+    pass();
+    forget();
+    ui_run_finished(false);
+    hear();
+    passes(10U);
+    CHECK(browsing()); /* The press acted, and that action beeps when nothing longer is sounding. */
+    GPIOB->IDR |= OK_START_Pin;
+    passes(2000U);
+    CHECK(heard_tune(&RULED[R_ZELDA], 0U));
+}
+
 static void saving_ends_a_preview_and_beeps(void)
 {
     boot();
@@ -734,6 +754,7 @@ int main(void)
     failed |= test_case("a stop during a preview sounds the alarm", a_stop_during_a_preview);
     failed |= test_case("the menu steps through the tunes and plays them", the_menu_steps_through_the_tunes_and_plays_them);
     failed |= test_case("saving ends a preview and beeps as a save", saving_ends_a_preview_and_beeps);
+    failed |= test_case("a key's beep does not overwrite a tune", a_key_beep_does_not_overwrite_a_tune);
     failed |= test_case("a number with no tune shows DEFAULT", a_number_with_no_tune_shows_default);
     static const struct { uint16_t pin; const char *name; } keys[] = {
         {OK_START_Pin, "OK"}, {DOWN_Pin, "DOWN"}, {UP_Pin, "UP"},
