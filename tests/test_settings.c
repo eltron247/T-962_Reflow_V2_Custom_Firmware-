@@ -991,36 +991,76 @@ static void check_feedback(settings_save_result_t result)
     }
 }
 
+/* MAIN MENU's last row is the temperature again: no save message is up. */
+static void no_save_message(void)
+{
+    CHECK(lcd_text(7, 1, "OVEN", false) || lcd_text(7, 4, "OVEN", false) || lcd_text(7, 7, "OVEN", false));
+}
+
+/* SELECT PROFILE opens at the selected profile; browse from there to id. */
+static void browse_to(unsigned id)
+{
+    unsigned from = settings_get_last_profile_id();
+    for (unsigned i = (id + PROFILE_ID_COUNT - from) % PROFILE_ID_COUNT; i > 0U; --i)
+        tap(DOWN_Pin);
+}
+
+/* From MAIN MENU with the cursor on SELECT PROFILE: select id, which leaves the cursor on RUN. */
+static void choose_profile(unsigned id)
+{
+    tap(OK_START_Pin);
+    browse_to(id);
+    tap(OK_START_Pin);
+    if (id >= PROFILE_BUILTIN_COUNT)
+        tap(OK_START_Pin); /* USE */
+}
+
+/* The same, but EDIT the custom profile id. */
+static void edit_profile(unsigned id)
+{
+    tap(OK_START_Pin);
+    browse_to(id);
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+}
+
+/* From MAIN MENU after a choice, with the cursor on RUN: back to SELECT PROFILE. */
+static void reopen_select(void)
+{
+    CHECK(main_menu(MENU_RUN));
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+}
+
 static void builtin_feedback(void)
 {
     boot_app();
-    uint8_t home_item[sizeof host_lcd[2]];
-    memcpy(home_item, host_lcd[2], sizeof home_item);
-    tap(OK_START_Pin); /* Built-in menu. */
-    CHECK(memcmp(host_lcd[2], home_item, sizeof home_item) != 0);
+    CHECK(main_menu(MENU_SELECT));
+    tap(OK_START_Pin); /* SELECT PROFILE, at SAC305. */
+    CHECK(lcd_text(0, 0, "SAC305", false) && browsing());
     host_flash_fail_erase = 1;
     tap(OK_START_Pin);
     check_feedback(SETTINGS_SAVE_FAILED);
-    tap(DOWN_Pin); /* Highlight BACK. */
-    tap(OK_START_Pin); /* Back from preview, with heat still idle. */
+    reopen_select();
     idle_heat();
 
     unsigned erases = host_flash_erases;
     host_flash_fail_erase = 0;
     tap(OK_START_Pin);
-    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
+    no_save_message();
     CHECK(beeps() == 1);
     CHECK(host_flash_erases == erases + 1);
-    tap(DOWN_Pin);
-    tap(OK_START_Pin);
+    reopen_select();
     idle_heat();
 
     erases = host_flash_erases;
     tap(OK_START_Pin);
-    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
+    no_save_message();
     CHECK(beeps() == 1);
     CHECK(host_flash_erases == erases);
-    tap(OK_START_Pin); /* START is highlighted after selection. */
+    CHECK(main_menu(MENU_RUN));
+    tap(OK_START_Pin); /* RUN is highlighted after selection. */
     CHECK(profiles_get_status()->active);
     CHECK(host_eeprom_writes == 0);
 }
@@ -1035,153 +1075,133 @@ static void builtin_preview_label(void)
     static const uint8_t glyph_x[] = {0x63,0x14,0x08,0x14,0x63,0};
 
     boot_app();
-    tap(OK_START_Pin); /* Built-in menu. */
+    tap(OK_START_Pin); /* SELECT PROFILE. */
     for (unsigned id = settings_get_last_profile_id(); id > 0; --id)
         tap(UP_Pin);
 
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
-        tap(OK_START_Pin);
-        CHECK(settings_get_last_profile_id() == id);
-        CHECK_BYTES(&host_lcd[0][80], untested, sizeof untested);
+        CHECK(small_text(14, 9, "UNTESTED", false)); /* Inside the graph, before it is chosen. */
         if (id == PROFILE_BUILTIN_NC191AX50)
             CHECK_BYTES(&host_lcd[0][36], glyph_x, sizeof glyph_x);
-        tap(DOWN_Pin); /* Highlight BACK. */
         tap(OK_START_Pin);
-        tap(DOWN_Pin); /* Next built-in or menu BACK. */
+        CHECK(settings_get_last_profile_id() == id);
+        CHECK_BYTES(&host_lcd[0][80], untested, sizeof untested); /* MAIN MENU. */
+        reopen_select();
+        tap(DOWN_Pin);
     }
 
-    tap(OK_START_Pin); /* Home. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom list. */
-    tap(OK_START_Pin); /* Select slot 1. */
-    tap(OK_START_Pin); /* Custom preview. */
+    CHECK(lcd_text(0, 0, "CUSTOM 1", false));
+    CHECK(!small_text(14, 9, "UNTESTED", false));
+    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* USE */
+    CHECK(main_menu(MENU_RUN));
     CHECK_BYTES(&host_lcd[0][80], blank_row, sizeof untested);
     idle_heat();
 }
 
-static void selected_row(unsigned page)
+/* The profile's name in MAIN MENU's inverted row, centered. */
+static bool menu_names(const char *name)
 {
-    for (unsigned row = 2; row <= 6; row += 2)
-        CHECK(host_lcd[row][0] == (row == page ? 0xff : 0));
-    idle_heat();
+    return lcd_text(6, (128U - (6U * (unsigned)strlen(name) - 1U)) / 2U, name, true);
 }
 
 static void custom_buttons(void)
 {
-    static const unsigned rows[] = {2, 4, 4, 4, 4, 4, 4, 4, 6};
     boot_app();
-    tap(DOWN_Pin);
-    tap(OK_START_Pin);
-    selected_row(2);
+    tap(OK_START_Pin); /* SELECT PROFILE, at SAC305. */
+    browse_to(PROFILE_BUILTIN_COUNT);
+    unsigned selected = settings_get_last_profile_id();
     for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
-        tap(UP_Pin);
-        selected_row(rows[(i + PROFILE_CUSTOM_SLOTS) % (PROFILE_CUSTOM_SLOTS + 1)]);
-        tap(DOWN_Pin);
-        selected_row(rows[i]);
-        tap(OK_START_Pin);
         char name[] = "CUSTOM 1";
         name[7] += i;
-        CHECK(!strcmp(profiles_get_profile()->name, name));
-        CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_COUNT + i);
-        selected_row(2); /* RUN */
-        tap(DOWN_Pin);
-        selected_row(4); /* EDIT */
-        tap(UP_Pin);
-        selected_row(2);
-        tap(OK_START_Pin); /* Preview, waiting for START. */
-        idle_heat();
-        CHECK(host_lcd[6][5] == 0xff && host_lcd[6][90] == 0);
-        tap(DOWN_Pin);
-        CHECK(host_lcd[6][5] == 0 && host_lcd[6][90] == 0xff);
-        tap(OK_START_Pin);
-        selected_row(2);
+        unsigned id = PROFILE_BUILTIN_COUNT + i;
+        CHECK(lcd_text(0, 0, name, false) && browsing());
+        unsigned erases = host_flash_erases;
 
+        tap(OK_START_Pin);
+        CHECK(boxes(BOX_USE));
+        static const unsigned down[] = {BOX_EDIT, BOX_BACK, BOX_USE};
+        static const unsigned up[] = {BOX_BACK, BOX_EDIT, BOX_USE};
+        for (unsigned move = 0; move < 3; ++move) {
+            tap(DOWN_Pin);
+            CHECK(boxes(down[move]));
+        }
+        for (unsigned move = 0; move < 3; ++move) {
+            tap(UP_Pin);
+            CHECK(boxes(up[move]));
+        }
         tap(UP_Pin);
-        selected_row(6); /* BACK */
-        tap(UP_Pin);
-        selected_row(4);
-        tap(OK_START_Pin); /* EDIT opens the graph editor. */
+        tap(OK_START_Pin); /* BACK closes the boxes. */
+        CHECK(lcd_text(0, 0, name, false) && browsing());
+        /* Looking, opening the boxes and BACK select and write nothing. */
+        CHECK(settings_get_last_profile_id() == selected && host_flash_erases == erases);
+        idle_heat();
+
+        tap(OK_START_Pin);
+        tap(DOWN_Pin);
+        tap(OK_START_Pin); /* EDIT selects the profile and opens the graph editor. */
         CHECK(host_lcd[6][0] == 0x7f); /* P in POINT. */
+        CHECK(settings_get_last_profile_id() == id && !strcmp(profiles_get_profile()->name, name));
         tap(UP_Pin); /* Editor BACK. */
         tap(OK_START_Pin);
-        selected_row(4); /* Return to EDIT on the action menu. */
-        tap(DOWN_Pin);
-        selected_row(6);
-        tap(DOWN_Pin);
-        selected_row(2);
-        tap(UP_Pin);
+        CHECK(lcd_text(0, 0, name, false) && browsing());
+
         tap(OK_START_Pin);
-        selected_row(rows[i]);
+        tap(OK_START_Pin); /* USE */
+        CHECK(main_menu(MENU_RUN) && menu_names(name));
+        CHECK(settings_get_last_profile_id() == id && !strcmp(profiles_get_profile()->name, name));
+        idle_heat();
+        reopen_select();
+        selected = id;
         tap(DOWN_Pin);
-        selected_row(rows[i + 1]);
     }
-    tap(DOWN_Pin); /* BACK wraps to slot 1. */
-    selected_row(2);
+    CHECK(lcd_text(0, 0, "SN63PB37", false)); /* Past the last slot it wraps to the first built-in. */
     tap(UP_Pin);
-    selected_row(6);
-    tap(OK_START_Pin); /* BACK goes home. */
-    selected_row(4);
-    tap(OK_START_Pin); /* Home CUSTOM reopens on the last chosen slot. */
-    selected_row(4);
-    tap(OK_START_Pin);
-    CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
+    CHECK(lcd_text(0, 0, "CUSTOM 8", false));
     idle_heat();
 }
 
 static void remembered_profiles(void)
 {
     boot_app();
-    tap(OK_START_Pin);
-    tap(DOWN_Pin); /* LOWTEMP */
-    tap(OK_START_Pin);
+    choose_profile(PROFILE_BUILTIN_LOWTEMP);
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_LOWTEMP);
     boot_app();
     CHECK_BYTES(profiles_get_profile()->name, "LOWTEMP", sizeof "LOWTEMP");
-    selected_row(2);
+    CHECK(main_menu(MENU_SELECT) && menu_names("LOWTEMP"));
     tap(OK_START_Pin);
-    tap(OK_START_Pin); /* Cursor was already on LOWTEMP. */
+    CHECK(lcd_text(0, 0, "LOWTEMP", false));
+    tap(OK_START_Pin); /* Already on LOWTEMP. */
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_LOWTEMP);
-    tap(UP_Pin);
-    tap(OK_START_Pin); /* Preview BACK. */
-    tap(DOWN_Pin);
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* List BACK. */
-    tap(DOWN_Pin);
+
+    reopen_select();
+    browse_to(PROFILE_ID_COUNT - 1U); /* Slot 8. */
     tap(OK_START_Pin);
-    selected_row(2); /* Other list starts on slot 1. */
-    tap(UP_Pin);
-    tap(UP_Pin); /* Slot 8. */
     host_flash_fail_erase = 1;
-    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* USE */
     check_feedback(SETTINGS_SAVE_FAILED);
     CHECK(settings_get_last_profile_id() == PROFILE_ID_COUNT - 1);
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
-    tap(OK_START_Pin); /* RUN still previews the session choice. */
+    reopen_select(); /* Still at the session's choice. */
+    CHECK(lcd_text(0, 0, "CUSTOM 8", false));
     idle_heat();
-    tap(DOWN_Pin);
-    tap(OK_START_Pin);
-    tap(UP_Pin);
-    tap(OK_START_Pin); /* Action BACK. */
     host_flash_fail_erase = 0;
+    tap(OK_START_Pin);
     tap(OK_START_Pin); /* Retry the settings save for the same slot. */
     boot_app();
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
-    selected_row(4);
+    CHECK(menu_names("CUSTOM 8"));
     service_menu();
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
     service_menu();
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
-    tap(OK_START_Pin);
-    selected_row(4); /* Slot 8 with slot 7 above and BACK below. */
-    tap(OK_START_Pin);
-    CHECK(settings_get_last_profile_id() == PROFILE_ID_COUNT - 1);
-    tap(UP_Pin);
-    tap(OK_START_Pin); /* Action BACK. */
+    CHECK(main_menu(MENU_SETUP));
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* List BACK. */
-    tap(UP_Pin);
+    tap(DOWN_Pin);
     tap(OK_START_Pin);
-    tap(OK_START_Pin); /* Other list starts at SAC305. */
+    CHECK(lcd_text(0, 0, "CUSTOM 8", false));
+    browse_to(PROFILE_BUILTIN_SAC305);
+    tap(OK_START_Pin);
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_SAC305);
 }
 
@@ -1195,8 +1215,9 @@ static void invalid_remembered_profile(void)
     boot_app();
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_SAC305);
     CHECK(!strcmp(profiles_get_profile()->name, "SAC305"));
-    selected_row(2);
+    CHECK(main_menu(MENU_SELECT) && menu_names("SAC305"));
     tap(OK_START_Pin);
+    CHECK(lcd_text(0, 0, "SAC305", false));
     tap(OK_START_Pin);
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_SAC305);
     idle_heat();
@@ -1218,7 +1239,8 @@ static void check_long_name(unsigned page, unsigned x, bool selected)
     unsigned mask = selected ? 0xff : 0;
     for (unsigned i = 0; i < sizeof glyphs; ++i)
         CHECK((host_lcd[page][x + i] ^ mask) == glyphs[i]);
-    for (unsigned i = x + sizeof glyphs; i < 128; ++i)
+    /* SELECT PROFILE's side column starts at 108. */
+    for (unsigned i = x + sizeof glyphs; i < (selected ? 128U : 108U); ++i)
         CHECK(host_lcd[page][i] == mask);
 }
 
@@ -1237,11 +1259,9 @@ static void run_named_slot_eight(void)
     CHECK(storage_save_record(PROFILE_SLOT_A_ADDR, 2U, slots, NULL) == STORAGE_SAVE_WRITTEN);
     boot_app();
 
-    tap(DOWN_Pin);
-    tap(OK_START_Pin);
-    tap(UP_Pin);
-    tap(UP_Pin);
-    check_long_name(4, 12, true);
+    tap(OK_START_Pin); /* SELECT PROFILE. */
+    browse_to(PROFILE_ID_COUNT - 1U);
+    check_long_name(0, 0, false);
     tap(OK_START_Pin);
     check_long_name(0, 0, false);
     tap(DOWN_Pin);
@@ -1254,15 +1274,16 @@ static void run_named_slot_eight(void)
     CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 305);
     tap(UP_Pin);
     tap(UP_Pin);
-    tap(OK_START_Pin); /* Editor BACK. */
-    tap(UP_Pin);
     settings_set_graph_temp_scale_extra_percent(100);
-    tap(OK_START_Pin); /* RUN */
+    tap(OK_START_Pin); /* Editor BACK. */
     check_long_name(0, 0, false);
-    CHECK_BYTES(&host_lcd[6][120], blank_row, 8);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* USE */
+    CHECK(main_menu(MENU_RUN));
+    check_long_name(6, 10, true);
     idle_heat();
 
-    /* Leave two control periods between opening the preview and pressing START. */
+    /* Leave two control periods between choosing the profile and pressing RUN. */
     for (unsigned cycle = 0; cycle < 3; ++cycle) {
         unsigned polls = host_adc_polls;
         while (host_adc_polls == polls)
@@ -1304,11 +1325,7 @@ static void run_named_slot_eight(void)
 static void custom_target_limit(void)
 {
     boot_app();
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom list. */
-    tap(OK_START_Pin); /* Select slot 1. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Edit custom. */
+    edit_profile(PROFILE_BUILTIN_COUNT);
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Enter TEMP. */
 
@@ -1339,10 +1356,11 @@ static void editor_row(unsigned field, bool entered)
     idle_heat();
 }
 
+/* From MAIN MENU with the cursor on SELECT PROFILE and custom slot 1 selected. */
 static void editor_open(void)
 {
-    tap(OK_START_Pin); /* Home CUSTOM. */
-    tap(OK_START_Pin); /* Slot 1. */
+    tap(OK_START_Pin); /* SELECT PROFILE, at slot 1. */
+    tap(OK_START_Pin); /* USE, EDIT, BACK. */
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* EDIT. */
     editor_row(POINT, false);
@@ -1404,7 +1422,9 @@ static void editor_button_matrix(void)
                     editor_row(fields[next], false);
                     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
                 } else if (fields[next] == BACK) {
-                    selected_row(4);
+                    CHECK(lcd_text(0, 0, "CUSTOM 1", false) && browsing());
+                    tap(OK_START_Pin);
+                    tap(DOWN_Pin);
                     tap(OK_START_Pin); /* Reopen EDIT. */
                     editor_row(POINT, false);
                 } else {
@@ -1425,8 +1445,8 @@ static void editor_button_matrix(void)
 static void editor_no_record_on_unchanged_leave(void)
 {
     boot_app();
-    tap(DOWN_Pin); /* Home CUSTOM. */
-    editor_open();
+    edit_profile(PROFILE_BUILTIN_COUNT);
+    editor_row(POINT, false);
     unsigned erases = host_flash_erases;
     unsigned programs = host_flash_programs;
     tap(OK_START_Pin);
@@ -1566,7 +1586,10 @@ static void editor_service(void)
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
     tap(OK_START_Pin); /* DIAGNOSTICS. */
     idle_heat();
-    service_menu(); /* Home, with slot 1 still selected. */
+    service_menu(); /* MAIN MENU on SETUP, with slot 1 still selected. */
+    CHECK(main_menu(MENU_SETUP));
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
     editor_open();
     tap(DOWN_Pin);
     tap(OK_START_Pin);
@@ -1586,6 +1609,9 @@ static void editor_cancel_point_and_time(void)
     service_menu();
     CHECK(profiles_get_edit_step() == 0);
     service_menu();
+    CHECK(main_menu(MENU_SETUP));
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
     editor_open();
     tap(DOWN_Pin);
     tap(DOWN_Pin);
@@ -1636,6 +1662,8 @@ static void editor_reopens_at_first_point(void)
     tap(UP_Pin); /* BACK. */
     tap(OK_START_Pin);
     CHECK(profiles_get_edit_step() == 1);
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
     tap(OK_START_Pin); /* EDIT again. */
     editor_row(POINT, false);
     CHECK(profiles_get_edit_step() == 0);
@@ -1830,7 +1858,7 @@ static void manual_buttons(void)
                 tap(OK_START_Pin);
                 check_manual_selection(3);
             } else if (action == 3) {
-                CHECK(host_lcd[3][0] == 0);
+                CHECK(main_menu(MENU_BAKE));
                 tap(OK_START_Pin);
                 check_manual_selection(0);
             } else {
@@ -1974,7 +2002,8 @@ static void stop_clears_save_feedback(void)
     tap(OK_START_Pin);
     host_flash_fail_erase = 1;
     tap(OK_START_Pin);
-    tap(OK_START_Pin); /* A rapid START after NOT SAVED is ignored. */
+    CHECK(main_menu(MENU_RUN));
+    tap(OK_START_Pin); /* A rapid RUN after NOT SAVED is ignored. */
     idle_heat();
     CHECK_BYTES(host_lcd[7], not_saved, sizeof not_saved);
 
@@ -1990,7 +2019,8 @@ static void stop_clears_save_feedback(void)
     CHECK(supervisor_stop()->ready);
     tap(OK_START_Pin);
     CHECK(supervisor_stop()->cause == STOP_NONE);
-    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
+    CHECK(main_menu(MENU_SELECT));
+    no_save_message();
 }
 
 static void enter_units_edit(void)
@@ -2234,8 +2264,10 @@ static void factory_reset_feedback(void)
     host_flash_fail_erase = 1;
     reset_through_buttons(SETTINGS_SAVE_FAILED);
     CHECK(!strcmp(profiles_get_profile()->name, "SAC305"));
+    CHECK(main_menu(MENU_SELECT));
     tap(OK_START_Pin);
-    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
+    CHECK(lcd_text(0, 0, "SAC305", false) && browsing());
+    CHECK(memcmp(host_lcd[7], not_saved, sizeof not_saved) != 0);
     idle_heat();
     settings_init();
     CHECK_BYTES(settings_get(), &old, sizeof old);
@@ -2245,7 +2277,8 @@ static void factory_reset_feedback(void)
     host_flash_fail_erase = 0;
     reset_through_buttons(SETTINGS_SAVE_WRITTEN);
     tap(OK_START_Pin);
-    CHECK_BYTES(host_lcd[7], blank_row, sizeof blank_row);
+    CHECK(lcd_text(0, 0, "SAC305", false) && browsing());
+    CHECK(memcmp(host_lcd[7], saved, sizeof saved) != 0);
     idle_heat();
     settings_init();
     CHECK_BYTES(settings_get(), &defaults, sizeof defaults);
@@ -2396,9 +2429,9 @@ int main(void)
     failed |= test_case("profile record charges exactly 74 ms and refuses at 73 ms left", profile_save_charge);
     failed |= test_case("eight named slots, working step edits, limits and factory reset", custom_slot_edits);
     failed |= test_case("profile flash refusals keep the custom edit in RAM until reboot", profile_save_refusals);
-    failed |= test_case("built-in selection feedback and guarded START", builtin_feedback);
-    failed |= test_case("UNTESTED appears in every built-in preview and is absent from custom", builtin_preview_label);
-    failed |= test_case("custom list and action buttons keep the selected slot and heat idle", custom_buttons);
+    failed |= test_case("built-in selection feedback and guarded RUN", builtin_feedback);
+    failed |= test_case("UNTESTED marks every built-in on SELECT PROFILE and MAIN MENU, and no custom", builtin_preview_label);
+    failed |= test_case("SELECT PROFILE and its USE, EDIT and BACK boxes keep the chosen slot and heat idle", custom_buttons);
     failed |= test_case("built-in and custom selection survive reboot and a failed save holds for the session", remembered_profiles);
     failed |= test_case("out-of-range remembered profile boots to SAC305", invalid_remembered_profile);
     failed |= test_case("slot 8 keeps all 18 name characters on LCD and serial and leaves slots 1-7 unchanged", run_named_slot_eight);
@@ -2423,7 +2456,7 @@ int main(void)
     failed |= test_case("bake edit reverts on service entry, service exit and latched stop", bake_edit_cancel);
     failed |= test_case("UP clears SAV and NOT SAVED", up_clears_feedback);
     failed |= test_case("DOWN clears SAV and NOT SAVED", down_clears_feedback);
-    failed |= test_case("failed save guards START and stop screen clears feedback", stop_clears_save_feedback);
+    failed |= test_case("failed save guards RUN and stop screen clears feedback", stop_clears_save_feedback);
     failed |= test_case("holding UP in UNITS saves only on OK", units_hold_saves_on_confirm);
     failed |= test_case("leaving UNITS via the service combo restores the entry value", units_combo_restores);
     failed |= test_case("leaving manual target via the service combo restores it before a later save", manual_combo_restores);

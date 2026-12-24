@@ -39,6 +39,22 @@ static void tap(uint16_t pin)
     advance(20);
 }
 
+static void taps(uint16_t pin, unsigned count)
+{
+    while (count--)
+        tap(pin);
+}
+
+/* From MAIN MENU at power-on, with SAC305 selected: open the editor on custom slot 1. */
+static void edit_first_slot(void)
+{
+    tap(OK_START_Pin);    /* SELECT PROFILE, at SAC305. */
+    taps(DOWN_Pin, 3);    /* CUSTOM 1. */
+    tap(OK_START_Pin);    /* USE, EDIT, BACK. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);    /* EDIT. */
+}
+
 static void select_steps(const profile_step_t *steps, uint8_t count)
 {
     profiles_select_slot(0U);
@@ -338,12 +354,11 @@ static void run_action_matrix(void)
             }
             if (abort_selected) {
                 CHECK(!profiles_get_status()->active && !heat());
-                /* The preview's BACK selection returns to the built-in list. */
-                CHECK(host_lcd[6][127] == 0xff);
+                /* ABORT leaves the cursor on SELECT PROFILE, so the next OK opens that screen. */
+                CHECK(main_menu(MENU_SELECT));
                 tap(OK_START_Pin);
                 CHECK(!profiles_get_status()->active && !heat());
-                static const uint8_t builtin_prefix[] = {0x7f, 0x49, 0x49, 0x49, 0x36};
-                CHECK_BYTES(host_lcd[0], builtin_prefix, sizeof builtin_prefix);
+                CHECK(lcd_text(0, 0, "SAC305", false));
                 continue;
             }
 
@@ -359,7 +374,7 @@ static void run_action_matrix(void)
     }
 }
 
-typedef enum { CHORD_PREVIEW, CHORD_HOLD, CHORD_RESUME, CHORD_SERVICE } chord_screen_t;
+typedef enum { CHORD_RUN, CHORD_HOLD, CHORD_RESUME, CHORD_SERVICE } chord_screen_t;
 typedef enum { NAV_FIRST, SAME_POLL, OK_FIRST, NAV_RELEASED } chord_order_t;
 
 static void prepare_heat_chord(chord_screen_t screen, bool heat_selected)
@@ -368,11 +383,11 @@ static void prepare_heat_chord(chord_screen_t screen, bool heat_selected)
     readings(1450);
     app_init();
     switch (screen) {
-    case CHORD_PREVIEW:
+    case CHORD_RUN:
         tap(OK_START_Pin);
-        tap(OK_START_Pin);
+        tap(OK_START_Pin); /* SAC305 chosen: the cursor is on RUN. */
         if (!heat_selected)
-            tap(DOWN_Pin); /* BACK */
+            tap(UP_Pin); /* SELECT PROFILE, so that DOWN moves onto RUN. */
         break;
     case CHORD_HOLD:
         tap(UP_Pin);
@@ -418,7 +433,7 @@ static void check_heat_chord_blocked(chord_screen_t screen)
 
 static void heat_start_chords(void)
 {
-    for (chord_screen_t screen = CHORD_PREVIEW; screen <= CHORD_SERVICE; ++screen) {
+    for (chord_screen_t screen = CHORD_RUN; screen <= CHORD_SERVICE; ++screen) {
         for (chord_order_t order = NAV_FIRST; order <= NAV_RELEASED; ++order) {
             prepare_heat_chord(screen, order >= OK_FIRST);
             uint16_t nav = (order == NAV_RELEASED || (screen == CHORD_SERVICE && order < OK_FIRST))
@@ -448,7 +463,7 @@ static void heat_start_chords(void)
                 tap(UP_Pin); /* Restore the heat action that DOWN moved away from. */
             tap(OK_START_Pin);
             const app_status_t *status = app_get_status();
-            if (screen == CHORD_PREVIEW || screen == CHORD_RESUME)
+            if (screen == CHORD_RUN || screen == CHORD_RESUME)
                 CHECK(status->profile_active && !status->profile_paused);
             else
                 CHECK(status->control_enabled);
@@ -549,10 +564,11 @@ static void forced_fan_before_profile(void)
     CHECK(app_get_status()->fan_forced_on && fan() && !heat());
 
     toggle_service_menu();
-    tap(OK_START_Pin); /* Built-in menu. */
-    tap(OK_START_Pin); /* Profile preview. */
+    CHECK(main_menu(MENU_SETUP));
+    taps(DOWN_Pin, 3); /* RUN REFLOW PROFILE. */
     cycles(2);
-    tap(OK_START_Pin); /* START. */
+    CHECK(main_menu(MENU_RUN) && !heat());
+    tap(OK_START_Pin);
     cycles(1);
     CHECK(profiles_get_status()->active && app_get_status()->fan_forced_on);
     CHECK(heat() && !fan() && supervisor_stop()->cause == STOP_NONE);
@@ -662,11 +678,7 @@ static void stop_ack_clears_profile_edit(void)
 {
     readings(250);
     app_init();
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom list. */
-    tap(OK_START_Pin); /* Select slot 1. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Edit custom. */
+    edit_first_slot();
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Enter TEMP. */
     int target = profiles_segment(profiles_get_profile(), 0).target_c_x10;
@@ -684,12 +696,11 @@ static void stop_ack_clears_profile_edit(void)
         cycles(1);
     acknowledge_stop();
 
-    uint8_t home_item[sizeof host_lcd[4]];
-    memcpy(home_item, host_lcd[4], sizeof home_item);
-    tap(OK_START_Pin); /* A fresh OK opens the custom list. */
-    CHECK(!heat() && !control_get_status()->enabled);
+    CHECK(main_menu(MENU_SELECT));
+    tap(OK_START_Pin); /* A fresh OK opens SELECT PROFILE at the selected slot. */
+    CHECK(!heat() && !control_get_status()->enabled && lcd_text(0, 0, "CUSTOM 1", false));
     tap(DOWN_Pin);
-    CHECK(memcmp(home_item, host_lcd[4], sizeof home_item) != 0);
+    CHECK(lcd_text(0, 0, "CUSTOM 2", false));
 }
 
 static void manual_hold(void)
@@ -1590,8 +1601,8 @@ static void graph_start(void)
 {
     readings(1000);
     app_init();
-    tap(OK_START_Pin);
-    tap(OK_START_Pin); /* Built-in preview. */
+    tap(OK_START_Pin); /* SELECT PROFILE, at SAC305. */
+    CHECK(lcd_text(0, 0, "SAC305", false));
     const profile_t *curve = profiles_get_profile();
     int start_temp = app_get_status()->temps.oven_avg_c_x10;
     int scale = 0;
@@ -1600,8 +1611,11 @@ static void graph_start(void)
             scale = profiles_segment(curve, i).target_c_x10;
     }
     scale = scale * (100 + settings_get_graph_temp_scale_extra_percent()) / 100;
-    CHECK(graph_pixel(0, 47 - start_temp * 39 / scale));
-    CHECK(!graph_pixel(0, 47 - 250 * 39 / scale));
+    /* The curve leaves the graph's left edge at the oven's own temperature, not at the ambient default. */
+    CHECK(graph_pixel(13, 55 - start_temp * 46 / scale));
+    CHECK(!graph_pixel(13, 55 - 250 * 46 / scale));
+    tap(OK_START_Pin); /* Choose it: MAIN MENU, cursor on RUN. */
+    CHECK(main_menu(MENU_RUN));
     advance(500);
     tap(OK_START_Pin);
     CHECK(profiles_get_status()->start_c_x10 == start_temp);

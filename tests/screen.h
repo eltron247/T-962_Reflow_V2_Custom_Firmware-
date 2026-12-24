@@ -55,12 +55,24 @@ static inline bool lcd_text(unsigned page, unsigned x, const char *text, bool in
     return true;
 }
 
+/* The main menu with its cursor on this row and no other: 0 ABOUT, 1 SETUP, 2 BAKE, 3 SELECT PROFILE, 4 RUN.
+ * The cursor's tag fills column 0 of its row. */
+enum { MENU_ABOUT, MENU_SETUP, MENU_BAKE, MENU_SELECT, MENU_RUN };
+
+static inline bool main_menu(unsigned cursor)
+{
+    for (unsigned item = MENU_ABOUT; item <= MENU_RUN; ++item)
+        if (lcd_pixel(0U, 8U * (item + 1U)) != (item == cursor))
+            return false;
+    return lcd_text(0, 0, "MAIN MENU", false);
+}
+
 /* The side column's 3x5 font. Each octal digit is a row, the top one first, and 4 is its left column. */
 static uint16_t small_glyph(char c)
 {
-    static const char letters[] = "ABCDEFIKLMOPRSTUV- :0123456789";
+    static const char letters[] = "ABCDEFIKLMNOPRSTUV- :0123456789";
     static const uint16_t glyphs[] = {
-        025755, 065656, 034443, 065556, 074647, 074644, 072227, 055655, 044447, 057755, 025552, 065644, 065655,
+        025755, 065656, 034443, 065556, 074647, 074644, 072227, 055655, 044447, 057755, 065555, 025552, 065644, 065655,
         034216, 072222, 055557, 055552, 000700, 000000, 002020,
         075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316
     };
@@ -94,6 +106,23 @@ static inline bool side_box(unsigned y0, unsigned y1, bool selected)
         if (!lcd_pixel(x, y0) || !lcd_pixel(x, y1))
             return false;
     return true;
+}
+
+/* SELECT PROFILE while browsing: the up and down arrows and OK / SEL. */
+static inline bool browsing(void)
+{
+    return side_box(0U, 10U, true) && side_box(13U, 23U, true) && side_box(49U, 63U, true) &&
+           small_text(115U, 51U, "OK", true) && small_text(113U, 57U, "SEL", true);
+}
+
+/* A custom profile's boxes, with this one chosen. */
+enum { BOX_USE, BOX_EDIT, BOX_BACK };
+
+static inline bool boxes(unsigned chosen)
+{
+    return side_box(2U, 16U, chosen == BOX_USE) && small_text(113U, 7U, "USE", chosen == BOX_USE) &&
+           side_box(24U, 38U, chosen == BOX_EDIT) && small_text(111U, 29U, "EDIT", chosen == BOX_EDIT) &&
+           side_box(46U, 60U, chosen == BOX_BACK) && small_text(111U, 51U, "BACK", chosen == BOX_BACK);
 }
 
 /* The running profile's two boxes. "PAUSE" or "RESUME" in the upper one, or nothing when it is not offered. */

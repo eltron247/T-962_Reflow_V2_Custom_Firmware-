@@ -2,6 +2,7 @@
  * the real button and serial paths, and writes what the LCD driver latched. tests/host/screens.py makes the PNGs.
  * Each output record is a 64-byte name and the 8 pages of 128 columns. Time is the simulated tick. */
 #include "app.h"
+#include "sensors.h"
 #include "settings.h"
 #include "supervisor.h"
 #include <fcntl.h>
@@ -101,38 +102,99 @@ static void boot_at(int c_x10)
 
 static void boot(void) { boot_at(250); }
 
-static void service_menu(void)
+/* The main menu's rows are ABOUT, SETUP, BAKE, SELECT PROFILE and RUN; the cursor starts on SELECT PROFILE. */
+static void choose_setup(void) { taps(UP_Pin, 2); tap(OK_START_Pin); }
+static void open_bake(void) { tap(UP_Pin); tap(OK_START_Pin); }
+
+/* A profile of 48 points and an 18 character name, in the last custom slot. */
+static void seed_long_curve(void)
 {
-    button(UP_Pin | DOWN_Pin, true);
-    for (unsigned i = 0; i < 130; ++i)
-        step(10U);
-    button(UP_Pin | DOWN_Pin, false);
+    static profile_t curve = {.name = "LEAD FREE REV 12AB", .kind = PROFILE_CURVE, .count = 48U};
+    for (unsigned i = 0; i < curve.count; ++i)
+        curve.values[i] = (uint16_t)(i < 12 ? 30 + i * 10 : i < 24 ? 150 + (i - 12) * 2 :
+                                     i < 34 ? 172 + (i - 23) * 8 : i < 37 ? 252 : 252 - (i - 36) * 17);
+    NEED(profiles_replace_slot(7U, &curve) != STORAGE_SAVE_FAILED);
 }
 
-/* The present screens. */
-
-static void home(void)
+/* Eight steps of ten minutes at the highest target: the longest run and the widest numbers. */
+static void seed_longest(void)
 {
-    boot();
-    shot("home");
+    static profile_t longest = {.name = "LONGEST AND HOTTER", .kind = PROFILE_STEPS, .count = 8U};
+    for (unsigned i = 0; i < longest.count; ++i) {
+        longest.values[2 * i] = 2600U;
+        longest.values[2 * i + 1] = 600U;
+    }
+    NEED(profiles_replace_slot(7U, &longest) != STORAGE_SAVE_FAILED);
 }
 
-static void builtin_list(void)
+/* From the main menu, choose slot 8 (the id before SN63PB37's, counting round). */
+static void use_slot_8(void)
 {
-    boot();
     tap(OK_START_Pin);
-    shot("built-in list");
+    taps(UP_Pin, 3);
+    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* USE */
 }
 
-static void custom_screens(void)
+static void main_menu(void)
 {
     boot();
+    shot("main menu, cursor on SELECT, built-in");
     tap(DOWN_Pin);
+    shot("main menu, cursor on RUN, built-in");
+}
+
+static void main_menu_custom(void)
+{
+    boot();
+    seed_long_curve();
+    use_slot_8();
+    shot("main menu, cursor on RUN, long custom name");
+    tap(UP_Pin);
+    shot("main menu, cursor on SELECT, long custom name");
+}
+
+static void main_menu_extremes(void)
+{
+    boot_at(2799);
+    shot("main menu, hottest");
+    /* A cold junction near -20 C with the probes barely above it: the widest negative temperature line. */
+    host_adc[0] = host_adc[2] = 5U;
+    host_adc[6] = 3820U;
+    sensors_filter_reset();
+    cycles(8);
+    NEED(app_get_status()->temps.oven_avg_valid && app_get_status()->temps.oven_avg_c_x10 < -100 &&
+         supervisor_stop()->cause == STOP_NONE);
+    shot("main menu, below zero");
+}
+
+static void main_menu_fault(void)
+{
+    boot();
+    host_adc_fail[0] = host_adc_fail[2] = 1;
+    cycles(2);
+    NEED(!app_get_status()->temps.oven_avg_valid && supervisor_stop()->cause == STOP_NONE);
+    shot("main menu, temperature fault");
+}
+
+static void select_builtin(void)
+{
+    boot();
     tap(OK_START_Pin);
-    shot("custom list");
+    shot("select profile, built-in");
+}
+
+static void select_custom(void)
+{
+    boot();
+    seed_long_curve();
     tap(OK_START_Pin);
-    shot("custom menu");
+    taps(UP_Pin, 3);
+    shot("select profile, custom 48 points");
+    tap(OK_START_Pin);
+    shot("select profile, USE EDIT BACK");
     tap(DOWN_Pin);
+    shot("select profile, EDIT chosen");
     tap(OK_START_Pin);
     shot("editor, point");
     tap(DOWN_Pin);
@@ -140,25 +202,44 @@ static void custom_screens(void)
     shot("editor, temperature entered");
 }
 
-static void preview(void)
+static void select_empty_and_longest(void)
 {
     boot();
     tap(OK_START_Pin);
-    tap(OK_START_Pin);
-    shot("profile preview");
+    taps(DOWN_Pin, 3);
+    shot("select profile, empty custom slot");
+    seed_longest();
+    taps(DOWN_Pin, 7);
+    shot("select profile, 80 minute steps");
 }
 
 static void run_and_results(void)
 {
     boot();
-    tap(OK_START_Pin);
-    tap(OK_START_Pin);
-    cycles(3);
+    tap(DOWN_Pin);
+    cycles(2);
     tap(OK_START_Pin);
     NEED(profiles_get_status()->active);
+    cycles(2);
+    NEED(profiles_get_status()->preheating);
+    shot("run, preheating");
     oven(160);
-    NEED(profiles_get_status()->active);
-    shot("live run, mid-run");
+    NEED(profiles_get_status()->active && !profiles_get_status()->preheating);
+    NEED(profiles_can_pause(host_tick));
+    shot("run, mid-run with PAUSE");
+    tap(OK_START_Pin);
+    NEED(profiles_get_status()->paused);
+    cycles(2);
+    shot("run, paused");
+    cycles(4);
+    tap(OK_START_Pin);
+    NEED(!profiles_get_status()->paused);
+    for (unsigned i = 0; profiles_can_pause(host_tick); ++i) {
+        oven(1);
+        NEED(i < 4000 && profiles_get_status()->active);
+    }
+    cycles(2);
+    shot("run, PAUSE not offered");
     for (unsigned i = 0; profiles_get_status()->active; ++i) {
         oven(1);
         NEED(i < 4000 && supervisor_stop()->cause == STOP_NONE);
@@ -170,11 +251,39 @@ static void run_and_results(void)
     shot("result, profile graph");
 }
 
+static void run_extremes(void)
+{
+    boot_at(2799);
+    seed_longest();
+    use_slot_8();
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(profiles_get_status()->active);
+    cycles(2);
+    NEED(supervisor_stop()->cause == STOP_NONE);
+    shot("run, hot oven, 80 minutes left");
+}
+
+static void run_paused_long(void)
+{
+    boot();
+    seed_longest();
+    use_slot_8();
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(profiles_get_status()->active);
+    oven(200);
+    NEED(profiles_can_pause(host_tick));
+    tap(OK_START_Pin);
+    NEED(profiles_get_status()->paused);
+    cycles(2);
+    shot("run, paused, long profile");
+}
+
 static void hold_screens(void)
 {
     boot();
-    tap(UP_Pin);
-    tap(OK_START_Pin);
+    open_bake();
     shot("manual hold, idle");
     taps(DOWN_Pin, 2);
     cycles(3);
@@ -187,7 +296,7 @@ static void hold_screens(void)
 static void service(void)
 {
     boot();
-    service_menu();
+    choose_setup();
     shot("service menu");
     taps(DOWN_Pin, 3);
     tap(OK_START_Pin);
@@ -197,7 +306,7 @@ static void service(void)
 static void calibration(void)
 {
     boot();
-    service_menu();
+    choose_setup();
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     shot("calibration page, live");
@@ -208,7 +317,7 @@ static void calibration(void)
 static void diagnostics(void)
 {
     boot();
-    service_menu();
+    choose_setup();
     tap(OK_START_Pin);
     cycles(2);
     shot("diagnostics");
@@ -217,7 +326,7 @@ static void diagnostics(void)
 static void factory_reset(void)
 {
     boot();
-    service_menu();
+    choose_setup();
     tap(UP_Pin);
     tap(OK_START_Pin);
     shot("factory reset");
@@ -239,15 +348,20 @@ static const struct {
     void (*run)(void);
     bool both_units;
 } scenes[] = {
-    {"home", home, true},
-    {"built-in list", builtin_list, true},
-    {"custom", custom_screens, true},
-    {"preview", preview, true},
+    {"main menu", main_menu, true},
+    {"main menu, custom", main_menu_custom, true},
+    {"main menu, extremes", main_menu_extremes, true},
+    {"main menu, fault", main_menu_fault, false},
+    {"select, built-in", select_builtin, true},
+    {"select, custom", select_custom, true},
+    {"select, other", select_empty_and_longest, true},
     {"run", run_and_results, true},
-    {"hold", hold_screens, true},
-    {"service", service, true},
-    {"calibration", calibration, true},
-    {"diagnostics", diagnostics, true},
+    {"run, extremes", run_extremes, true},
+    {"run, paused long", run_paused_long, true},
+    {"hold", hold_screens, false},
+    {"service", service, false},
+    {"calibration", calibration, false},
+    {"diagnostics", diagnostics, false},
     {"factory reset", factory_reset, false},
     {"latched stop", latched_stop, false},
 };

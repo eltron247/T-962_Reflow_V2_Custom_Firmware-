@@ -26,13 +26,10 @@ typedef struct
 
 typedef enum
 {
-  UI_PAGE_HOME = 0,
-  UI_PAGE_BUILTIN_MENU,
-  UI_PAGE_CUSTOM_LIST,
-  UI_PAGE_CUSTOM_MENU,
+  UI_PAGE_HOME = 0, /* MAIN MENU */
+  UI_PAGE_SELECT,   /* SELECT PROFILE */
   UI_PAGE_EDITOR,
   UI_PAGE_RUN,
-  UI_PAGE_PROFILE,
   UI_PAGE_PROFILE_STATUS,
   UI_PAGE_RUN_GRAPH,
   UI_PAGE_SERVICE,
@@ -56,32 +53,25 @@ typedef enum
   UI_PAGE_COUNT
 } ui_page_t;
 
+/* The main menu's rows, top to bottom. */
 typedef enum
 {
-  UI_HOME_BUILTIN = 0,
-  UI_HOME_CUSTOM,
-  UI_HOME_MANUAL,
-  UI_HOME_COUNT
-} ui_home_item_t;
+  UI_MENU_ABOUT = 0,
+  UI_MENU_SETUP,
+  UI_MENU_BAKE,
+  UI_MENU_SELECT,
+  UI_MENU_RUN,
+  UI_MENU_COUNT
+} ui_menu_item_t;
 
+/* The boxes SELECT PROFILE opens on a custom profile. */
 typedef enum
 {
-  UI_BUILTIN_SN63PB37 = 0,
-  UI_BUILTIN_SN60PB40,
-  UI_BUILTIN_SAC305,
-  UI_BUILTIN_LOWTEMP,
-  UI_BUILTIN_NC191AX50,
-  UI_BUILTIN_BACK,
-  UI_BUILTIN_COUNT
-} ui_builtin_item_t;
-
-typedef enum
-{
-  UI_CUSTOM_RUN = 0,
-  UI_CUSTOM_EDIT,
-  UI_CUSTOM_BACK,
-  UI_CUSTOM_COUNT
-} ui_custom_item_t;
+  UI_BOX_USE = 0,
+  UI_BOX_EDIT,
+  UI_BOX_BACK,
+  UI_BOX_COUNT
+} ui_box_item_t;
 
 typedef enum
 {
@@ -105,8 +95,8 @@ typedef enum
 
 typedef enum
 {
-  UI_PROFILE_ITEM_START = 0,
-  UI_PROFILE_ITEM_BACK,
+  UI_PROFILE_ITEM_PAUSE = 0, /* PAUSE or RESUME */
+  UI_PROFILE_ITEM_ABORT,
   UI_PROFILE_ITEM_COUNT
 } ui_profile_item_t;
 
@@ -158,10 +148,10 @@ typedef struct
   settings_data_t settings_before_edit;
   ui_edit_mode_t edit_mode;
   uint8_t page;
-  uint8_t home_item;
-  uint8_t builtin_item;
-  uint8_t custom_slot;
-  uint8_t custom_item;
+  uint8_t menu_item;
+  uint8_t select_id; /* The profile SELECT PROFILE shows. Looking at it does not select it. */
+  bool boxes_open;
+  uint8_t box_item;
   uint8_t editor_field;
   uint16_t editor_before;
   uint8_t run_item;
@@ -194,8 +184,6 @@ typedef struct
 #define BUZZER_GAP_MS 90U
 
 #define UI_GRAPH_POST_TOP_Y      8U
-#define UI_GRAPH_PREVIEW_TOP_Y   8U
-#define UI_GRAPH_PREVIEW_BOTTOM_Y 47U
 #ifdef FREEZE_CHECK
 #define UI_GRAPH_BOTTOM_Y       47U
 #else
@@ -310,11 +298,8 @@ static void FormatValueLine(char *dst, const char *label, int16_t value_x10, uin
 static void FormatSimpleStateLine(char *dst, const char *label, const char *value);
 static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000);
 static void FormatHeaderLine(char *dst, const char *title, const app_status_t *status);
-static void FormatHomeLine(char *dst, const char *label, uint8_t selected);
 static void FormatActionLine(char *dst, const char *label, uint8_t selected);
-static void FormatTempOnlyLine(char *dst, const app_status_t *status);
 static void FormatManualPvTargetLine(char *dst, const app_status_t *status);
-static const char *UI_GetBuiltinItemLabel(uint8_t item);
 static const char *UI_GetServiceItemLabel(uint8_t item);
 static uint8_t UI_GetServiceItemStartPage(uint8_t item);
 static uint8_t UI_GetServicePageGroup(uint8_t page);
@@ -323,6 +308,9 @@ static uint8_t UI_GetLastServiceSubPage(uint8_t group);
 static uint8_t UI_FindNextServicePage(uint8_t current_page);
 static uint8_t UI_FindPrevServicePage(uint8_t current_page);
 static void UI_Render(void);
+static void UI_ShowMainMenu(ui_menu_item_t item);
+static void UI_ShowSelect(void);
+static void UI_ButtonsScreenChanged(bool up, bool down, bool ok, uint32_t now_ms);
 static void UI_RequestRedraw(bool changed_action);
 static bool UI_IsServicePage(ui_page_t page);
 static void UI_SetServiceMode(bool enabled);
@@ -969,7 +957,7 @@ static void UI_DrawGraphFrame(int16_t min_c_x10, int16_t max_c_x10, uint32_t tot
 
   LCD_BufferDrawLine(g_ui.lcd_back, UI_AXIS_X, 8U, UI_AXIS_X, UI_AXIS_Y);
   LCD_BufferDrawLine(g_ui.lcd_back, UI_AXIS_X, UI_AXIS_Y, UI_PLOT_RIGHT, UI_AXIS_Y);
-  LCD_Small(0U, 58U, fahrenheit ? "F" : "C", false);
+  LCD_Small(0U, 59U, fahrenheit ? "F" : "C", false);
 
   for (uint32_t ms = 0U; ms <= total_ms; ms += step_ms)
   {
@@ -980,7 +968,7 @@ static void UI_DrawGraphFrame(int16_t min_c_x10, int16_t max_c_x10, uint32_t tot
     if (left > limit)
       left = limit;
     LCD_BufferSetPixel(g_ui.lcd_back, x, UI_AXIS_Y + 1U);
-    LCD_Small((uint8_t)left, 58U, tiny, false);
+    LCD_Small((uint8_t)left, 59U, tiny, false);
   }
 
   int interval = fahrenheit ? 100 : 50;
@@ -994,7 +982,6 @@ static void UI_DrawGraphFrame(int16_t min_c_x10, int16_t max_c_x10, uint32_t tot
     uint8_t y = UI_PlotY(c_x10, min_c_x10, max_c_x10);
     snprintf(tiny, sizeof tiny, "%d", value);
     LCD_Small((uint8_t)(UI_AXIS_X - 1U - LCD_SmallWidth(tiny)), (uint8_t)(y < 10U ? 8U : y - 2U), tiny, false);
-    LCD_BufferSetPixel(g_ui.lcd_back, UI_AXIS_X - 1U, y);
     for (uint32_t ms = step_ms; ms <= total_ms; ms += step_ms)
       LCD_BufferSetPixel(g_ui.lcd_back, UI_PlotX(ms, total_ms), y);
   }
@@ -1155,8 +1142,17 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
 #ifdef FREEZE_CHECK
 static void LCD_DrawFreezeCheck(void)
 {
-  /* Leave columns 0 through 53 free for the longest save message, and a graph screen's side column free. */
-  LCD_BufferWriteString(g_ui.lcd_back, g_ui.page == UI_PAGE_PROFILE_STATUS ? 36U : 56U, 7U, "FREEZE CHECK");
+  /* Leave columns 0 through 53 free for the longest save message. The main menu uses all of row 7, and a graph
+   * screen has its side column, so the banner moves out of their way. */
+  uint8_t x = 56U, page = 7U;
+  if (supervisor_stop()->cause == STOP_NONE)
+  {
+    if (g_ui.page == UI_PAGE_HOME)
+      page = 1U;
+    else if (g_ui.page == UI_PAGE_PROFILE_STATUS || g_ui.page == UI_PAGE_SELECT)
+      x = 36U;
+  }
+  LCD_BufferWriteString(g_ui.lcd_back, x, page, "FREEZE CHECK");
 }
 #endif
 
@@ -1486,21 +1482,11 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
   }
   g_ui.page = (uint8_t)UI_PAGE_HOME;
   g_ui.graph.page = UI_PAGE_COUNT;
-  uint8_t id = settings_get_last_profile_id();
-  if (profiles_select_id(id))
-  {
-    g_ui.home_item = UI_HOME_CUSTOM;
-    g_ui.custom_slot = id - PROFILE_BUILTIN_COUNT;
-    g_ui.builtin_item = PROFILE_BUILTIN_SAC305;
-  }
-  else
-  {
-    g_ui.home_item = UI_HOME_BUILTIN;
-    g_ui.builtin_item = id;
-  }
-  g_ui.custom_item = (uint8_t)UI_CUSTOM_RUN;
+  (void)profiles_select_id(settings_get_last_profile_id());
+  g_ui.select_id = settings_get_last_profile_id();
+  g_ui.menu_item = (uint8_t)UI_MENU_SELECT;
   g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
-  g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
+  g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_PAUSE;
   SafeCopy3(g_ui.last_button, "---");
   LCD_Init();
   board_buzzer_init();
@@ -1660,77 +1646,9 @@ static void FormatHeaderLine(char *dst, const char *title, const app_status_t *s
   (void)snprintf(dst, 20U, "%-11.11s%8.8s", title, temp_part);
 }
 
-static void FormatTempOnlyLine(char *dst, const app_status_t *status)
-{
-  char temp_part[10];
-  int16_t disp_x10;
-  int16_t whole;
-  int16_t frac;
-
-  if (status->temps.oven_avg_valid != 0U)
-  {
-    disp_x10 = status->temps.oven_avg_display_x10;
-    whole = disp_x10 / 10;
-    frac = disp_x10 % 10;
-
-    if (frac < 0)
-    {
-      frac = (int16_t)(-frac);
-    }
-
-    (void)snprintf(temp_part, sizeof(temp_part), "%3d.%1d%c",
-                   whole,
-                   frac,
-                   status->display_units_f ? 'F' : 'C');
-  }
-  else
-  {
-    (void)snprintf(temp_part, sizeof(temp_part), "FAULT");
-  }
-
-  (void)snprintf(dst, 20U, "%19.19s", temp_part);
-}
-
-static void FormatHomeLine(char *dst, const char *label, uint8_t selected)
-{
-  uint8_t i = 0U;
-  (void)selected;
-
-  dst[0] = ' ';
-  dst[1] = ' ';
-
-  while ((i < 17U) && (label[i] != '\0'))
-  {
-    dst[2U + i] = label[i];
-    i++;
-  }
-
-  while (i < 17U)
-  {
-    dst[2U + i] = ' ';
-    i++;
-  }
-
-  dst[19] = '\0';
-}
-
 static void FormatActionLine(char *dst, const char *label, uint8_t selected)
 {
   (void)snprintf(dst, 20U, "%c %-16.16s", selected ? '>' : ' ', label);
-}
-
-static const char *UI_GetBuiltinItemLabel(uint8_t item)
-{
-  switch ((ui_builtin_item_t)item)
-  {
-    case UI_BUILTIN_SN63PB37: return "63/37 LEADED";
-    case UI_BUILTIN_SN60PB40: return "60/40 LEADED";
-    case UI_BUILTIN_SAC305:   return "SAC305 LF";
-    case UI_BUILTIN_LOWTEMP:  return "LOWTEMP LF";
-    case UI_BUILTIN_NC191AX50:return "NC191AX50";
-    case UI_BUILTIN_BACK:
-    default:                  return "BACK";
-  }
 }
 
 static const char *UI_GetServiceItemLabel(uint8_t item)
@@ -1950,12 +1868,127 @@ static void UI_DrawRunPage(const app_status_t *status)
 
   g_ui.profile_pause_visible = status->profile_paused || profiles_can_pause(HAL_GetTick());
   if (!g_ui.profile_pause_visible)
-    g_ui.profile_item = UI_PROFILE_ITEM_BACK;
+    g_ui.profile_item = UI_PROFILE_ITEM_ABORT;
   else if (status->profile_paused)
-    UI_DrawBox(40U, 13U, g_ui.profile_item == UI_PROFILE_ITEM_START, "RE-", "SUME");
+    UI_DrawBox(40U, 13U, g_ui.profile_item == UI_PROFILE_ITEM_PAUSE, "RE-", "SUME");
   else
-    UI_DrawBox(40U, 13U, g_ui.profile_item == UI_PROFILE_ITEM_START, "PAUSE", NULL);
-  UI_DrawBox(55U, 9U, g_ui.profile_item == UI_PROFILE_ITEM_BACK, "ABORT", NULL);
+    UI_DrawBox(40U, 13U, g_ui.profile_item == UI_PROFILE_ITEM_PAUSE, "PAUSE", NULL);
+  UI_DrawBox(55U, 9U, g_ui.profile_item == UI_PROFILE_ITEM_ABORT, "ABORT", NULL);
+}
+
+static void UI_DrawMainMenu(const app_status_t *status)
+{
+  static const char *const labels[UI_MENU_COUNT] = {
+    "ABOUT", "SETUP", "BAKE/MANUAL MODE", "SELECT PROFILE", "RUN REFLOW PROFILE"
+  };
+  uint8_t id = settings_get_last_profile_id();
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "MAIN MENU");
+  if (id < PROFILE_BUILTIN_COUNT)
+    LCD_BufferWriteString(g_ui.lcd_back, 80U, 0U, "UNTESTED");
+
+  for (uint8_t item = 0U; item < UI_MENU_COUNT; ++item)
+  {
+    uint8_t top = (uint8_t)(8U * (item + 1U));
+    LCD_BufferWriteString(g_ui.lcd_back, 14U, (uint8_t)(item + 1U), labels[item]);
+    if (item == g_ui.menu_item)
+    {
+      LCD_Fill(0U, top, 11U, top + 6U);
+      LCD_Small(2U, top + 1U, "OK", true);
+    }
+    else
+      LCD_Fill(4U, top + 3U, 5U, top + 4U);
+  }
+
+  const char *name = profiles_get_by_id(id)->name;
+  size_t length = strnlen(name, PROFILE_NAME_LENGTH);
+  LCD_BufferWriteName((uint8_t)(length ? (128U - (6U * length - 1U)) / 2U : 0U), 6U, name);
+  LCD_BufferInvertPage(g_ui.lcd_back, 6U);
+
+  char line[24] = "OVEN TEMP FAULT";
+  if (status->temps.oven_avg_valid)
+  {
+    int whole = UI_WholeDisplayTemp(status->temps.oven_avg_c_x10, status->display_units_f);
+    whole = whole > 999 ? 999 : whole < -99 ? -99 : whole;
+    snprintf(line, sizeof line, "OVEN TEMPERATURE %d%c", whole, status->display_units_f ? 'F' : 'C');
+  }
+  LCD_BufferWriteString(g_ui.lcd_back, (uint8_t)((128U - (6U * strlen(line) - 1U)) / 2U), 7U, line);
+}
+
+/* The whole of one profile from the temperature it would start at, on the run screen's frame. */
+static void UI_DrawSelectGraph(const profile_t *profile, int16_t start_c_x10, bool fahrenheit)
+{
+  int16_t min_c_x10, max_c_x10;
+  UI_GetGraphScale(profile, start_c_x10, &min_c_x10, &max_c_x10);
+  uint32_t total = profiles_get_total_duration_ms(profile);
+  if (total == 0U)
+    total = 1U;
+  UI_DrawGraphFrame(min_c_x10, max_c_x10, total, fahrenheit);
+
+  uint8_t last_y = 0U;
+  for (uint8_t x = UI_PLOT_LEFT; x <= UI_PLOT_RIGHT; ++x)
+  {
+    uint32_t elapsed_ms = (x - UI_PLOT_LEFT) * total / (UI_PLOT_RIGHT - UI_PLOT_LEFT);
+    uint8_t y = UI_PlotY(profiles_get_curve_target_c_x10(profile, elapsed_ms, start_c_x10),
+                         min_c_x10, max_c_x10);
+    if (x == UI_PLOT_LEFT)
+      LCD_BufferSetPixel(g_ui.lcd_back, x, y);
+    else
+      LCD_BufferDrawLine(g_ui.lcd_back, x - 1U, last_y, x, y);
+    last_y = y;
+  }
+}
+
+static void UI_DrawArrowBox(uint8_t y, bool up)
+{
+  LCD_Fill(UI_FILL_X, y, 127U, y + 10U);
+  for (uint8_t row = 0U; row < 5U; ++row)
+  {
+    uint8_t half = up ? row : (uint8_t)(4U - row);
+    for (uint8_t x = 118U - half; x <= 118U + half; ++x)
+      LCD_BufferClearPixel(g_ui.lcd_back, x, y + 3U + row);
+  }
+}
+
+static void UI_DrawSelectPage(const app_status_t *status)
+{
+  const profile_t *profile = profiles_get_by_id(g_ui.select_id);
+  int16_t start = status->temps.oven_avg_valid ? status->temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
+  /* Keep the start the graph was drawn from until it has moved by 1 C, so that noise does not redraw it. */
+  if (g_ui.graph.page == UI_PAGE_SELECT && UI_AbsI16(start - g_ui.graph.start_c_x10) < 10)
+    start = g_ui.graph.start_c_x10;
+
+  const ui_graph_key_t key = {
+    .page = UI_PAGE_SELECT,
+    .units_f = status->display_units_f,
+    .temp_scale = settings_get_graph_temp_scale_extra_percent(),
+    .id = g_ui.select_id,
+    .start_c_x10 = start,
+  };
+  if (!UI_KeepGraph(&key))
+  {
+    UI_DrawSelectGraph(profile, start, status->display_units_f);
+    if (g_ui.select_id < PROFILE_BUILTIN_COUNT)
+    {
+      for (uint8_t y = 8U; y < 15U; ++y)
+        for (uint8_t x = UI_PLOT_LEFT; x < UI_PLOT_LEFT + 33U; ++x)
+          LCD_BufferClearPixel(g_ui.lcd_back, x, y);
+      LCD_Small(UI_PLOT_LEFT + 1U, 9U, "UNTESTED", false);
+    }
+  }
+
+  LCD_BufferWriteName(0U, 0U, profile->name);
+  if (g_ui.boxes_open)
+  {
+    UI_DrawBox(2U, 15U, g_ui.box_item == UI_BOX_USE, "USE", NULL);
+    UI_DrawBox(24U, 15U, g_ui.box_item == UI_BOX_EDIT, "EDIT", NULL);
+    UI_DrawBox(46U, 15U, g_ui.box_item == UI_BOX_BACK, "BACK", NULL);
+  }
+  else
+  {
+    UI_DrawArrowBox(0U, true);
+    UI_DrawArrowBox(13U, false);
+    UI_DrawBox(49U, 15U, true, "OK", "SEL");
+  }
 }
 
 static void UI_Render(void)
@@ -1965,7 +1998,7 @@ static void UI_Render(void)
   const app_status_t *status = app_get_status();
   const settings_data_t *settings = settings_get();
 
-  if (g_ui.page == UI_PAGE_PROFILE_STATUS)
+  if (g_ui.page == UI_PAGE_PROFILE_STATUS || g_ui.page == UI_PAGE_SELECT)
   {
     /* A graph screen keeps its graph; the name row and the side column are drawn afresh. */
     memset(g_ui.lcd_back[0], 0, 128U);
@@ -1981,65 +2014,11 @@ static void UI_Render(void)
   switch ((ui_page_t)g_ui.page)
   {
     case UI_PAGE_HOME:
-      FormatTempOnlyLine(line, status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
-      FormatHomeLine(line, "BUILT-IN PROFILES", (g_ui.home_item == (uint8_t)UI_HOME_BUILTIN) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-      if (g_ui.home_item == (uint8_t)UI_HOME_BUILTIN)
-      {
-        LCD_BufferInvertPage(g_ui.lcd_back, 2U);
-      }
-      FormatHomeLine(line, "CUSTOM PROFILE", (g_ui.home_item == (uint8_t)UI_HOME_CUSTOM) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-      if (g_ui.home_item == (uint8_t)UI_HOME_CUSTOM)
-      {
-        LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-      }
-      FormatHomeLine(line, "MANUAL TARGET", (g_ui.home_item == (uint8_t)UI_HOME_MANUAL) ? 1U : 0U);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
-      if (g_ui.home_item == (uint8_t)UI_HOME_MANUAL)
-      {
-        LCD_BufferInvertPage(g_ui.lcd_back, 6U);
-      }
+      UI_DrawMainMenu(status);
       break;
 
-    case UI_PAGE_BUILTIN_MENU:
-    case UI_PAGE_CUSTOM_LIST:
-    {
-      bool custom = g_ui.page == UI_PAGE_CUSTOM_LIST;
-      uint8_t selected = custom ? g_ui.custom_slot : g_ui.builtin_item;
-      uint8_t count = custom ? PROFILE_CUSTOM_SLOTS + 1U : UI_BUILTIN_COUNT;
-      uint8_t window_start = selected < 2U ? 0U : selected - 1U;
-      if (window_start > count - 3U)
-        window_start = count - 3U;
-
-      FormatHeaderLine(line, custom ? "CUSTOM" : "BUILT-IN", status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
-
-      for (uint8_t row = 0U; row < 3U; row++)
-      {
-        uint8_t item = window_start + row;
-        uint8_t page = 2U + row * 2U;
-        if (custom && item < PROFILE_CUSTOM_SLOTS)
-          LCD_BufferWriteName(12U, page, profiles_get_slot_name(item));
-        else
-          LCD_BufferWriteString(g_ui.lcd_back, 12U, page, custom ? "BACK" : UI_GetBuiltinItemLabel(item));
-        if (selected == item)
-          LCD_BufferInvertPage(g_ui.lcd_back, page);
-      }
-      break;
-    }
-
-    case UI_PAGE_CUSTOM_MENU:
-      LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
-      FormatTempOnlyLine(line, status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
-      LCD_BufferWriteString(g_ui.lcd_back, 12U, 2U, "RUN");
-      if (g_ui.custom_item == UI_CUSTOM_RUN) LCD_BufferInvertPage(g_ui.lcd_back, 2U);
-      LCD_BufferWriteString(g_ui.lcd_back, 12U, 4U, "EDIT");
-      if (g_ui.custom_item == UI_CUSTOM_EDIT) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-      LCD_BufferWriteString(g_ui.lcd_back, 12U, 6U, "BACK");
-      if (g_ui.custom_item == UI_CUSTOM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
+    case UI_PAGE_SELECT:
+      UI_DrawSelectPage(status);
       break;
 
     case UI_PAGE_EDITOR:
@@ -2295,32 +2274,6 @@ static void UI_Render(void)
       break;
 
 
-    case UI_PAGE_PROFILE:
-    {
-      uint32_t total_ms = profiles_get_total_duration_ms(profiles_get_profile());
-
-      LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
-      if (settings_get_last_profile_id() < PROFILE_BUILTIN_COUNT)
-        LCD_BufferWriteString(g_ui.lcd_back, 80U, 0U, "UNTESTED");
-
-      int16_t start_c_x10 = status->profile_active ? profiles_get_status()->start_c_x10 :
-                            status->temps.oven_avg_valid ? status->temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
-      UI_DrawProfileGraph(UI_GRAPH_PREVIEW_TOP_Y, UI_GRAPH_PREVIEW_BOTTOM_Y, total_ms, start_c_x10);
-
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, status->profile_active ? "ABORT" : "START");
-      LCD_BufferWriteString(g_ui.lcd_back, 96U, 6U, "BACK");
-      {
-        uint8_t x_start = (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START) ? 0U : 90U;
-        uint8_t x_end = (g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START) ? 42U : 128U;
-        uint8_t x;
-        for (x = x_start; x < x_end; x++)
-        {
-          g_ui.lcd_back[6][x] = (uint8_t)(~g_ui.lcd_back[6][x]);
-        }
-      }
-      break;
-    }
-
     case UI_PAGE_RUN_GRAPH:
       if (g_ui.graph_view_actual != 0U)
       {
@@ -2520,9 +2473,32 @@ static void UI_EditorOk(void)
         UI_ReportSave(profiles_save());
       break;
     default:
-      g_ui.page = UI_PAGE_CUSTOM_MENU;
+      UI_ShowSelect();
       break;
   }
+}
+
+static void UI_ShowMainMenu(ui_menu_item_t item)
+{
+  g_ui.page = (uint8_t)UI_PAGE_HOME;
+  g_ui.service_mode = 0U;
+  g_ui.edit_mode = UI_EDIT_NONE;
+  g_ui.menu_item = (uint8_t)item;
+}
+
+/* Always at the selected profile, with the boxes closed. */
+static void UI_ShowSelect(void)
+{
+  g_ui.page = (uint8_t)UI_PAGE_SELECT;
+  g_ui.select_id = settings_get_last_profile_id();
+  g_ui.boxes_open = false;
+}
+
+/* The only two ways a profile is selected on the panel: USE, or EDIT before the editor opens. */
+static void UI_SelectShownProfile(void)
+{
+  (void)profiles_select_id(g_ui.select_id);
+  UI_RememberProfile(g_ui.select_id);
 }
 
 static void UI_SetServiceMode(bool enabled)
@@ -2534,6 +2510,7 @@ static void UI_SetServiceMode(bool enabled)
 
   if (g_ui.service_mode != 0U)
   {
+    g_ui.menu_item = (uint8_t)UI_MENU_SETUP; /* Where leaving returns, and never RUN. */
     g_ui.service_item = (uint8_t)UI_SERVICE_DIAG;
     g_ui.page = (uint8_t)UI_PAGE_SERVICE;
     SafeCopy3(g_ui.last_button, "SRV");
@@ -2553,10 +2530,10 @@ static bool UI_IsGuardedOkAction(const app_status_t *status)
 {
   switch ((ui_page_t)g_ui.page)
   {
-    case UI_PAGE_PROFILE:
-      return g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START && status->profile_active == 0U;
+    case UI_PAGE_HOME:
+      return g_ui.menu_item == (uint8_t)UI_MENU_RUN && status->profile_active == 0U;
     case UI_PAGE_PROFILE_STATUS:
-      return g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_START && status->profile_paused != 0U;
+      return g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_PAUSE && status->profile_paused != 0U;
     case UI_PAGE_CONTROL:
       return status->control_enabled == 0U && status->heat_output_on == 0U;
     case UI_PAGE_RUN:
@@ -2630,24 +2607,29 @@ static void UI_RequestRedraw(bool changed_action)
 
 static void UI_ShowRun(bool reflow, bool started)
 {
-  if (reflow)
-  {
-    g_ui.page = started ? UI_PAGE_PROFILE_STATUS : UI_PAGE_PROFILE;
-    g_ui.profile_item = started ? UI_PROFILE_ITEM_START : UI_PROFILE_ITEM_BACK;
-    g_ui.graph.page = UI_PAGE_COUNT;
-  }
-  else
+  if (!reflow)
   {
     g_ui.page = UI_PAGE_RUN;
     g_ui.run_item = started ? UI_RUN_ITEM_START : UI_RUN_ITEM_BACK;
   }
+  else if (started)
+  {
+    g_ui.page = UI_PAGE_PROFILE_STATUS;
+    g_ui.profile_item = UI_PROFILE_ITEM_PAUSE;
+    g_ui.graph.page = UI_PAGE_COUNT;
+  }
+  else
+    UI_ShowMainMenu(UI_MENU_SELECT);
 }
 
 void ui_serial_run_changed(bool reflow, bool started)
 {
-  /* Serial starts are refused during edits. Keep the selected profile. */
+  /* Serial starts are refused during edits. Keep the selected profile. A serial stop goes to the main menu. */
   g_ui.service_mode = 0U;
-  UI_ShowRun(reflow, started);
+  if (started)
+    UI_ShowRun(reflow, true);
+  else
+    UI_ShowMainMenu(UI_MENU_SELECT);
   SafeCopy3(g_ui.last_button, started ? "GO " : reflow ? "ABT" : "STP");
   UI_RequestRedraw(true);
 }
@@ -2657,50 +2639,59 @@ void ui_serial_settings_changed(void)
   UI_RequestRedraw(true);
 }
 
+/* A selection (selection), or an import or new name for custom slot id; selected_changed when what RUN would
+ * start has changed. A press already under way, or aimed at what was shown before, must not act. */
 void ui_serial_profile_changed(uint8_t id, bool selection, bool selected_changed)
 {
-  bool custom = id >= PROFILE_BUILTIN_COUNT;
-  bool profile_page = g_ui.page == UI_PAGE_PROFILE || g_ui.page == UI_PAGE_CUSTOM_MENU ||
-                      g_ui.page == UI_PAGE_EDITOR || g_ui.page == UI_PAGE_RUN_GRAPH ||
-                      g_ui.page == UI_PAGE_PROFILE_STATUS;
-  bool changed_action = false;
-  bool redraw = false;
-  if (selection)
+  switch ((ui_page_t)g_ui.page)
   {
-    uint8_t home = custom ? UI_HOME_CUSTOM : UI_HOME_BUILTIN;
-    uint8_t builtin = custom ? PROFILE_BUILTIN_SAC305 : id;
-    uint8_t slot = custom ? id - PROFILE_BUILTIN_COUNT : 0U;
-    changed_action = (g_ui.page == UI_PAGE_HOME && home != g_ui.home_item) ||
-                     (g_ui.page == UI_PAGE_BUILTIN_MENU && builtin != g_ui.builtin_item) ||
-                     (g_ui.page == UI_PAGE_CUSTOM_LIST && slot != g_ui.custom_slot);
-    redraw = changed_action;
-    g_ui.home_item = home;
-    g_ui.builtin_item = builtin;
-    g_ui.custom_slot = slot;
-  }
-  else if (g_ui.page == UI_PAGE_CUSTOM_LIST)
-  {
-    redraw = true;
-    changed_action = g_ui.custom_slot == id - PROFILE_BUILTIN_COUNT;
-  }
+    case UI_PAGE_HOME:
+      if (selected_changed)
+        UI_RequestRedraw(g_ui.menu_item == (uint8_t)UI_MENU_RUN);
+      break;
 
-  if (selected_changed && profile_page)
-  {
-    if (selection || g_ui.page == UI_PAGE_RUN_GRAPH || g_ui.page == UI_PAGE_PROFILE_STATUS)
+    case UI_PAGE_SELECT:
     {
-      g_ui.page = custom ? UI_PAGE_CUSTOM_MENU : UI_PAGE_PROFILE;
-      g_ui.custom_item = UI_CUSTOM_RUN;
-      g_ui.profile_item = UI_PROFILE_ITEM_START;
+      uint8_t shown = g_ui.select_id;
+      bool boxes = g_ui.boxes_open;
+      if (selection || selected_changed)
+      {
+        UI_ShowSelect();
+        g_ui.graph.page = UI_PAGE_COUNT;
+        UI_RequestRedraw(selected_changed || boxes || shown != g_ui.select_id);
+      }
+      else if (id == shown)
+      {
+        g_ui.boxes_open = false;
+        g_ui.graph.page = UI_PAGE_COUNT;
+        UI_RequestRedraw(true);
+      }
+      break;
     }
-    else if (g_ui.page == UI_PAGE_EDITOR && profiles_get_profile()->kind == PROFILE_CURVE &&
-             g_ui.editor_field > UI_EDITOR_TEMP && g_ui.editor_field < UI_EDITOR_BACK)
-    {
-      g_ui.editor_field = UI_EDITOR_BACK;
-    }
-    changed_action = redraw = true;
+
+    case UI_PAGE_EDITOR:
+      if (!selected_changed)
+        break;
+      if (selection)
+        UI_ShowSelect(); /* The editor edits the selected profile, which is now another one. */
+      else if (profiles_get_profile()->kind == PROFILE_CURVE && g_ui.editor_field > UI_EDITOR_TEMP &&
+               g_ui.editor_field < UI_EDITOR_BACK)
+        g_ui.editor_field = UI_EDITOR_BACK;
+      UI_RequestRedraw(true);
+      break;
+
+    case UI_PAGE_RUN_GRAPH:
+    case UI_PAGE_PROFILE_STATUS:
+      if (selected_changed)
+      {
+        UI_ShowMainMenu(UI_MENU_SELECT);
+        UI_RequestRedraw(true);
+      }
+      break;
+
+    default:
+      break; /* Nothing on screen names a profile; the main menu reads the selection when it is drawn. */
   }
-  if (redraw)
-    UI_RequestRedraw(changed_action);
 }
 
 void ui_task(uint32_t now_ms)
@@ -2737,8 +2728,7 @@ void ui_task(uint32_t now_ms)
     if (UI_UpdateOkButton(ok_pressed, now_ms, false) && supervisor_acknowledge())
     {
       displayed_stop = STOP_NONE;
-      g_ui.page = (uint8_t)UI_PAGE_HOME;
-      g_ui.edit_mode = UI_EDIT_NONE;
+      UI_ShowMainMenu(UI_MENU_SELECT);
       UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
       UI_Render();
     }
@@ -2760,6 +2750,8 @@ void ui_task(uint32_t now_ms)
   bool nav_locked = UI_IsNavigationLocked(status);
   uint8_t locked_page = UI_GetLockedPage(status);
   bool render_live = false;
+  if (nav_locked)
+    g_ui.menu_item = (uint8_t)UI_MENU_SELECT; /* After any run the cursor is not on RUN. */
 
   if (nav_locked && g_ui.page == UI_PAGE_EDITOR)
   {
@@ -2786,7 +2778,7 @@ void ui_task(uint32_t now_ms)
       render_live = true;
     g_ui.profile_pause_visible = show_pause;
     if (!show_pause)
-      g_ui.profile_item = UI_PROFILE_ITEM_BACK;
+      g_ui.profile_item = UI_PROFILE_ITEM_ABORT;
   }
 
   if (combo_pressed && (nav_locked == 0U))
@@ -2862,8 +2854,8 @@ void ui_task(uint32_t now_ms)
 
     if (UI_UpdateOkButton(ok_pressed, now_ms, false))
     {
-      g_ui.page = (uint8_t)UI_PAGE_HOME;
-      g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
+      UI_ShowMainMenu(UI_MENU_SELECT);
+      UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
       SafeCopy3(g_ui.last_button, "EXT");
       Buzzer_BeepCount(1U);
       UI_Render();
@@ -2968,37 +2960,22 @@ void ui_task(uint32_t now_ms)
     }
     else if (g_ui.page == (uint8_t)UI_PAGE_HOME)
     {
-      g_ui.home_item = (uint8_t)((g_ui.home_item + 1U) % UI_HOME_COUNT);
+      g_ui.menu_item = (uint8_t)((g_ui.menu_item + 1U) % UI_MENU_COUNT);
       SafeCopy3(g_ui.last_button, "NXT");
       UI_Render();
     }
-    else if (g_ui.page == (uint8_t)UI_PAGE_BUILTIN_MENU)
+    else if (g_ui.page == (uint8_t)UI_PAGE_SELECT)
     {
-      g_ui.builtin_item = (uint8_t)((g_ui.builtin_item + 1U) % UI_BUILTIN_COUNT);
-      SafeCopy3(g_ui.last_button, "NXT");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_LIST)
-    {
-      g_ui.custom_slot = (g_ui.custom_slot + 1U) % (PROFILE_CUSTOM_SLOTS + 1U);
-      SafeCopy3(g_ui.last_button, "NXT");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_MENU)
-    {
-      g_ui.custom_item = (uint8_t)((g_ui.custom_item + 1U) % UI_CUSTOM_COUNT);
+      if (g_ui.boxes_open)
+        g_ui.box_item = (uint8_t)((g_ui.box_item + 1U) % UI_BOX_COUNT);
+      else
+        g_ui.select_id = (uint8_t)((g_ui.select_id + 1U) % PROFILE_ID_COUNT);
       SafeCopy3(g_ui.last_button, "NXT");
       UI_Render();
     }
     else if (g_ui.page == (uint8_t)UI_PAGE_RUN)
     {
       g_ui.run_item = (uint8_t)((g_ui.run_item + 1U) % UI_RUN_ITEM_COUNT);
-      SafeCopy3(g_ui.last_button, "NXT");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_PROFILE)
-    {
-      g_ui.profile_item = (uint8_t)((g_ui.profile_item + 1U) % UI_PROFILE_ITEM_COUNT);
       SafeCopy3(g_ui.last_button, "NXT");
       UI_Render();
     }
@@ -3112,44 +3089,22 @@ void ui_task(uint32_t now_ms)
     }
     else if (g_ui.page == (uint8_t)UI_PAGE_HOME)
     {
-      if (g_ui.home_item > 0U)
-      {
-        g_ui.home_item--;
-      }
+      g_ui.menu_item = (uint8_t)((g_ui.menu_item + UI_MENU_COUNT - 1U) % UI_MENU_COUNT);
+      SafeCopy3(g_ui.last_button, "PRV");
+      UI_Render();
+    }
+    else if (g_ui.page == (uint8_t)UI_PAGE_SELECT)
+    {
+      if (g_ui.boxes_open)
+        g_ui.box_item = (uint8_t)((g_ui.box_item + UI_BOX_COUNT - 1U) % UI_BOX_COUNT);
       else
-      {
-        g_ui.home_item = (uint8_t)(UI_HOME_COUNT - 1U);
-      }
-      SafeCopy3(g_ui.last_button, "PRV");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_BUILTIN_MENU)
-    {
-      if (g_ui.builtin_item > 0U) g_ui.builtin_item--; else g_ui.builtin_item = (uint8_t)(UI_BUILTIN_COUNT - 1U);
-      SafeCopy3(g_ui.last_button, "PRV");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_LIST)
-    {
-      g_ui.custom_slot = g_ui.custom_slot > 0U ? g_ui.custom_slot - 1U : PROFILE_CUSTOM_SLOTS;
-      SafeCopy3(g_ui.last_button, "PRV");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_CUSTOM_MENU)
-    {
-      if (g_ui.custom_item > 0U) g_ui.custom_item--; else g_ui.custom_item = (uint8_t)(UI_CUSTOM_COUNT - 1U);
+        g_ui.select_id = (uint8_t)((g_ui.select_id + PROFILE_ID_COUNT - 1U) % PROFILE_ID_COUNT);
       SafeCopy3(g_ui.last_button, "PRV");
       UI_Render();
     }
     else if (g_ui.page == (uint8_t)UI_PAGE_RUN)
     {
       if (g_ui.run_item > 0U) g_ui.run_item--; else g_ui.run_item = (uint8_t)(UI_RUN_ITEM_COUNT - 1U);
-      SafeCopy3(g_ui.last_button, "PRV");
-      UI_Render();
-    }
-    else if (g_ui.page == (uint8_t)UI_PAGE_PROFILE)
-    {
-      if (g_ui.profile_item > 0U) g_ui.profile_item--; else g_ui.profile_item = (uint8_t)(UI_PROFILE_ITEM_COUNT - 1U);
       SafeCopy3(g_ui.last_button, "PRV");
       UI_Render();
     }
@@ -3197,94 +3152,68 @@ void ui_task(uint32_t now_ms)
     g_ui.save_message = NULL;
     switch ((ui_page_t)g_ui.page)
     {
-      case UI_PAGE_RUN_GRAPH:
-        g_ui.page = (uint8_t)UI_PAGE_HOME;
-        g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
-        SafeCopy3(g_ui.last_button, "EXT");
-        Buzzer_BeepCount(1U);
-        UI_Render();
-        break;
-
       case UI_PAGE_HOME:
-        if (g_ui.home_item == (uint8_t)UI_HOME_BUILTIN)
+        switch ((ui_menu_item_t)g_ui.menu_item)
         {
-          g_ui.page = (uint8_t)UI_PAGE_BUILTIN_MENU;
-          SafeCopy3(g_ui.last_button, "BIN");
+          case UI_MENU_SETUP:
+            UI_SetServiceMode(true);
+            Buzzer_BeepCount(1U);
+            break;
+          case UI_MENU_BAKE:
+            g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
+            g_ui.page = (uint8_t)UI_PAGE_RUN;
+            SafeCopy3(g_ui.last_button, "MAN");
+            Buzzer_BeepCount(1U);
+            break;
+          case UI_MENU_SELECT:
+            UI_ShowSelect();
+            SafeCopy3(g_ui.last_button, "SEL");
+            Buzzer_BeepCount(1U);
+            break;
+          case UI_MENU_RUN:
+            app_toggle_profile(now_ms);
+            if (app_get_status()->profile_active != 0U)
+              UI_ShowRun(true, true);
+            SafeCopy3(g_ui.last_button, "PRF");
+            Buzzer_BeepCount(2U);
+            break;
+          default:
+            break; /* ABOUT does nothing yet. */
         }
-        else if (g_ui.home_item == (uint8_t)UI_HOME_CUSTOM)
-        {
-          g_ui.page = UI_PAGE_CUSTOM_LIST;
-          SafeCopy3(g_ui.last_button, "CUS");
-        }
+        if (g_ui.page == UI_PAGE_PROFILE_STATUS)
+          render_live = true;
         else
-        {
-          g_ui.run_item = (uint8_t)UI_RUN_ITEM_TARGET;
-          g_ui.page = (uint8_t)UI_PAGE_RUN;
-          SafeCopy3(g_ui.last_button, "MAN");
-        }
-        Buzzer_BeepCount(1U);
-        UI_Render();
+          UI_Render();
         break;
 
-      case UI_PAGE_BUILTIN_MENU:
-        if (g_ui.builtin_item == (uint8_t)UI_BUILTIN_BACK)
+      case UI_PAGE_SELECT:
+        if (!g_ui.boxes_open && g_ui.select_id >= PROFILE_BUILTIN_COUNT)
         {
-          g_ui.page = (uint8_t)UI_PAGE_HOME;
-          uint8_t id = settings_get_last_profile_id();
-          g_ui.builtin_item = id < PROFILE_BUILTIN_COUNT ? id : PROFILE_BUILTIN_SAC305;
+          g_ui.boxes_open = true;
+          g_ui.box_item = (uint8_t)UI_BOX_USE;
+          Buzzer_BeepCount(1U);
+        }
+        else if (g_ui.boxes_open && g_ui.box_item == (uint8_t)UI_BOX_BACK)
+        {
+          g_ui.boxes_open = false;
           SafeCopy3(g_ui.last_button, "BAK");
           Buzzer_BeepCount(1U);
         }
-        else
+        else if (g_ui.boxes_open && g_ui.box_item == (uint8_t)UI_BOX_EDIT)
         {
-          profiles_select_id(g_ui.builtin_item);
-          UI_RememberProfile(g_ui.builtin_item);
-          g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
-          g_ui.page = (uint8_t)UI_PAGE_PROFILE;
-          SafeCopy3(g_ui.last_button, "SEL");
-        }
-        UI_Render();
-        break;
-
-      case UI_PAGE_CUSTOM_LIST:
-        if (g_ui.custom_slot == PROFILE_CUSTOM_SLOTS)
-        {
-          g_ui.page = UI_PAGE_HOME;
-          uint8_t id = settings_get_last_profile_id();
-          g_ui.custom_slot = id < PROFILE_BUILTIN_COUNT ? 0U : id - PROFILE_BUILTIN_COUNT;
-          Buzzer_BeepCount(1U);
-        }
-        else
-        {
-          uint8_t id = PROFILE_BUILTIN_COUNT + g_ui.custom_slot;
-          profiles_select_id(id);
-          UI_RememberProfile(id);
-          g_ui.custom_item = UI_CUSTOM_RUN;
-          g_ui.page = UI_PAGE_CUSTOM_MENU;
-        }
-        UI_Render();
-        break;
-
-      case UI_PAGE_CUSTOM_MENU:
-        if (g_ui.custom_item == (uint8_t)UI_CUSTOM_BACK)
-        {
-          g_ui.page = UI_PAGE_CUSTOM_LIST;
-          SafeCopy3(g_ui.last_button, "BAK");
-        }
-        else if (g_ui.custom_item == (uint8_t)UI_CUSTOM_RUN)
-        {
-          g_ui.profile_item = (uint8_t)UI_PROFILE_ITEM_START;
-          g_ui.page = (uint8_t)UI_PAGE_PROFILE;
-          SafeCopy3(g_ui.last_button, "RUN");
-        }
-        else
-        {
+          UI_SelectShownProfile();
           g_ui.editor_field = UI_EDITOR_POINT;
           profiles_set_edit_step(0U);
           g_ui.page = (uint8_t)UI_PAGE_EDITOR;
           SafeCopy3(g_ui.last_button, "EDT");
         }
-        Buzzer_BeepCount(1U);
+        else
+        {
+          UI_SelectShownProfile();
+          UI_ShowMainMenu(UI_MENU_RUN);
+          UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
+          SafeCopy3(g_ui.last_button, "SEL");
+        }
         UI_Render();
         break;
 
@@ -3398,7 +3327,7 @@ void ui_task(uint32_t now_ms)
         }
         else
         {
-          g_ui.page = (uint8_t)UI_PAGE_HOME;
+          UI_ShowMainMenu((ui_menu_item_t)g_ui.menu_item);
           SafeCopy3(g_ui.last_button, "BAK");
           Buzzer_BeepCount(1U);
         }
@@ -3412,57 +3341,29 @@ void ui_task(uint32_t now_ms)
         UI_Render();
         break;
 
-      case UI_PAGE_PROFILE:
       case UI_PAGE_PROFILE_STATUS:
-      {
-        if (g_ui.page == (uint8_t)UI_PAGE_PROFILE_STATUS)
+        /* Consume this press and let the completion transition show the graph. */
+        if (status->profile_active == 0U)
+          break;
+        if (g_ui.profile_item == UI_PROFILE_ITEM_PAUSE &&
+            (status->profile_paused || profiles_can_pause(now_ms)))
         {
-          /* Consume this press and let the completion transition show the graph. */
-          if (status->profile_active == 0U)
-            break;
-          if (g_ui.profile_item == UI_PROFILE_ITEM_START &&
-              (status->profile_paused || profiles_can_pause(now_ms)))
-          {
-            bool was_paused = status->profile_paused;
-            app_toggle_profile_pause(now_ms);
-            SafeCopy3(g_ui.last_button, was_paused ? "RES" : "PAU");
-            Buzzer_BeepCount(2U);
-          }
-          else
-          {
-            app_abort_profile();
-            UI_ShowRun(true, false);
-            SafeCopy3(g_ui.last_button, "ABT");
-            Buzzer_BeepCount(2U);
-          }
-        }
-        else if ((g_ui.profile_item == (uint8_t)UI_PROFILE_ITEM_BACK) && (status->profile_active == 0U))
-        {
-          g_ui.page = (settings_get_last_profile_id() < PROFILE_BUILTIN_COUNT) ? (uint8_t)UI_PAGE_BUILTIN_MENU : (uint8_t)UI_PAGE_CUSTOM_MENU;
-          SafeCopy3(g_ui.last_button, "BAK");
-          Buzzer_BeepCount(1U);
-        }
-        else
-        {
-          uint8_t was_active = app_get_status()->profile_active;
-          app_toggle_profile(now_ms);
-          if ((was_active == 0U) && (app_get_status()->profile_active != 0U))
-          {
-            UI_ShowRun(true, true);
-          }
-          else if ((was_active != 0U) && (app_get_status()->profile_active == 0U))
-          {
-            g_ui.page = (uint8_t)UI_PAGE_PROFILE;
-          }
-          SafeCopy3(g_ui.last_button, "PRF");
+          bool was_paused = status->profile_paused;
+          app_toggle_profile_pause(now_ms);
+          SafeCopy3(g_ui.last_button, was_paused ? "RES" : "PAU");
           Buzzer_BeepCount(2U);
-        }
-        if (g_ui.page == UI_PAGE_PROFILE_STATUS)
           render_live = true;
+        }
         else
+        {
+          app_abort_profile();
+          UI_ShowRun(true, false);
+          UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
+          SafeCopy3(g_ui.last_button, "ABT");
+          Buzzer_BeepCount(2U);
           UI_Render();
+        }
         break;
-      }
 
       default:
         SafeCopy3(g_ui.last_button, "OK ");
@@ -3483,7 +3384,8 @@ void ui_task(uint32_t now_ms)
     }
     else
     {
-      g_ui.page = (uint8_t)UI_PAGE_PROFILE;
+      UI_ShowMainMenu(UI_MENU_SELECT);
+      UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
     }
     UI_Render();
   }

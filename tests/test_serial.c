@@ -1389,6 +1389,13 @@ static void serial_tap(uint16_t pin)
     serial_button(pin, false);
 }
 
+/* After ABORT, a serial stop or an acknowledged stop: MAIN MENU with the cursor on SELECT PROFILE, so that no
+ * press starts heat without first moving to RUN. */
+static void check_menu_select(void)
+{
+    CHECK(main_menu(MENU_SELECT));
+}
+
 /* Advance through real app passes until the terminator arrives. */
 static void timed_write(const char *input, const char *reply)
 {
@@ -1724,8 +1731,8 @@ static void write_editor_and_buttons(void)
     command("select profile 5\n", "Selected profile 5: CUSTOM 1\n# ok\n");
     task_at(110U);
     drain();
-    serial_tap(OK_START_Pin); /* Custom list. */
-    serial_tap(OK_START_Pin); /* RUN/EDIT/BACK. */
+    serial_tap(OK_START_Pin); /* SELECT PROFILE, at slot 1. */
+    serial_tap(OK_START_Pin); /* USE, EDIT, BACK. */
     serial_tap(DOWN_Pin);
     serial_tap(OK_START_Pin); /* Open editor at POINT. */
     CHECK(!ui_editing());
@@ -1746,9 +1753,11 @@ static void write_editor_and_buttons(void)
 
     /* TIME became BACK on a curve. Return to the menu and open the editor. */
     task_at(host_tick + 30U);
+    serial_tap(OK_START_Pin); /* BACK to SELECT PROFILE. */
+    CHECK(!ui_editing() && browsing());
     serial_tap(OK_START_Pin);
-    CHECK(!ui_editing());
-    serial_tap(OK_START_Pin);
+    serial_tap(DOWN_Pin);
+    serial_tap(OK_START_Pin); /* EDIT again. */
     serial_tap(DOWN_Pin); /* TEMP */
     serial_tap(OK_START_Pin);
     CHECK(ui_editing());
@@ -1773,7 +1782,7 @@ static void write_editor_and_buttons(void)
     CHECK(!strcmp(profiles_get_by_id(5)->name, "CUSTOM 1"));
     serial_tap(OK_START_Pin);
 
-    /* A pending OK must not act on a new custom menu. */
+    /* A pending OK must not act on the screen a selection over serial leaves the editor for. */
     task_at(host_tick + 250U);
     drain();
     clear_wire();
@@ -1788,7 +1797,9 @@ static void write_editor_and_buttons(void)
     CHECK_BYTES(host_lcd, menu, sizeof menu);
     serial_button(OK_START_Pin, false);
 
-    /* Selecting a built-in from this menu uses the normal start guard. */
+    CHECK(!ui_editing() && lcd_text(0, 0, "CUSTOM 2", false) && browsing());
+
+    /* A selection moves SELECT PROFILE to it. */
     task_at(host_tick + 250U);
     drain();
     clear_wire();
@@ -1796,7 +1807,19 @@ static void write_editor_and_buttons(void)
     passes(1);
     passes(3);
     CHECK(profiles_get_profile() == profiles_get_by_id(2));
+    CHECK(lcd_text(0, 0, "SAC305", false) && browsing());
     unsigned heat = host_heat_on_writes;
+    serial_tap(OK_START_Pin); /* Choose it: MAIN MENU on RUN. */
+    CHECK(main_menu(MENU_RUN) && !profiles_get_status()->active);
+
+    /* A selection that changes what RUN would start uses the normal start guard. */
+    for (unsigned i = 0; i < 42; ++i)
+        task_at(host_tick + 10U);
+    drain();
+    clear_wire();
+    send("select profile 1\n");
+    passes(1);
+    passes(3);
     serial_tap(OK_START_Pin);
     CHECK(!profiles_get_status()->active && host_heat_on_writes == heat);
     for (unsigned i = 0; i < 42; ++i)
@@ -1826,9 +1849,12 @@ static void write_post_graph(void)
     passes(1);
     CHECK(memcmp(host_lcd, graph, sizeof graph));
     CHECK(!strcmp(wire, "# ok\n"));
+    check_menu_select();
     task_at(host_tick + 30U);
-    serial_tap(DOWN_Pin);
+    serial_tap(OK_START_Pin); /* SELECT PROFILE. */
     serial_tap(OK_START_Pin);
+    serial_tap(DOWN_Pin);
+    serial_tap(OK_START_Pin); /* EDIT. */
     serial_tap(OK_START_Pin);
     CHECK(ui_editing());
 }
@@ -2304,12 +2330,15 @@ static void check_run_page(bool reflow)
     }
 }
 
-static void check_back_selected(bool reflow)
+/* What OK on the panel leaves: ABORT goes to MAIN MENU, STOP HOLD stays on MAN HOLD with BACK selected. */
+static void check_stopped(bool reflow)
 {
-    CHECK(host_lcd[6][127] == 0xff);
-    CHECK(host_lcd[6][reflow ? 96 : 90] == (uint8_t)~0x7fU); /* BACK. */
-    if (reflow)
-        CHECK(host_lcd[6][0] == 0x46); /* START is unselected. */
+    if (reflow) {
+        check_menu_select();
+    } else {
+        CHECK(host_lcd[6][127] == 0xff);
+        CHECK(host_lcd[6][90] == (uint8_t)~0x7fU); /* BACK. */
+    }
 }
 
 /* What the screen shows for the buttons: the two boxes of the live page, or row 6 of MAN HOLD. */
@@ -2366,8 +2395,9 @@ static void serial_start_pages(void)
         const char *route;
         const char *refusal;
     } pages[] = {
-        {"", NULL}, {"o", NULL}, {"oo", NULL}, /* Home, built-ins, profile preview */
-        {"co", NULL}, {"coo", NULL}, {"coodo", NULL}, /* Custom list, menu, editor */
+        {"", NULL}, {"o", NULL}, {"oo", NULL}, /* MAIN MENU on SELECT, SELECT PROFILE, MAIN MENU on RUN */
+        {"d", NULL}, {"dd", NULL}, /* MAIN MENU on RUN and on ABOUT */
+        {"co", NULL}, {"coo", NULL}, {"coodo", NULL}, /* SELECT PROFILE on a custom, its boxes, the editor */
         {"coodoo", "# error: editing\n"}, {"coododo", "# error: editing\n"},
         {"coododdo", "# error: editing\n"}, /* Editor POINT, TEMP and TIME edits */
         {"uo", NULL}, {"uoo", "# error: editing\n"}, {"uodo", "# error: editing\n"},
@@ -2449,7 +2479,7 @@ static void serial_start_pages(void)
                     serial_tap(DOWN_Pin); /* Select ABORT after release. */
                 serial_tap(OK_START_Pin);
                 CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
-                check_back_selected(mode);
+                check_stopped(mode);
                 if (*pages[p].route == 's') {
                     hold_service_chord();
                     CHECK(host_lcd[0][127] == 0xff); /* Diagnostics selected on service entry. */
@@ -2480,16 +2510,16 @@ static void serial_stop_buttons(void)
         task_at(host_tick + 30U); /* Same pass as the old press would have acted. */
         drain();
         CHECK(!profiles_get_status()->active && !control_get_status()->enabled && !output(HEAT_CTRL_Pin));
-        check_back_selected(mode);
+        check_menu_select();
         unsigned heat = host_heat_on_writes;
         for (unsigned i = 0; i < 30U; ++i)
             serial_cycles(1);
         CHECK(host_heat_on_writes == heat);
-        check_back_selected(mode);
+        check_menu_select();
         serial_button(OK_START_Pin, false);
-        check_back_selected(mode);
+        check_menu_select();
         serial_tap(OK_START_Pin);
-        CHECK(host_lcd[6][127] == 0); /* New OK may leave the page through BACK. */
+        CHECK(browsing()); /* A new OK acts on the cursor's row. */
         CHECK(host_heat_on_writes == heat && !control_get_status()->enabled);
     }
 
@@ -2509,8 +2539,9 @@ static void serial_held_ok_start_guard(void)
     GPIOB->IDR &= ~OK_START_Pin;
     run_command("stop\n", "# ok\n");
     serial_cycles(5);
-    check_back_selected(false);
-    serial_tap(UP_Pin); /* Select START HOLD while OK is still down. */
+    check_menu_select();
+    serial_tap(DOWN_Pin); /* Move to RUN while OK is still down. */
+    CHECK(main_menu(MENU_RUN));
     unsigned heat = host_heat_on_writes;
     serial_button(OK_START_Pin, false);
     serial_tap(OK_START_Pin);
@@ -2534,14 +2565,14 @@ static void serial_held_key_bounce_at_change(void)
         task_at(host_tick + 10U);
         GPIOB->IDR &= ~UP_Pin;
         expect_reply(HEADER "\n# ok\n");
-        check_back_selected(false);
+        check_menu_select();
 
         serial_button(UP_Pin, true);
-        check_back_selected(false);
+        check_menu_select();
         serial_button(UP_Pin, false);
-        check_back_selected(false);
+        check_menu_select();
         serial_tap(UP_Pin);
-        CHECK(host_lcd[6][127] == 0); /* A fresh UP moves off BACK. */
+        CHECK(main_menu(MENU_BAKE)); /* A fresh UP moves. */
     }
 }
 
@@ -2622,7 +2653,7 @@ static void serial_held_key_transitions(void)
     for (unsigned key = 0; key < sizeof stuck_keys / sizeof stuck_keys[0]; ++key) {
         for (unsigned change = 0; change < 4U; ++change) {
             bool profile = change >= 2U;
-            page_setup(profile ? "oo" : "");
+            page_setup(profile ? "oo" : ""); /* "oo": MAIN MENU with the cursor on RUN. */
             if (!profile)
                 run_command(change == 0 ? "bake 150\n" : "bake 30 1\n", "# ok\n");
             if (profile) {
@@ -2647,12 +2678,29 @@ static void serial_held_key_transitions(void)
             serial_cycles(6);
             CHECK(!control_get_status()->enabled && !output(HEAT_CTRL_Pin));
             if (profile) {
-                CHECK(host_lcd[6][0] == (uint8_t)~0x46U); /* START is selected. */
+                CHECK(main_menu(MENU_RUN));
                 serial_tap(OK_START_Pin);
                 CHECK(!profiles_get_status()->active && !output(HEAT_CTRL_Pin));
                 serial_button(stuck_keys[key], false);
-            } else {
-                check_back_selected(false);
+            } else if (change == 0) { /* Serial stop: MAIN MENU. */
+                check_menu_select();
+                if (key < 2U) {
+                    uint16_t fresh = key == 0 ? DOWN_Pin : UP_Pin;
+                    for (unsigned i = 0; i < (key == 0 ? 1U : 4U); ++i)
+                        serial_tap(fresh); /* A fresh key moves to RUN beside the stuck key. */
+                    CHECK(main_menu(MENU_RUN));
+                    serial_tap(OK_START_Pin);
+                    CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
+                    serial_button(stuck_keys[key], false);
+                } else {
+                    serial_tap(OK_START_Pin); /* Both stuck keys leave the cursor on SELECT PROFILE. */
+                    CHECK(browsing());
+                    serial_button(stuck_keys[key], false);
+                    serial_tap(OK_START_Pin); /* Choose it: the cursor is on RUN. */
+                    serial_cycles(2);
+                }
+            } else { /* The timed bake finished: MAN HOLD with BACK selected. */
+                check_stopped(false);
                 if (key < 2U) {
                     uint16_t fresh = key == 0 ? DOWN_Pin : UP_Pin;
                     serial_tap(fresh); /* A fresh key navigates beside the stuck key. */
@@ -2666,7 +2714,7 @@ static void serial_held_key_transitions(void)
                     serial_button(stuck_keys[key], false);
                 } else {
                     serial_tap(OK_START_Pin); /* Both stuck keys leave BACK selected. */
-                    CHECK(host_lcd[6][127] == 0);
+                    check_menu_select();
                     serial_button(stuck_keys[key], false);
                     serial_tap(UP_Pin);
                     serial_tap(OK_START_Pin);
@@ -2731,18 +2779,18 @@ static void serial_ok_as_reflow_completes(void)
     run_command("reflow\n", "# reflow CUSTOM 1\n# ok\n");
     serial_cycles(1);
     press_ok_as_it_happens(profile_ended);
-    CHECK(profiles_get_status()->completed && host_lcd[0][0] == 0x7f); /* PK */
+    CHECK(profiles_get_status()->completed && lcd_text(0, 0, "PK", false));
     serial_button(OK_START_Pin, true);
-    CHECK(host_lcd[0][0] == 0x7f);
+    CHECK(lcd_text(0, 0, "PK", false));
     serial_button(OK_START_Pin, false);
-    CHECK(host_lcd[0][0] == 0x7f);
+    CHECK(lcd_text(0, 0, "PK", false));
     serial_tap(OK_START_Pin);
-    CHECK(host_lcd[0][0] != 0x7f); /* A fresh OK leaves the graph. */
+    check_menu_select(); /* A fresh OK leaves the graph. */
 }
 
 static void serial_screen_change_restarts_start_guard(void)
 {
-    page_setup("oo"); /* A profile preview with START selected. */
+    page_setup("oo"); /* MAIN MENU with the cursor on RUN. */
     serial_cycles(4); /* Well clear of the guard from the last press. */
     run_command("select profile 1\n", "# ok\n");
     unsigned heat = host_heat_on_writes;

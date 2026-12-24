@@ -72,8 +72,9 @@ static void tap(uint16_t pin)
     button(pin, false);
 }
 
-/* The running profile's screen keeps its side column free, so the banner sits 20 columns to the left there. */
-static void check_banner_at(unsigned x)
+/* The banner sits in row 7, except on MAIN MENU, which uses all of row 7, and on a graph screen, whose side
+ * column it keeps clear of. */
+static void check_banner_at(unsigned x, unsigned page)
 {
     static const uint8_t banner[] = {
         0x7f,0x09,0x09,0x09,0x01,0, 0x7f,0x09,0x19,0x29,0x46,0,
@@ -83,18 +84,23 @@ static void check_banner_at(unsigned x)
         0x7f,0x08,0x08,0x08,0x7f,0, 0x7f,0x49,0x49,0x49,0x41,0,
         0x3e,0x41,0x41,0x41,0x22,0, 0x7f,0x08,0x14,0x22,0x41,0
     };
-    CHECK_BYTES(&host_lcd[7][x], banner, sizeof banner);
+    CHECK_BYTES(&host_lcd[page][x], banner, sizeof banner);
 }
 
 static void check_banner(void)
 {
-    check_banner_at(56U);
+    check_banner_at(56U, 7U);
+}
+
+static void check_menu_banner(void)
+{
+    check_banner_at(56U, 1U);
 }
 
 static void manual_hold(void)
 {
     boot();
-    check_banner();
+    check_menu_banner();
     step(500U);
     tap(UP_Pin);       /* MANUAL TARGET */
     tap(OK_START_Pin);
@@ -163,7 +169,7 @@ static void profile_heat(void)
     app_toggle_profile(host_tick);
     heated_cycles(26);
     CHECK(profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE);
-    check_banner_at(36U);
+    check_banner_at(36U, 7U);
     CHECK(run_pause("PAUSE", true));
     CHECK(run_abort(false));
     CHECK(small_text(109, 1, "SET C", false) && small_text(109, 17, "ACT C", false));
@@ -195,7 +201,8 @@ static void watchdog_reset_stop(void)
     CHECK(supervisor_stop()->cause == STOP_WATCHDOG);
     tap(OK_START_Pin);
     CHECK(supervisor_stop()->cause == STOP_NONE && !heat());
-    check_banner();
+    CHECK(main_menu(MENU_SELECT));
+    check_menu_banner();
 }
 
 static void custom_save_feedback(void)
@@ -211,11 +218,12 @@ static void custom_save_feedback(void)
         0x1f,0x20,0x40,0x20,0x1f,0
     };
     boot();
+    tap(OK_START_Pin); /* SELECT PROFILE, at SAC305. */
+    for (unsigned i = 0; i < 3U; ++i)
+        tap(DOWN_Pin); /* CUSTOM 1. */
+    tap(OK_START_Pin); /* USE, EDIT, BACK. */
     tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Custom list. */
-    tap(OK_START_Pin); /* Select slot 1. */
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Edit custom. */
+    tap(OK_START_Pin); /* EDIT. */
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Enter TEMP. */
     tap(UP_Pin);

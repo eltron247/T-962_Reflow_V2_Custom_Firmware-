@@ -7,6 +7,7 @@
 #include "storage.h"
 #include "supervisor.h"
 #include "test.h"
+#include "screen.h"
 
 static bool heat(void) { return (GPIOC->ODR & HEAT_CTRL_Pin) != 0; }
 static bool fan(void) { return (GPIOC->ODR & FAN_CTRL_Pin) != 0; }
@@ -141,8 +142,9 @@ static void profile_start_guard(void)
 {
     readings(250, 250);
     app_init();
-    tap(OK_START_Pin); /* Open the built-in menu. */
-    tap(OK_START_Pin); /* Select the profile. */
+    tap(OK_START_Pin); /* SELECT PROFILE. */
+    tap(OK_START_Pin); /* Choose it: MAIN MENU, cursor on RUN. */
+    CHECK(main_menu(MENU_RUN));
     tap(OK_START_Pin);
     cycles(1);
     CHECK(!profiles_get_status()->active && !app_get_status()->control_enabled && !heat());
@@ -233,7 +235,8 @@ static void profile_buttons(void)
     CHECK(!profiles_get_status()->active && !heat());
     step(1000);
     CHECK(!app_get_status()->control_enabled && !heat());
-    tap(DOWN_Pin);
+    CHECK(main_menu(MENU_SELECT));
+    tap(DOWN_Pin); /* RUN. */
     tap(OK_START_Pin);
     cycles(1);
     CHECK(profiles_get_status()->active && heat());
@@ -615,7 +618,7 @@ static void bake_exact_end(void)
     CHECK(supervisor_stop()->cause == STOP_NONE && status->bake_remaining_s == 0);
     CHECK(host_lcd[6][127] == 0xff); /* BACK, on idle MAN HOLD. */
     tap(OK_START_Pin);
-    CHECK(host_lcd[3][0] == 0); /* Home. */
+    CHECK(main_menu(MENU_SELECT));
     CHECK(!status->control_enabled && !heat());
     check_sound(3, 300, host_tick - (start + 60000U));
 }
@@ -648,7 +651,7 @@ static void active_hold_buttons(void)
             }
             CHECK(!heat() && !status->control_enabled && host_lcd[6][127] == 0xff);
             tap(OK_START_Pin); /* BACK after STOP HOLD. */
-            CHECK(!heat() && !status->control_enabled && host_lcd[3][0] == 0);
+            CHECK(!heat() && !status->control_enabled && main_menu(MENU_SELECT));
         }
     }
 }
