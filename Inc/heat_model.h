@@ -34,12 +34,16 @@ typedef struct
 void heat_model_configure(const heat_constants_t *constants);
 void heat_model_reset(float reading_c);
 /* True while a run may still heat. Idle and cooling, the model keeps following the oven, so a warm start
- * begins from the right state, but learns no drift and applies none. */
+ * begins from the right state, but learns no drift and applies none. The last run's drift is kept aside, fading,
+ * and the next run starts from it. */
 void heat_model_run(bool running);
 /* Advance one control cycle with what the outputs really did since the last one. */
 void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readable, float reading_c);
 /* target_c_x10[i] is the wanted reading (i + 1) * HEAT_PLAN_STEP_MS from now. Returns power, 0 to 1. */
 float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS]);
+/* Drops the drift kept from the last run: what a run that ended in a stop learned is not trusted. Only between
+ * runs, after heat_model_run(false). */
+void heat_model_forget_drift(void);
 /* The readings have disagreed with the heat applied for longer than any real oven explains. */
 bool heat_model_lost(void);
 const heat_state_t *heat_model_state(void);
