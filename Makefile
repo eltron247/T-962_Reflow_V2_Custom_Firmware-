@@ -64,6 +64,7 @@ build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildc
 test: $(TESTS) build/host/oven build/host/hold_log build/fw.bin build-freeze/fw-FREEZE-CHECK.bin
 	@status=0; for test in $(TESTS); do $$test || status=1; done; exit $$status
 	python3 tests/check_lcd_font.py $(HOSTCC)
+	python3 tests/test_builtin_count.py $(HOSTCC)
 	python3 tests/test_image_marker.py STM32F103RBTX_FLASH.ld build/fw.bin build-freeze/fw-FREEZE-CHECK.bin
 	python3 tests/test_t962.py build/host/oven
 	python3 tests/test_fit_heat_model.py build/host/hold_log

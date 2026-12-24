@@ -2835,6 +2835,134 @@ static void small_flash(void)
     CHECK_BYTES(host_flash, before, sizeof before);
 }
 
+/* A command that arrives while OK is on its way down: the press was aimed at the screen before, so it must not
+ * act on the one the command leaves. */
+static void serial_under_an_ok(const char *input, const char *reply)
+{
+    task_at(host_tick + 250U);
+    drain();
+    clear_wire();
+    send(input);
+    passes(1);
+    GPIOB->IDR &= ~OK_START_Pin;
+    passes(30);
+    CHECK(strstr(wire, reply) != NULL);
+    for (unsigned i = 0; i < 10; ++i)
+        task_at(host_tick + 10U);
+    drain();
+    clear_wire();
+}
+
+static void open_boxes_on_slot(unsigned slot)
+{
+    char line[40], reply[64];
+    snprintf(line, sizeof line, "select profile %u\n", PROFILE_BUILTIN_COUNT + slot);
+    snprintf(reply, sizeof reply, "Selected profile %u: CUSTOM %u\n# ok\n", PROFILE_BUILTIN_COUNT + slot,
+             slot + 1U);
+    command(line, reply);
+    serial_cycles(2);
+    if (main_menu(MENU_SELECT))
+        serial_tap(OK_START_Pin);
+    serial_tap(OK_START_Pin);
+    CHECK(boxes(BOX_USE));
+}
+
+static void serial_changes_on_the_new_screens(void)
+{
+    ready();
+    command("select profile 5\n", "Selected profile 5: CUSTOM 1\n# ok\n");
+    serial_cycles(2);
+    CHECK(main_menu(MENU_SELECT));
+    serial_tap(OK_START_Pin);
+    serial_tap(OK_START_Pin);
+    CHECK(boxes(BOX_USE));
+
+    /* A selection moves SELECT PROFILE to it and closes the boxes. */
+    serial_under_an_ok("select profile 6\n", "Selected profile 6: CUSTOM 2\n# ok\n");
+    CHECK(browsing() && lcd_text(0, 0, "CUSTOM 2", false));
+    serial_button(OK_START_Pin, false);
+    CHECK(browsing() && settings_get_last_profile_id() == 6);
+
+    /* An import into the slot that is shown, though not selected, closes its boxes. */
+    serial_tap(DOWN_Pin); /* CUSTOM 3. */
+    serial_tap(OK_START_Pin);
+    CHECK(boxes(BOX_USE) && lcd_text(0, 0, "CUSTOM 3", false));
+    serial_under_an_ok("import profile 3 100,110\n", "# ok\n");
+    CHECK(browsing() && lcd_text(0, 0, "CUSTOM 3", false));
+    serial_button(OK_START_Pin, false);
+    CHECK(browsing() && settings_get_last_profile_id() == 6);
+
+    /* One into a slot that is not shown changes nothing on screen. */
+    serial_tap(OK_START_Pin);
+    serial_cycles(2);
+    uint8_t screen[sizeof host_lcd];
+    memcpy(screen, host_lcd, sizeof screen);
+    command("import profile 4 100,110\n", "# ok\n");
+    serial_cycles(2);
+    CHECK_BYTES(host_lcd, screen, sizeof screen);
+
+    /* A selected slot that is imported is what RUN would now start: show it, boxes closed. */
+    serial_under_an_ok("import profile 2 90,95\n", "# ok\n");
+    CHECK(browsing() && lcd_text(0, 0, "CUSTOM 2", false));
+    serial_button(OK_START_Pin, false);
+    CHECK(browsing());
+
+    /* A serial start and stop with the boxes open: MAIN MENU on SELECT PROFILE, and no boxes afterwards. */
+    serial_tap(OK_START_Pin);
+    CHECK(boxes(BOX_USE));
+    run_command("reflow\n", "# reflow CUSTOM 2\n# ok\n");
+    serial_cycles(1);
+    CHECK(profiles_get_status()->active && run_abort(true) != run_pause("PAUSE", true));
+    run_command("stop\n", "# ok\n");
+    serial_cycles(1);
+    CHECK(!profiles_get_status()->active && main_menu(MENU_SELECT));
+    serial_tap(OK_START_Pin);
+    CHECK(browsing() && lcd_text(0, 0, "CUSTOM 2", false));
+
+    /* So does a latched stop. */
+    serial_tap(OK_START_Pin);
+    CHECK(boxes(BOX_USE));
+    oven_temperature(2850);
+    serial_cycles(1);
+    oven_temperature(250);
+    serial_cycles(1);
+    CHECK(supervisor_stop()->ready && lcd_text(0, 0, "STOP", false));
+    serial_tap(OK_START_Pin);
+    CHECK(main_menu(MENU_SELECT) && settings_get_last_profile_id() == 6);
+    serial_tap(OK_START_Pin);
+    CHECK(browsing() && lcd_text(0, 0, "CUSTOM 2", false));
+}
+
+/* With the cursor on RUN, a change to what RUN would start needs a fresh press. */
+static void serial_changes_under_run(void)
+{
+    static const struct {
+        const char *input, *reply;
+    } changes[] = {
+        {"select profile 1\n", "Selected profile 1: SN60PB40\n# ok\n"},
+        {"import profile 1 90,95\n", "# ok\n"},
+        {"name profile 1 NEW NAME\n", "# ok\n"},
+    };
+    for (unsigned i = 0; i < sizeof changes / sizeof changes[0]; ++i) {
+        ready();
+        open_boxes_on_slot(0);
+        serial_tap(OK_START_Pin); /* USE: the cursor is on RUN. */
+        CHECK(main_menu(MENU_RUN));
+        serial_cycles(4);
+        unsigned heat = host_heat_on_writes;
+        serial_under_an_ok(changes[i].input, changes[i].reply);
+        CHECK(main_menu(MENU_RUN) && !profiles_get_status()->active);
+        serial_cycles(4);
+        CHECK(!profiles_get_status()->active);
+        serial_button(OK_START_Pin, false);
+        serial_tap(OK_START_Pin); /* Too soon after the old press was let go. */
+        CHECK(!profiles_get_status()->active && host_heat_on_writes == heat);
+        serial_cycles(4);
+        serial_tap(OK_START_Pin);
+        CHECK(profiles_get_status()->active);
+    }
+}
+
 int main(void)
 {
     host_preheat_off = 1; /* These cases time things from the profile's clock; preheat has its own. */
@@ -2873,6 +3001,10 @@ int main(void)
     failed |= test_case("flash damages a partial reflow before a clean LF arrives", flash_damages_open_line);
     failed |= test_case("serial redraw, held keys, and edits preserve the replacement", write_editor_and_buttons);
     failed |= test_case("serial replacement retires the completed run graph", write_post_graph);
+    failed |= test_case("SELECT PROFILE follows serial changes, and no press under way acts",
+                        serial_changes_on_the_new_screens);
+    failed |= test_case("a serial change to what RUN would start needs a fresh press",
+                        serial_changes_under_run);
     failed |= test_case("latched STOP takes precedence over a queued serial redraw", write_stop_precedence);
     failed |= test_case("serial heat grammar, first line, idle, sensors and latched stop", serial_start_guards);
     failed |= test_case("serial bake target, countdown and override cleanup", serial_bake_target);

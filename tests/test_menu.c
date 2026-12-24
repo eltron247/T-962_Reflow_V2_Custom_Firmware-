@@ -1,0 +1,423 @@
+/* MAIN MENU and SELECT PROFILE: what starts heat, where the cursor rests and which profile is loaded. Written for
+ * any number of built-ins; tests/test_builtin_count.py also builds it with one more. */
+#include "app.h"
+#include "supervisor.h"
+#include "test.h"
+#include "screen.h"
+
+static bool active(void) { return profiles_get_status()->active; }
+static bool heat(void) { return (GPIOC->ODR & HEAT_CTRL_Pin) != 0U; }
+
+static void advance(uint32_t ms)
+{
+    host_tick += ms;
+    app_task(host_tick);
+}
+
+static void cycles(unsigned count)
+{
+    while (count--)
+        advance(250U);
+}
+
+/* Both probes at this temperature, with the cold junction at 25 C. */
+static void readings(int c_x10)
+{
+    host_adc[0] = host_adc[2] = (uint16_t)(((c_x10 - 250) * 1000 / 1814 * 4095 + 3299) / 3300);
+    host_adc[6] = 1992;
+}
+
+static void press(uint16_t pins)
+{
+    GPIOB->IDR &= ~pins;
+    advance(10U);
+    advance(20U);
+}
+
+static void release(uint16_t pins)
+{
+    GPIOB->IDR |= pins;
+    advance(10U);
+    advance(20U);
+}
+
+static void tap(uint16_t pin)
+{
+    press(pin);
+    release(pin);
+}
+
+static void taps(uint16_t pin, unsigned count)
+{
+    while (count--)
+        tap(pin);
+}
+
+static void boot(void)
+{
+    host_adc_flicker = 1;
+    readings(250);
+    app_init();
+    cycles(2U);
+}
+
+static void chord(void)
+{
+    press(UP_Pin | DOWN_Pin);
+    cycles(6U);
+    release(UP_Pin | DOWN_Pin);
+}
+
+static const char *name_of(unsigned id) { return profiles_get_by_id(id)->name; }
+
+static bool menu_names(unsigned id)
+{
+    return lcd_text(6, (128U - (6U * (unsigned)strlen(name_of(id)) - 1U)) / 2U, name_of(id), true);
+}
+
+/* The profile RUN and a serial reflow would start is the one the settings name. */
+static void check_loaded(unsigned id)
+{
+    CHECK(settings_get_last_profile_id() == id);
+    CHECK_BYTES(profiles_get_profile(), profiles_get_by_id(id), sizeof(profile_t));
+}
+
+/* On SELECT PROFILE, showing the selected profile: browse to id. */
+static void browse_to(unsigned id)
+{
+    unsigned from = settings_get_last_profile_id();
+    taps(DOWN_Pin, (id + PROFILE_ID_COUNT - from) % PROFILE_ID_COUNT);
+}
+
+/* From MAIN MENU with the cursor on SELECT PROFILE, to MAIN MENU with id selected and the cursor on RUN. */
+static void choose(unsigned id)
+{
+    CHECK(main_menu(MENU_SELECT));
+    tap(OK_START_Pin);
+    browse_to(id);
+    tap(OK_START_Pin);
+    if (id >= PROFILE_BUILTIN_COUNT) {
+        CHECK(boxes(BOX_USE));
+        tap(OK_START_Pin);
+    }
+    CHECK(main_menu(MENU_RUN));
+}
+
+/* On the running page: choose ABORT and take it. */
+static void abort_run(void)
+{
+    if (!run_abort(true))
+        tap(DOWN_Pin);
+    CHECK(run_abort(true));
+    tap(OK_START_Pin);
+    CHECK(!active() && !heat());
+}
+
+static void browsing_selects_nothing(void)
+{
+    boot();
+    unsigned selected = settings_get_last_profile_id();
+    unsigned erases = host_flash_erases, programs = host_flash_programs, on = host_heat_on_writes;
+    tap(OK_START_Pin);
+    for (unsigned dir = 0; dir < 2U; ++dir) {
+        unsigned shown = selected;
+        for (unsigned i = 0; i < PROFILE_ID_COUNT; ++i) {
+            CHECK(lcd_text(0, 0, name_of(shown), false) && browsing());
+            /* The built-ins, and only they, are marked inside the graph. */
+            CHECK(small_text(14, 9, "UNTESTED", false) == (shown < PROFILE_BUILTIN_COUNT));
+            check_loaded(selected);
+            tap(dir ? UP_Pin : DOWN_Pin);
+            shown = (shown + (dir ? PROFILE_ID_COUNT - 1U : 1U)) % PROFILE_ID_COUNT;
+        }
+        CHECK(shown == selected && lcd_text(0, 0, name_of(selected), false)); /* All the way round. */
+    }
+    press(DOWN_Pin); /* A held key repeats. */
+    cycles(8U);
+    release(DOWN_Pin);
+    CHECK(!lcd_text(0, 0, name_of(selected), false));
+    while (!lcd_text(0, 0, "CUSTOM 1", false))
+        tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(boxes(BOX_BACK));
+    tap(OK_START_Pin);
+    CHECK(browsing() && lcd_text(0, 0, "CUSTOM 1", false));
+    check_loaded(selected);
+    CHECK(host_flash_erases == erases && host_flash_programs == programs);
+    CHECK(host_heat_on_writes == on);
+}
+
+static void run_starts_the_named_profile(void)
+{
+    boot();
+    for (unsigned id = 0; id < PROFILE_ID_COUNT; ++id) {
+        choose(id);
+        check_loaded(id);
+        CHECK(menu_names(id));
+        CHECK(lcd_text(0, 80, "UNTESTED", false) == (id < PROFILE_BUILTIN_COUNT));
+        cycles(2U);
+        CHECK(!active());
+        tap(OK_START_Pin);
+        CHECK(active() && !strcmp(profiles_get_profile()->name, name_of(id)));
+        abort_run();
+        CHECK(main_menu(MENU_SELECT));
+        check_loaded(id);
+    }
+}
+
+static void a_quick_second_tap_does_not_start(void)
+{
+    boot();
+    unsigned on = host_heat_on_writes;
+    choose(PROFILE_BUILTIN_SAC305);
+    tap(OK_START_Pin);
+    CHECK(!active() && !heat() && host_heat_on_writes == on);
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(active());
+}
+
+static void ok_just_let_go_elsewhere_does_not_start(void)
+{
+    boot();
+    taps(UP_Pin, 3U); /* ABOUT, which does nothing. */
+    CHECK(main_menu(MENU_ABOUT));
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(main_menu(MENU_ABOUT));
+    tap(UP_Pin); /* Round to RUN. */
+    CHECK(main_menu(MENU_RUN));
+    tap(OK_START_Pin);
+    CHECK(!active() && !heat());
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(active());
+}
+
+static void a_held_ok_does_not_start(void)
+{
+    boot();
+    tap(OK_START_Pin);
+    press(OK_START_Pin); /* Chooses, and stays down. */
+    CHECK(main_menu(MENU_RUN));
+    cycles(12U);
+    CHECK(!active() && !heat());
+    release(OK_START_Pin);
+    CHECK(!active());
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(active());
+}
+
+/* A key repeat runs the cursor over RUN again and again. OK never starts while the key is down. */
+static void ok_while_a_key_repeats_does_not_start(void)
+{
+    for (unsigned dir = 0; dir < 2U; ++dir) {
+        boot();
+        uint16_t pin = dir ? UP_Pin : DOWN_Pin;
+        press(pin);
+        unsigned passes_over_run = 0;
+        bool was_run = main_menu(MENU_RUN);
+        for (unsigned i = 0; i < 200U && passes_over_run < 3U; ++i) {
+            if (main_menu(MENU_RUN)) {
+                press(OK_START_Pin);
+                release(OK_START_Pin);
+                CHECK(!active() && !heat());
+                passes_over_run += !was_run || i == 0U;
+                was_run = true;
+            } else {
+                was_run = false;
+                advance(20U);
+            }
+        }
+        CHECK(passes_over_run == 3U);
+        release(pin);
+    }
+}
+
+static void a_key_held_while_choosing_does_not_move_the_cursor(void)
+{
+    boot();
+    tap(OK_START_Pin);
+    press(DOWN_Pin); /* Browses one on, and stays down. */
+    press(OK_START_Pin);
+    release(OK_START_Pin);
+    CHECK(main_menu(MENU_RUN));
+    cycles(12U);
+    CHECK(main_menu(MENU_RUN) && !active());
+    release(DOWN_Pin);
+}
+
+static void short_first_slot(void)
+{
+    profiles_select_slot(0U);
+    while (profiles_get_profile()->count > 1U)
+        CHECK(profiles_delete_step(profiles_get_profile()->count - 1U));
+    CHECK(profiles_set_step(0U, 1700U, 5U));
+    CHECK(profiles_save() != STORAGE_SAVE_FAILED);
+    profiles_select_id(settings_get_last_profile_id());
+}
+
+static void cursor_leaves_run_after_power_on_and_results(void)
+{
+    boot();
+    CHECK(main_menu(MENU_SELECT));
+    choose(PROFILE_BUILTIN_LOWTEMP);
+    boot();
+    CHECK(main_menu(MENU_SELECT) && menu_names(PROFILE_BUILTIN_LOWTEMP));
+    check_loaded(PROFILE_BUILTIN_LOWTEMP);
+
+    short_first_slot();
+    readings(1380);
+    cycles(8U);
+    choose(PROFILE_BUILTIN_COUNT);
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(active());
+    for (unsigned i = 0; active(); ++i) {
+        CHECK(i < 1000U);
+        cycles(1U);
+    }
+    CHECK(profiles_get_status()->completed && lcd_text(0, 0, "PK", false));
+    press(DOWN_Pin); /* Held on the result screen, and through the OK that leaves it. */
+    press(OK_START_Pin);
+    release(OK_START_Pin);
+    CHECK(main_menu(MENU_SELECT));
+    cycles(12U);
+    CHECK(main_menu(MENU_SELECT));
+    release(DOWN_Pin);
+}
+
+static void cursor_leaves_run_after_abort(void)
+{
+    boot();
+    choose(PROFILE_BUILTIN_SAC305);
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(active() && run_pause("PAUSE", true));
+    press(UP_Pin); /* Chooses ABORT, and stays down through the OK that takes it. */
+    CHECK(run_abort(true));
+    press(OK_START_Pin);
+    CHECK(!active() && !heat() && main_menu(MENU_SELECT));
+    release(OK_START_Pin);
+    cycles(12U);
+    CHECK(main_menu(MENU_SELECT));
+    release(UP_Pin);
+}
+
+static void cursor_leaves_run_after_a_latched_stop(void)
+{
+    boot();
+    choose(PROFILE_BUILTIN_SAC305);
+    host_adc_fail[6] = 1;
+    for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
+        CHECK(i < 100U);
+        cycles(1U);
+    }
+    host_adc_fail[6] = 0;
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        CHECK(i < 100U);
+        cycles(1U);
+    }
+    press(DOWN_Pin);
+    press(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE && main_menu(MENU_SELECT));
+    release(OK_START_Pin);
+    cycles(12U);
+    CHECK(main_menu(MENU_SELECT) && !active() && !heat());
+    release(DOWN_Pin);
+}
+
+static void cursor_leaves_run_after_a_hold_and_service(void)
+{
+    boot();
+    choose(PROFILE_BUILTIN_SAC305);
+    tap(UP_Pin);
+    tap(UP_Pin); /* BAKE. */
+    tap(OK_START_Pin);
+    taps(DOWN_Pin, 2U);
+    cycles(2U);
+    tap(OK_START_Pin); /* START HOLD. */
+    CHECK(app_get_status()->control_enabled);
+    tap(OK_START_Pin); /* STOP HOLD, then BACK. */
+    tap(OK_START_Pin);
+    CHECK(main_menu(MENU_SELECT) && !heat());
+
+    tap(DOWN_Pin);
+    CHECK(main_menu(MENU_RUN));
+    chord();
+    CHECK(lcd_text(0, 12, "DIAGNOSTICS", true));
+    chord();
+    CHECK(main_menu(MENU_SETUP));
+}
+
+enum { BY_BACK, BY_SERVICE, BY_STOP, WAYS_OUT };
+
+static void leaving_the_editor_keeps_the_selection_loaded(void)
+{
+    for (unsigned way = BY_BACK; way < WAYS_OUT; ++way) {
+        boot();
+        unsigned id = PROFILE_BUILTIN_COUNT + 1U + way; /* A slot nothing has used in this process. */
+        tap(OK_START_Pin);
+        browse_to(id);
+        tap(OK_START_Pin);
+        tap(DOWN_Pin);
+        tap(OK_START_Pin); /* EDIT selects it. */
+        check_loaded(id);
+        tap(DOWN_Pin);
+        tap(OK_START_Pin);
+        tap(UP_Pin); /* A change that is not yet saved. */
+        CHECK(profiles_get_profile()->values[0] != profiles_get_by_id(id)->values[0]);
+        if (way == BY_BACK) {
+            tap(OK_START_Pin); /* Saved. */
+            tap(UP_Pin);
+            tap(UP_Pin); /* POINT, round to BACK. */
+            tap(OK_START_Pin);
+            CHECK(browsing() && lcd_text(0, 0, name_of(id), false));
+        } else if (way == BY_SERVICE) {
+            chord();
+            chord();
+            CHECK(main_menu(MENU_SETUP) && menu_names(id));
+        } else {
+            host_adc_fail[6] = 1;
+            for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
+                CHECK(i < 100U);
+                cycles(1U);
+            }
+            host_adc_fail[6] = 0;
+            for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+                CHECK(i < 100U);
+                cycles(1U);
+            }
+            tap(OK_START_Pin);
+            CHECK(main_menu(MENU_SELECT) && menu_names(id));
+        }
+        check_loaded(id);
+    }
+}
+
+int main(void)
+{
+    int failed = test_case("browsing SELECT PROFILE shows every profile and selects nothing",
+                           browsing_selects_nothing);
+    failed |= test_case("every profile chosen is the one MAIN MENU names and RUN starts",
+                        run_starts_the_named_profile);
+    failed |= test_case("a quick second tap on a profile does not start it", a_quick_second_tap_does_not_start);
+    failed |= test_case("RUN waits after an OK let go elsewhere on MAIN MENU",
+                        ok_just_let_go_elsewhere_does_not_start);
+    failed |= test_case("an OK held from SELECT PROFILE does not start", a_held_ok_does_not_start);
+    failed |= test_case("OK while a held key repeats over RUN does not start",
+                        ok_while_a_key_repeats_does_not_start);
+    failed |= test_case("a key held while choosing does not move the cursor",
+                        a_key_held_while_choosing_does_not_move_the_cursor);
+    failed |= test_case("the cursor is on SELECT PROFILE after power-on and a result screen",
+                        cursor_leaves_run_after_power_on_and_results);
+    failed |= test_case("the cursor is on SELECT PROFILE after ABORT", cursor_leaves_run_after_abort);
+    failed |= test_case("the cursor is on SELECT PROFILE after a latched stop",
+                        cursor_leaves_run_after_a_latched_stop);
+    failed |= test_case("the cursor is not on RUN after a hold or the service menu",
+                        cursor_leaves_run_after_a_hold_and_service);
+    failed |= test_case("BACK, UP+DOWN and a stop leave the editor with the selection loaded",
+                        leaving_the_editor_keeps_the_selection_loaded);
+    return failed;
+}
