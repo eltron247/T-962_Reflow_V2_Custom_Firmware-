@@ -72,7 +72,7 @@ static const char *name_of(unsigned id) { return profiles_get_by_id(id)->name; }
 
 static bool menu_names(unsigned id)
 {
-    return lcd_text(6, (128U - (6U * (unsigned)strlen(name_of(id)) - 1U)) / 2U, name_of(id), true);
+    return menu_profile_row(name_of(id), id < PROFILE_BUILTIN_COUNT);
 }
 
 /* The profile RUN and a serial reflow would start is the one the settings name. */
@@ -154,7 +154,7 @@ static void run_starts_the_named_profile(void)
         choose(id);
         check_loaded(id);
         CHECK(menu_names(id));
-        CHECK(lcd_text(0, 80, "UNTESTED", false) == (id < PROFILE_BUILTIN_COUNT));
+        CHECK(lcd_text(0, 80, "        ", false)); /* Nothing else in the title row. */
         cycles(2U);
         CHECK(!active());
         tap(OK_START_Pin);

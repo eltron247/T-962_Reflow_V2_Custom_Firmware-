@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The menus take the built-ins from the profile table: build and run tests/test_menu.c with one more of them.
 
-Copies the sources to a temporary directory, adds a sixth built-in there, and runs the menu tests against it.
+Copies the sources to a temporary directory, adds a sixth built-in there, with a name of 13 characters, and runs the
+menu tests against it.
 Nothing in the repository changes.
 """
 
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 EXTRA = """static const profile_t g_sixth_profile =
 {
-    .name = "SIXTH ADDED",
+    .name = "SN63PB37 RAMP",
     .kind = PROFILE_STEPS,
     .count = 2U,
     .values = {1200, 60, 1500, 30}

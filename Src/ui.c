@@ -208,6 +208,7 @@ typedef struct
 #define UI_FILL_X      (UI_SIDE_X - 1U)
 #define UI_SIDE_WIDTH  19U
 #define UI_TIME_LABEL_MIN_PX 16U /* Between time labels, so that they do not run together. */
+#define UI_UNTESTED_X 96U /* UNTESTED on MAIN MENU ends one pixel short of the right edge. */
 
 #define LCD_CONTROLLER_A    0x01U
 #define LCD_CONTROLLER_B    0x02U
@@ -1886,8 +1887,6 @@ static void UI_DrawMainMenu(const app_status_t *status)
   };
   uint8_t id = settings_get_last_profile_id();
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "MAIN MENU");
-  if (id < PROFILE_BUILTIN_COUNT)
-    LCD_BufferWriteString(g_ui.lcd_back, 80U, 0U, "UNTESTED");
 
   for (uint8_t item = 0U; item < UI_MENU_COUNT; ++item)
   {
@@ -1904,7 +1903,13 @@ static void UI_DrawMainMenu(const app_status_t *status)
 
   const char *name = profiles_get_by_id(id)->name;
   size_t length = strnlen(name, PROFILE_NAME_LENGTH);
-  LCD_BufferWriteName((uint8_t)(length ? (128U - (6U * length - 1U)) / 2U : 0U), 6U, name);
+  /* The name is centered in its row, or in the space left of UNTESTED when that is at the row's right end. */
+  bool untested = id < PROFILE_BUILTIN_COUNT;
+  size_t width = untested ? UI_UNTESTED_X - 2U : 128U;
+  size_t pixels = length ? 6U * length - 1U : 0U;
+  LCD_BufferWriteName((uint8_t)(pixels < width ? (width - pixels) / 2U : 0U), 6U, name);
+  if (untested)
+    LCD_Small(UI_UNTESTED_X, 49U, "UNTESTED", false);
   LCD_BufferInvertPage(g_ui.lcd_back, 6U);
 
   char line[24] = "OVEN TEMP FAULT";

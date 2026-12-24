@@ -67,6 +67,31 @@ static inline bool main_menu(unsigned cursor)
     return lcd_text(0, 0, "MAIN MENU", false);
 }
 
+static uint16_t small_glyph(char c);
+
+/* MAIN MENU's inverted profile row, the whole of it: the name centered, or, when the profile is marked, centered
+ * left of UNTESTED, which is in the small font at the right end. */
+static inline bool menu_profile_row(const char *name, bool untested)
+{
+    uint8_t ink[128] = {0};
+    unsigned length = (unsigned)strlen(name);
+    unsigned x = ((untested ? 94U : 128U) - (6U * length - 1U)) / 2U;
+    for (unsigned i = 0; i < length; ++i, x += 6U)
+        memcpy(&ink[x], main_glyph(name[i]), 5U);
+    static const char mark[] = "UNTESTED";
+    for (unsigned i = 0; untested && mark[i]; ++i) {
+        uint16_t glyph = small_glyph(mark[i]);
+        for (unsigned row = 0; row < 5U; ++row)
+            for (unsigned col = 0; col < 3U; ++col)
+                if ((glyph >> (3U * (4U - row) + 2U - col)) & 1U)
+                    ink[96U + 4U * i + col] |= (uint8_t)(2U << row);
+    }
+    for (unsigned i = 0; i < 128U; ++i)
+        if (host_lcd[6][i] != (uint8_t)~ink[i])
+            return false;
+    return true;
+}
+
 /* The side column's 3x5 font. Each octal digit is a row, the top one first, and 4 is its left column. */
 static uint16_t small_glyph(char c)
 {

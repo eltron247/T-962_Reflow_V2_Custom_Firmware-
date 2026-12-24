@@ -1067,11 +1067,6 @@ static void builtin_feedback(void)
 
 static void builtin_preview_label(void)
 {
-    static const uint8_t untested[] = {
-        0x3F,0x40,0x40,0x40,0x3F,0, 0x7F,0x02,0x0C,0x10,0x7F,0, 0x01,0x01,0x7F,0x01,0x01,0,
-        0x7F,0x49,0x49,0x49,0x41,0, 0x46,0x49,0x49,0x49,0x31,0, 0x01,0x01,0x7F,0x01,0x01,0,
-        0x7F,0x49,0x49,0x49,0x41,0, 0x7F,0x41,0x41,0x22,0x1C,0
-    };
     static const uint8_t glyph_x[] = {0x63,0x14,0x08,0x14,0x63,0};
 
     boot_app();
@@ -1085,7 +1080,7 @@ static void builtin_preview_label(void)
             CHECK_BYTES(&host_lcd[0][36], glyph_x, sizeof glyph_x);
         tap(OK_START_Pin);
         CHECK(settings_get_last_profile_id() == id);
-        CHECK_BYTES(&host_lcd[0][80], untested, sizeof untested); /* MAIN MENU. */
+        CHECK(menu_profile_row(profiles_get_by_id(id)->name, true)); /* MAIN MENU. */
         reopen_select();
         tap(DOWN_Pin);
     }
@@ -1095,14 +1090,14 @@ static void builtin_preview_label(void)
     tap(OK_START_Pin);
     tap(OK_START_Pin); /* USE */
     CHECK(main_menu(MENU_RUN));
-    CHECK_BYTES(&host_lcd[0][80], blank_row, sizeof untested);
+    CHECK(menu_profile_row("CUSTOM 1", false));
     idle_heat();
 }
 
-/* The profile's name in MAIN MENU's inverted row, centered. */
+/* The profile's name in MAIN MENU's inverted row, with UNTESTED beside a built-in's. */
 static bool menu_names(const char *name)
 {
-    return lcd_text(6, (128U - (6U * (unsigned)strlen(name) - 1U)) / 2U, name, true);
+    return menu_profile_row(name, settings_get_last_profile_id() < PROFILE_BUILTIN_COUNT);
 }
 
 static void custom_buttons(void)
