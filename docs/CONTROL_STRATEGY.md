@@ -322,7 +322,7 @@ No stop can see two probes that both read low, and the run then heats the oven f
   | 150 C, then 150 C | 45%, 11% | 6%, 1% | 2%, 1% | 3%, 2% |
   | 150 C, then 100 C | 29%, 6% | 6%, 0 | 0, 0 | 1%, 0 |
   | 100 C, then 150 C | 11%, 2% | 6%, 2% | 4%, 4% | 7%, 8% |
-  | 150 C, then SAC305 | 16%, 11% | 4%, 0 | 0, 0 | 0, 0 |
+  | 150 C, then SAC305 | 45%, 13% | 4%, 1% | 1%, 1% | 1%, 1% |
   | a `NO_RISE` or probe stop, acknowledged, then 150 C | 45 to 50% | 6 to 7% | 2% | 3% |
 
   Nothing is kept from a stopped run, so the last row is the same either way. With the oven's own constants at most

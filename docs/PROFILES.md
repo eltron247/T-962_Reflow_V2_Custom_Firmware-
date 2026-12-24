@@ -168,8 +168,9 @@ ranges; we chose the low end. The earlier LOWTEMP built-in peaked at 180 C.
 ## What would lift the 215 C cap
 
 A thermocouple on a real board, logged against both oven sensors through a run with the capped curve. That gives the
-difference between board and sensors near the peak, and how it varies across the drawer. With those two numbers the
-project owner can decide whether the setpoints may follow the board curve, or how far.
+difference between board and sensors near the peak, and how it varies across the drawer. A thermocouple on a
+sacrificial board will be in every bench run, and its readings are that measurement. When they come, the cap and the
+setpoints go back to the project owner with the numbers. No curve changes before that.
 
 ## What was left out
 
@@ -219,6 +220,12 @@ choice of SN63PB37 RAMP or SAC305 RAMP shows as SAC305.
 These compare the five curves above with the five they replace, under the same control code. **They are
 simulations**: ovens fitted to one heated run of a real oven, with no board in them. They say how the control
 follows each curve, not what a board reaches.
+
+**All stop counts here, in both tables, are provisional** until bench runs (the 75 C hold and the tuning run) measure
+the real oven's side ratio, the right side's heat over the left's.
+
+Every run in both tables starts from a cold oven. For a run started on an oven still warm from the last one, see
+"What this leaves open" in docs/CONTROL_STRATEGY.md.
 
 Each curve ran 234 times: 26 ovens, the right side given 1.15, 1.25 or 1.40 times the heat of the left, and heating
 power of 0.81, 1.00 or 1.15 of rated (line voltage). "Built-in" constants are the heat model the firmware ships
