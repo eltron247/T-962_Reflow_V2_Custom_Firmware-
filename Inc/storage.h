@@ -12,14 +12,18 @@
 bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BYTES]);
 #define STORAGE_DIAG_TEST_LEN           8U
 
-#define SETTINGS_SLOT_A_ADDR 0x0800F000U
-#define SETTINGS_SLOT_B_ADDR 0x0800F400U
+/* The store is the last four 1 KB pages of the 128 KB flash. The linker script keeps the program below it. */
+#define STORAGE_STORE_ADDR 0x0801F000U
+#define STORAGE_STORE_SIZE 0x1000U
+
 #define SETTINGS_PAGE_SIZE   1024U
+#define SETTINGS_SLOT_A_ADDR STORAGE_STORE_ADDR
+#define SETTINGS_SLOT_B_ADDR (STORAGE_STORE_ADDR + SETTINGS_PAGE_SIZE)
 #define SETTINGS_FLASH_BODY_SIZE 44U
 /* The optional extension after a settings record's valid mark: 20 bytes and their CRC-32. */
 #define SETTINGS_FLASH_TAIL_SIZE 24U
-#define PROFILE_SLOT_A_ADDR 0x0800F800U
-#define PROFILE_SLOT_B_ADDR 0x0800FC00U
+#define PROFILE_SLOT_A_ADDR (STORAGE_STORE_ADDR + 2U * SETTINGS_PAGE_SIZE)
+#define PROFILE_SLOT_B_ADDR (STORAGE_STORE_ADDR + 3U * SETTINGS_PAGE_SIZE)
 #define PROFILE_FLASH_BODY_SIZE 956U
 
 typedef enum

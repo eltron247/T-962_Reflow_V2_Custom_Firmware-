@@ -1,11 +1,13 @@
 #include "app.h"
 #include "control.h"
+#include "profiles.h"
 #include "serial_log.h"
 #include "storage.h"
 #include "supervisor.h"
 #include "ui.h"
 #include "test.h"
 #include "settings_9295408.h" /* Written by gen_settings_image.sh. */
+#include "settings_stage6.h"
 #include <setjmp.h>
 #include <stddef.h>
 
@@ -134,7 +136,7 @@ static void power_loss(void)
                 CHECK_BYTES(settings_get(), committed ? &next : &old, sizeof old);
                 CHECK_BYTES(page_at(newest), before + (newest - HOST_FLASH_BASE),
                             SETTINGS_PAGE_SIZE);
-                CHECK_BYTES(page_at(0x0800F800U), before + 2U * SETTINGS_PAGE_SIZE,
+                CHECK_BYTES(page_at(PROFILE_SLOT_A_ADDR), before + 2U * SETTINGS_PAGE_SIZE,
                             2U * SETTINGS_PAGE_SIZE);
             }
         }
@@ -259,6 +261,8 @@ static void storage_guards(void)
     check_refusal(PROFILE_SLOT_B_ADDR);
     idle();
     check_refusal(0x08010000U);
+    idle();
+    check_refusal(0x0800F000U); /* Where the store was: now program. */
     idle();
     RCC->CR = RCC_CR_HSION;
     check_refusal(SETTINGS_SLOT_A_ADDR);
@@ -390,20 +394,32 @@ static void flash_deadline(void)
     CHECK(!supervisor_reserve_flash_time(host_tick, 501U));
 }
 
-/* A record that the previous firmware really wrote loads with every value as it was, and the built-in model. */
-static void previous_firmware_image(void)
+/* The flash script copies an older firmware's 4 KB store, byte for byte, to the new address. Every record in it
+ * loads with every value as it was, and saving what was loaded writes nothing. */
+static void check_copied_store(const uint8_t *image, size_t size, const settings_data_t *values,
+                               const uint32_t *model, const profile_t slots[PROFILE_CUSTOM_SLOTS])
 {
     idle();
     memset(host_flash, 0xFF, sizeof host_flash);
-    memcpy(page_at(SETTINGS_SLOT_A_ADDR), IMAGE_9295408, sizeof IMAGE_9295408);
+    memcpy(page_at(STORAGE_STORE_ADDR), image, size);
     uint8_t before[HOST_FLASH_SIZE];
     memcpy(before, host_flash, sizeof before);
     settings_init();
-    CHECK_BYTES(settings_get(), &IMAGE_9295408_VALUES, sizeof IMAGE_9295408_VALUES);
-    CHECK_BYTES(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t));
-    /* Nothing changed, so nothing is written: with the built-in model a record is the one it always was. */
+    profiles_init();
+    CHECK_BYTES(settings_get(), values, sizeof *values);
+    CHECK_BYTES(settings_get_heat_model(), model, HEAT_CONSTANTS * sizeof *model);
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
+        CHECK_BYTES(profiles_get_by_id(PROFILE_BUILTIN_COUNT + i), &slots[i], sizeof slots[i]);
     CHECK(settings_save() == SETTINGS_SAVE_UNCHANGED);
+    CHECK(profiles_save() == STORAGE_SAVE_UNCHANGED);
     CHECK_BYTES(host_flash, before, sizeof before);
+}
+
+/* 9295408 had no heater model, so the built-in one applies. */
+static void previous_firmware_image(void)
+{
+    check_copied_store(IMAGE_9295408, sizeof IMAGE_9295408, &IMAGE_9295408_VALUES, settings_default_heat_model(),
+                       IMAGE_9295408_SLOTS);
 
     static const uint32_t measured[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
     CHECK(settings_set_heat_model(measured));
@@ -411,6 +427,12 @@ static void previous_firmware_image(void)
     settings_init();
     CHECK_BYTES(settings_get(), &IMAGE_9295408_VALUES, sizeof IMAGE_9295408_VALUES);
     CHECK_BYTES(settings_get_heat_model(), measured, sizeof measured);
+}
+
+static void stage6_image(void)
+{
+    check_copied_store(IMAGE_STAGE6, sizeof IMAGE_STAGE6, &IMAGE_STAGE6_VALUES, IMAGE_STAGE6_MODEL,
+                       IMAGE_STAGE6_SLOTS);
 }
 
 static void heat_model_record(void)
@@ -2281,7 +2303,8 @@ static void idle_diagnostics_prompt(void)
 int main(void)
 {
     int failed = test_case("power cut at every save operation across both pages", power_loss);
-    failed |= test_case("a settings image written by 9295408 loads unchanged", previous_firmware_image);
+    failed |= test_case("a store written by 9295408 loads unchanged", previous_firmware_image);
+    failed |= test_case("a store written by stage6 loads unchanged", stage6_image);
     failed |= test_case("the heater model is stored whole, range checked and defaulted", heat_model_record);
     failed |= test_case("power loss while the model is saved leaves the old set or the new", heat_model_power_loss);
     failed |= test_case("flash selects newest, validates metadata, handles wrap and avoids wear", newest_and_no_wear);

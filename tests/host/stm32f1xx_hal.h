@@ -135,7 +135,7 @@ void NVIC_EnableIRQ(int irq);
 extern uint8_t host_lcd[8][128];
 extern unsigned host_lcd_writes, host_lcd_writes_at_erase;
 
-#define HOST_FLASH_BASE 0x0800F000U
+#define HOST_FLASH_BASE 0x0801F000U
 #define HOST_FLASH_SIZE 4096U
 #define FLASH_BANK_1 1U
 #define FLASH_TYPEERASE_PAGES 0U

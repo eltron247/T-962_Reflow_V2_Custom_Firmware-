@@ -29,7 +29,7 @@ firmware; see NOTICE and LICENSE.
   safety stops use the measured temperatures, not the model. The model's constants were fitted to one heated run;
   `tools/fit_heat_model.py` refits them from serial logs. See docs/CONTROL_STRATEGY.md.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
-  microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
+  microcontroller's flash, at 0x0801F000 and 0x0801F400. A save that fails shows NOT SAVED.
 - CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
   either profile list saves the choice and restores it and its menu position at the next power-on.
 - EDIT shows the graph and marks the selected point. UP/DOWN selects a field and OK enters or leaves
@@ -37,7 +37,7 @@ firmware; see NOTICE and LICENSE.
   ADD inserts a 30 s step with the selected target and selects it. DELETE removes the selected step.
   Both save immediately and respect the one-to-eight-step limits. CURVE profiles offer POINT, TEMP and BACK
   and keep their 10 s spacing. A stop or the UP+DOWN service shortcut cancels the value currently being edited.
-- The eight custom profiles share two flash pages at 0x0800F800 and 0x0800FC00. NOT SAVED means the edit
+- The eight custom profiles share two flash pages at 0x0801F800 and 0x0801FC00. NOT SAVED means the edit
   remains available for the session. Factory reset restores all eight custom profiles and selects SAC305.
   The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
@@ -205,8 +205,12 @@ Point CROSS at the toolchain's prefix:
     make test                                     # host tests, no hardware needed
     make clean
 
-The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it and
-the custom profile record uses the other 2 KB.
+The chip is a 128 KB part and the program must stay under 124 KB. The last 4 KB, from 0x0801F000, are the store:
+settings use 2 KB of it and the custom profile record uses the other 2 KB.
+
+Earlier builds kept the store at 0x0800F000. Flashing this firmware does not move it. Copy those 4 KB, byte for
+byte, to 0x0801F000 once when upgrading, or calibration, model constants and custom profiles start from their
+defaults.
 
 ## Attended watchdog check
 
