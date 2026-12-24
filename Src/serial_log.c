@@ -22,7 +22,7 @@
 #define START_PREFIX "Starting reflow with profile: "
 
 typedef enum { STANDBY, BAKE, REFLOW } log_mode_t;
-typedef enum { HEADER, START, STOP, ACK } event_kind_t;
+typedef enum { HEADER, START, STOP, ACK, SIDES } event_kind_t;
 
 typedef struct {
     event_kind_t kind;
@@ -282,6 +282,11 @@ void serial_log_stop(stop_cause_t cause, stop_side_t side, bool acknowledged)
     });
 }
 
+void serial_log_sides_apart(void)
+{
+    record_event((log_event_t){.kind = SIDES});
+}
+
 void serial_log_profile_start(uint32_t now, const char *name)
 {
     log_event_t event = {.kind = START};
@@ -329,6 +334,10 @@ static bool send_events(void)
         switch (event->kind) {
         case HEADER:
             if (!enqueue_text(LOG_HEADER))
+                return false;
+            break;
+        case SIDES:
+            if (!enqueue_text("# sides apart\n"))
                 return false;
             break;
         case START:

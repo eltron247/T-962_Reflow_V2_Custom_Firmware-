@@ -1265,7 +1265,9 @@ static void UI_DrawRunPage(const app_status_t *status)
   if (!UI_KeepGraph(&key))
     UI_DrawLiveGraph(trace, fahrenheit);
 
-  if (status->profile_paused)
+  if (supervisor_sides_apart())
+    LCD_BufferWriteName(0U, 0U, "SIDES APART");
+  else if (status->profile_paused)
     LCD_BufferWriteName(0U, 0U, "PAUSED");
   else if (profiles_get_status()->preheating)
     LCD_BufferWriteName(0U, 0U, "PREHEAT");
@@ -1407,6 +1409,8 @@ static void UI_DrawBakePage(const app_status_t *status)
   UI_FormatTemp(first, sizeof first, (status->fault_bits & FAULT_CJ_SENSOR) == 0U,
                 status->temps.cj_display_x10, fahrenheit);
   LCD_BufferWriteString(g_ui.lcd_back, 60U, 6U, first);
+  if (supervisor_sides_apart())
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, "SIDES APART");
 
   if (running)
   {

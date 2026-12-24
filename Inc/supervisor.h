@@ -23,6 +23,7 @@ typedef struct {
     int16_t calibrated[2], uncalibrated[2], peak[2];
     bool valid[2], cj_valid, cj_hot;
     bool heating, cannot_follow, heat_request, fan_request, control_complete;
+    bool fan_steady;  /* The fan is asked for and not pulsed: no profile runs, or PROFILE FAN is 100. */
     int16_t target;
     uint16_t code[2]; /* The probes' raw ADC codes, before the filter. */
     bool model_lost;  /* The readings no longer fit the heat applied. */
@@ -57,6 +58,8 @@ flash_reservation_t supervisor_flash_status(uint32_t now, uint32_t worst_case_ms
 bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms);
 const supervisor_stop_t *supervisor_stop(void);
 const supervisor_still_t *supervisor_still(void);
+/* The fan cooled the sides more than 60 C apart and the run goes on, heat off, until they are within it again. */
+bool supervisor_sides_apart(void);
 bool supervisor_acknowledge(void);
 void safety_early_heat_off(void);
 void safety_crash(stop_cause_t reason);

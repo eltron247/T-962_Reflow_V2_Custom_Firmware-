@@ -28,7 +28,7 @@ PROFILE_LINE = re.compile(
 CURVE = re.compile(rb"[0-9]+(?:,[0-9]+)*")
 STEPS = re.compile(rb"[0-9]+(?:\.[0-9])?/[0-9]+(?:,[0-9]+(?:\.[0-9])?/[0-9]+)*")
 REFLOW_START = b"Starting reflow with profile: "
-EVENTS = (b"# Time, ", b"# reset ", b"# stop ", b"# ack ", REFLOW_START)
+EVENTS = (b"# Time, ", b"# reset ", b"# stop ", b"# ack ", b"# sides apart", REFLOW_START)
 
 
 class InputError(Exception):

@@ -187,7 +187,7 @@ def test_reply_and_files(directory):
             assert wire.readline() == FLUSH
             wire.write(b"# ok\n" + b"# error: damaged line extra\n" + DAMAGED)
             assert wire.readline() == b"export profile 0\n"
-            wire.write(b"# stop CJ CJ\n" + data + b"1.0,25.0,25.0,0.0,0.0,0,25.0,0,0,25.0,STANDBY\n")
+            wire.write(b"# stop CJ CJ\n# sides apart\n" + data + b"1.0,25.0,25.0,0.0,0.0,0,25.0,0,0,25.0,STANDBY\n")
             wire.write(response)
             _, errors = client.communicate()
             assert client.returncode == status, errors
