@@ -43,12 +43,22 @@ firmware; see NOTICE and LICENSE.
 - ABOUT shows the name, version and commit that serial `about` replies with, the last reset reason as in the boot
   log, SEE LICENSE, NOTICE and, on a chip reporting under 128 KB of flash, that settings are not saved. Any key
   returns to MAIN MENU.
-- SETUP is one scrolling list: UNITS, PROFILE FAN duty, CASE FAN temperature, LEFT GAIN, LEFT OFFSET, RIGHT GAIN,
-  RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, GRAPH TIME scale, MANUAL FAN, DIAGNOSTICS, FACTORY RESET and BACK.
-  OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL
+- SETUP is one scrolling list: UNITS, FINISH BEEP, PROFILE FAN duty, CASE FAN temperature, LEFT GAIN, LEFT OFFSET,
+  RIGHT GAIN, RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, GRAPH TIME scale, AUTO TUNE, HEATER MODEL, MANUAL FAN,
+  DIAGNOSTICS, FACTORY RESET and BACK. OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL
   FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature. DIAGNOSTICS has
   the raw readings and the EEPROM test, and FACTORY RESET asks first. GRAPH TEMP scale stretches the graphs'
   temperature axis; GRAPH TIME scale is still stored, but no screen uses it.
+- FINISH BEEP is the sound at the end of a profile or a timed bake. DEFAULT is three short beeps. A length from
+  0.1 to 25.0 s gives one beep that long, and OFF gives none. A stop's alarm replaces a long beep and a new run
+  ends it. Tune ends, saves and alarms sound the same whatever it says.
+- AUTO TUNE fits the heater model to your oven, about 8 minutes of heating and cooling and then the fit. It needs
+  both sides under 40 C and says why when it cannot start. The cursor starts on BACK; move to START and press OK.
+  STOP TUNE ends it with nothing saved. While it fits the heat is off and you may leave the page; the fit goes on
+  and AUTO TUNE shows the result when you come back: SAVED with the new constants, KEPT OLD with the reason, or
+  NOT SAVED. A stop latched before the save drops the fit. A serial `tune` shows the same page.
+- HEATER MODEL (DEFAULT or SET) lists the five constants in use. RESTORE DEFAULTS puts back and saves the built-in
+  ones, with no further question. Single values are set over serial (`model`).
 - SELECT PROFILE graphs one profile at a time. UP/DOWN goes through the built-ins and all eight custom slots;
   looking at a profile selects nothing. OK chooses a built-in. On a custom slot OK offers USE, EDIT and BACK.
   The choice is saved and restored at the next power-on. UNTESTED marks a built-in here and on MAIN MENU.
@@ -92,9 +102,8 @@ firmware; see NOTICE and LICENSE.
   the time left, ACT, the left and right probe temperatures and the cold junction temperature. The side column has
   START and BACK; while running it has STOP alone. The countdown starts when a valid oven average is within 2 C of
   the setpoint and the cold junction reading is valid and within its limit. The supervisor allows one hour from
-  START plus the set time. When the countdown finishes, the hold ends with three long beeps. STOP and the end of the
-  countdown leave the page up with BACK selected. The tuning run started over serial shows the same page, titled
-  AUTO TUNE, with STOP TUNE. Manual fan ON applies while idle and resumes when a hold or profile ends normally.
+  START plus the set time. When the countdown finishes, the hold ends with the FINISH BEEP. STOP and the end of the
+  countdown leave the page up with BACK selected. Manual fan ON applies while idle and resumes when a hold or profile ends normally.
 - A serial log at 115200 baud, 8N1, with one row a second plus lines starting `#` for boot, reset reason,
   stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value.
   Rows carry no fault flag. The log reports a latched fault on a `# stop` line. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
@@ -120,7 +129,8 @@ firmware; see NOTICE and LICENSE.
   table, including edits already applied to a slot. Replay the lines in order and wait for each
   `# ok` before sending the next.
 - `select profile <id>` saves the selection and updates the oven's menus. `setting <id> <value>`
-  takes the decimal precision and range shown by `list settings`. Use a leading digit before a
+  takes the decimal precision and range shown by `list settings`. Setting 13 is the finish beep: 1 to 250 tenths of
+  a second, 251 for off, 0 for DEFAULT. Use a leading digit before a
   decimal point and write temperatures in Celsius even with a Fahrenheit display. Before `# ok`,
   a successful setting replies with `# <id> <name> <value>` for the stored value, in list format
   without the range.
@@ -145,7 +155,8 @@ firmware; see NOTICE and LICENSE.
 - `model` lists the heater model's five constants. `model <element s> <probe s> <rate> <loss> <convected>`
   replaces them all at once, and `model default` restores the built-in ones. See docs/CONTROL_STRATEGY.md.
 - `tune` runs the oven through a heating and cooling sequence of about 8 minutes, fits those constants and saves
-  them. It needs a cold oven (both sides under 40 °C) and can be ended with `stop`. See docs/CONTROL_STRATEGY.md.
+  them. It needs a cold oven (both sides under 40 °C) and can be ended with `stop`. SETUP > AUTO TUNE does the same.
+  See docs/CONTROL_STRATEGY.md.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 
@@ -198,7 +209,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   ignore each held button until its own release is debounced. Fresh OK can stop or pause
   with other buttons held. Starting or resuming heat from the panel still requires UP and DOWN released.
 - `stop` ends an active or paused profile or a hold. A stopped profile shows MAIN MENU with the cursor on SELECT
-  PROFILE; a stopped hold or tuning run stays on BAKE/MANUAL MODE with BACK selected. With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
+  PROFILE; a stopped hold stays on BAKE/MANUAL MODE with BACK selected, and a stopped tuning run shows NOT SAVED on
+  AUTO TUNE. With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
   oven's OK button can acknowledge a latched stop. The UART interrupt recognizes a complete,
   clean `stop` even when replies or saves are pending. The main loop applies it at the start
   of its next pass. Any older queued start returns `# error: stopped`.
@@ -214,8 +226,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 - **All built-in profiles are marked UNTESTED on the screen and await qualification.** Their peak setpoints
   are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
   run, and only attended.
-- **Run the tuning before running any profile:** the serial command `tune`, from a cold oven (there is no menu entry),
-  and check that it replies `# tune saved`. The built-in heater model constants come from one heated run and may not
+- **Run the tuning before running any profile:** SETUP > AUTO TUNE (or the serial command `tune`), from a cold oven,
+  and check that it shows SAVED (serial replies `# tune saved`). The built-in heater model constants come from one heated run and may not
   fit your oven. With them, some simulated ovens stop a built-in profile with NO RISE although nothing is wrong. With
   ideal constants for each simulated oven (the values it was built from, not what `tune` fits), no simulated profile
   run started cold stopped that way.

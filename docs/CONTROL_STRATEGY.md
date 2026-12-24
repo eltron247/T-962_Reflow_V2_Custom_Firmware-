@@ -141,13 +141,13 @@ be a little narrow for such a log.
 
 ## The tuning run
 
-The serial command `tune` heats the oven through a fixed sequence, fits the five constants to what it did, and
-saves them. It needs about 8 minutes of running and up to 4 minutes more for the fit, with the door shut and
-nothing to watch for. There is no menu entry: the firmware had no room left for one.
+SETUP > AUTO TUNE, or the serial command `tune`, heats the oven through a fixed sequence, fits the five constants to
+what it did, and saves them. It needs about 8 minutes of running and up to 4 minutes more for the fit, with the door shut and
+nothing to watch for.
 
 It is refused while a run or hold is active, with a stop latched, with a probe or the cold junction faulty, or
 with either side at 40 C or more. `stop`, or the oven's OK button, ends it like any run, and nothing is saved.
-The screen shows `TUNING`; the periodic serial rows say `BAKE` with a set value of 140.
+The screen shows the AUTO TUNE page; the periodic serial rows say `BAKE` with a set value of 140.
 
 | Stage | Heat | Ends |
 | --- | --- | --- |
@@ -173,7 +173,7 @@ roughly 30 ms of the 250 ms cycle at 8 MHz, estimated from that count and not ti
 started meanwhile pauses the fit, and an edit open on the screen holds the save back. A stop that latches after the
 run, setting constants by hand, a factory reset or switching off discards it.
 
-The result goes to the serial port only:
+The result shows on the AUTO TUNE page and goes to the serial port:
 
     # tune old model element ... probe ... rate ... loss ... convected ...
     # tune new model element ... probe ... rate ... loss ... convected ...

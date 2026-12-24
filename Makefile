@@ -74,7 +74,7 @@ test: $(TESTS) build/host/oven build/host/hold_log build/fw.bin build-freeze/fw-
 		'python3 tests/test_image_marker.py STM32F103RBTX_FLASH.ld build/fw.bin build-freeze/fw-FREEZE-CHECK.bin' \
 		'python3 tests/test_t962.py build/host/oven'
 # Pictures of the real LCD buffer, for judging the look. Not a test and not part of make test.
-build/host/screens: tests/host/screens.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/host/*.h)
+build/host/screens: tests/host/screens.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Itests/host -IInc $(filter %.c,$^) $(HOST_LDFLAGS) -lm -o $@
 screens: build/host/screens

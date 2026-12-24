@@ -7,6 +7,9 @@
 #include "sensors.h"
 #include "settings.h"
 #include "supervisor.h"
+#include "tune.h"
+#include "../plant.h"
+#include "../tune_ovens.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -343,18 +346,23 @@ static void setup_values(unsigned high)
     settings_set_control_deadband_c_x10(high ? 300 : 5);
     settings_set_graph_temp_scale_extra_percent(high ? 100U : 0U);
     settings_set_graph_time_scale_extra_percent(high ? 100U : 0U);
+    settings_set_finish_beep(high ? SETTINGS_BEEP_MAX_DS : SETTINGS_BEEP_DEFAULT);
+    static const uint32_t widest[HEAT_CONSTANTS] = {45000000U, 40000000U, 5500000U, 15000U, 600000U};
+    if (high)
+        NEED(settings_set_heat_model(widest));
     app_refresh_settings_display();
     choose_setup();
     static const char *const rows[] = {
-        "units", "profile fan", "case fan", "left gain", "left offset", "right gain", "right offset",
-        "fan deadband", "graph temp", "graph time", "manual fan", "diagnostics", "factory reset", "back"
+        "units", "finish beep", "profile fan", "case fan", "left gain", "left offset", "right gain", "right offset",
+        "fan deadband", "graph temp", "graph time", "auto tune", "heater model", "manual fan", "diagnostics",
+        "factory reset", "back"
     };
     for (unsigned row = 0; row < sizeof rows / sizeof rows[0]; ++row) {
         char name[64];
         cycles(2);
         snprintf(name, sizeof name, "setup %s, %s", high ? "max" : "min", rows[row]);
         shot(name);
-        if (row < 10U) {
+        if (row < 11U) {
             tap(OK_START_Pin);
             cycles(2);
             snprintf(name, sizeof name, "setup %s, %s edited", high ? "max" : "min", rows[row]);
@@ -362,7 +370,7 @@ static void setup_values(unsigned high)
             tap(OK_START_Pin);
             cycles(2);
         }
-        if (row == 10U) {
+        if (row == 13U) {
             tap(OK_START_Pin);
             cycles(2);
             snprintf(name, sizeof name, "setup %s, %s on", high ? "max" : "min", rows[row]);
@@ -506,14 +514,210 @@ static void bake_warming(void)
     shot("bake, warming up");
 }
 
-static void tune(void)
+static void finish_beep_off(void)
+{
+    boot();
+    settings_set_finish_beep(SETTINGS_BEEP_OFF);
+    choose_setup();
+    tap(DOWN_Pin);
+    cycles(2);
+    shot("setup finish beep off");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("setup finish beep off, edited");
+}
+
+/* SETUP > AUTO TUNE, eleven rows down, and HEATER MODEL after it. */
+static void choose_tune(void) { choose_setup(); taps(DOWN_Pin, 11); tap(OK_START_Pin); }
+static void choose_model(void) { choose_setup(); taps(DOWN_Pin, 12); tap(OK_START_Pin); }
+
+static void tune_ready(void)
+{
+    boot();
+    choose_tune();
+    cycles(2);
+    shot("auto tune, ready");
+    tap(UP_Pin);
+    cycles(2);
+    shot("auto tune, ready, START chosen");
+}
+
+/* Every reason the panel can show. A bad sensor latches a stop on its third cycle, so it is read for one. */
+static void tune_refused(const char *name, int left_fail, int right_fail, int cj_fail, int cj_code, int c_x10,
+                         app_refusal_t why)
+{
+    boot();
+    choose_tune();
+    cycles(2);
+    readings(c_x10);
+    if (cj_code)
+        host_adc[6] = (uint16_t)cj_code;
+    host_adc_fail[0] = (uint8_t)left_fail;
+    host_adc_fail[2] = (uint8_t)right_fail;
+    host_adc_fail[6] = (uint8_t)cj_fail;
+    if (why == APP_START_TOO_HOT) {
+        sensors_filter_reset();
+        cycles(4);
+    } else
+        cycles(1);
+    NEED(app_tune_refusal() == why);
+    char full[64];
+    snprintf(full, sizeof full, "auto tune, %s", name);
+    shot(full);
+}
+
+static void tune_too_hot(void) { tune_refused("too hot", 0, 0, 0, 0, 800, APP_START_TOO_HOT); }
+static void tune_left(void) { tune_refused("left probe bad", 1, 0, 0, 0, 250, APP_START_LEFT_PROBE); }
+static void tune_right(void) { tune_refused("right probe bad", 0, 1, 0, 0, 250, APP_START_RIGHT_PROBE); }
+static void tune_cj_bad(void) { tune_refused("cold junction bad", 0, 0, 1, 0, 250, APP_START_CJ_INVALID); }
+static void tune_cj_hot(void) { tune_refused("cold junction hot", 0, 0, 0, 450, 250, APP_START_CJ_HOT); }
+
+static plant_t plant;
+
+/* AUTO TUNE on a simulated oven, started from the panel. */
+static void start_tune_on(unsigned view, float mains, int left_code)
+{
+    plant_reset(&plant, &OVENS[23], 1.0f, mains);
+    plant.view = &VIEWS[view];
+    plant_sample(&plant);
+    host_model_lost_off = 1;
+    app_init();
+    if (fahrenheit) {
+        settings_set_display_units_f(1);
+        app_refresh_settings_display();
+    }
+    plant.code[0] = left_code;
+    for (unsigned i = 0; i < 40U; ++i)
+        plant_cycle(&plant);
+    choose_tune(); /* The start screen has left by itself. */
+    for (unsigned i = 0; i < 4U; ++i)
+        plant_cycle(&plant);
+    tap(UP_Pin);
+    tap(OK_START_Pin);
+    NEED(app_get_status()->tuning);
+}
+
+static void tune_to_end(bool rough)
+{
+    for (unsigned k = 0; app_get_status()->tuning; ++k) {
+        if (rough) /* Both probes read a fifth low in every other 10 s: the fit comes out too rough. */
+            plant.gain[0] = plant.gain[1] = k / 40U % 2U ? 0.8f : 1.0f;
+        plant_cycle(&plant);
+        NEED(k < 4000U);
+    }
+}
+
+static void tune_fit(void)
+{
+    for (unsigned k = 0; tune_fitting(); ++k) {
+        plant_cycle(&plant);
+        NEED(k < 100000U);
+    }
+    for (unsigned i = 0; i < 8U; ++i)
+        plant_cycle(&plant);
+}
+
+static void tune_run(void)
+{
+    start_tune_on(12U, 1.0f, -1);
+    plant_cycle(&plant);
+    shot("auto tune, just started");
+    bool on = false, fan = false;
+    for (unsigned k = 0; app_get_status()->tuning; ++k) {
+        plant_cycle(&plant);
+        NEED(k < 4000U);
+        if (!on && app_get_status()->tuning && app_get_status()->heat_output_on && k > 100U) {
+            shot("auto tune, heating");
+            on = true;
+        }
+        if (!fan && app_get_status()->tuning && app_get_status()->control_fan_request) {
+            shot("auto tune, fan cooling");
+            fan = true;
+        }
+    }
+    NEED(on && fan);
+    shot("auto tune, fitting");
+    tune_fit();
+    NEED(tune_outcome(NULL) == TUNE_SAVED);
+    shot("auto tune, saved");
+}
+
+static void tune_rough(void)
+{
+    start_tune_on(12U, 1.0f, -1);
+    tune_to_end(true);
+    tune_fit();
+    NEED(tune_outcome(NULL) == TUNE_TOO_ROUGH);
+    shot("auto tune, too rough");
+}
+
+static void tune_stuck(void)
+{
+    start_tune_on(22U, 0.9f, 0);
+    tune_to_end(false);
+    tune_fit();
+    NEED(tune_outcome(NULL) == TUNE_PROBE_STUCK);
+    shot("auto tune, probe stuck");
+}
+
+static void tune_not_saved(void)
+{
+    start_tune_on(12U, 1.0f, -1);
+    tune_to_end(false);
+    host_flash_fail_erase = 1;
+    tune_fit();
+    NEED(tune_outcome(NULL) == TUNE_NOT_SAVED);
+    shot("auto tune, flash write failed");
+}
+
+static void tune_cut_short(void)
+{
+    start_tune_on(12U, 1.0f, -1);
+    for (unsigned i = 0; i < 200U; ++i)
+        plant_cycle(&plant);
+    tap(OK_START_Pin); /* STOP TUNE */
+    NEED(tune_outcome(NULL) == TUNE_CUT_SHORT);
+    shot("auto tune, cut short");
+}
+
+static void tune_serial(void)
 {
     boot();
     serial_line("\n");
     serial_line("tune\n");
     cycles(4);
-    NEED(app_get_status()->control_enabled);
-    shot("tune");
+    NEED(app_get_status()->tuning);
+    shot("auto tune, started by serial");
+}
+
+static void heater_model(void)
+{
+    boot();
+    choose_model();
+    cycles(2);
+    shot("heater model, built in");
+    tap(UP_Pin);
+    cycles(2);
+    shot("heater model, RESTORE chosen");
+}
+
+static void heater_model_widest(void)
+{
+    static const uint32_t widest[HEAT_CONSTANTS] = {45000000U, 40000000U, 5500000U, 15000U, 600000U};
+    boot();
+    NEED(app_save_heat_model(widest) == SETTINGS_SAVE_WRITTEN);
+    choose_model();
+    cycles(2);
+    shot("heater model, widest values");
+    tap(UP_Pin);
+    host_flash_fail_erase = 1;
+    tap(OK_START_Pin);
+    host_flash_fail_erase = 0;
+    cycles(2);
+    shot("heater model, not saved");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("heater model, restored");
 }
 
 static void latched_stop(void)
@@ -626,7 +830,21 @@ static const struct {
     {"bake", bake, true},
     {"bake, longest", bake_longest, true},
     {"bake, warming", bake_warming, true},
-    {"tune", tune, true},
+    {"finish beep off", finish_beep_off, true},
+    {"tune, ready", tune_ready, true},
+    {"tune, too hot", tune_too_hot, true},
+    {"tune, left", tune_left, true},
+    {"tune, right", tune_right, true},
+    {"tune, cj bad", tune_cj_bad, true},
+    {"tune, cj hot", tune_cj_hot, true},
+    {"tune, run", tune_run, true},
+    {"tune, rough", tune_rough, true},
+    {"tune, stuck", tune_stuck, true},
+    {"tune, not saved", tune_not_saved, true},
+    {"tune, cut short", tune_cut_short, true},
+    {"tune, serial", tune_serial, true},
+    {"heater model", heater_model, true},
+    {"heater model, widest", heater_model_widest, true},
     {"setup, low", setup_low, true},
     {"setup, high", setup_high, true},
     {"editor, steps", editor_steps, true},
