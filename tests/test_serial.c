@@ -1986,6 +1986,81 @@ static void serial_start_guards(void)
     CHECK(supervisor_stop()->cause == STOP_OVERTEMP && supervisor_stop()->ready);
 }
 
+/* Every reply `tune` can give, byte for byte, and which reason wins when there are two. */
+static void tune_refused(const char *reply)
+{
+    command("tune\n", reply);
+    serial_cycles(1);
+    CHECK(!app_get_status()->tuning && !control_get_status()->enabled && !output(HEAT_CTRL_Pin));
+}
+
+static void page_setup(const char *path);
+
+static void serial_tune_replies(void)
+{
+    ready();
+    command("tune\n", "# error: first line\n");
+    command("tune\nstop\n", "# error: stopped\n# ok\n");
+
+    const unsigned channels[] = {0, 2, 6};
+    const char *const errors[] = {"# error: invalid left probe\n", "# error: invalid right probe\n",
+                                  "# error: invalid cold junction\n"};
+    for (unsigned i = 0; i < 3U; ++i) {
+        host_adc_fail[channels[i]] = 1;
+        serial_cycles(1);
+        tune_refused(errors[i]);
+        host_adc_fail[channels[i]] = 0;
+        serial_cycles(1);
+    }
+    /* Both probes: the left is named. And the cold junction before either. A probe that stays bad latches a stop,
+     * so each pair is read once and then both are restored. */
+    static const struct { unsigned a, b, error; } pairs[] = {{0U, 2U, 0U}, {0U, 6U, 2U}, {2U, 6U, 2U}};
+    for (unsigned i = 0; i < 3U; ++i) {
+        host_adc_fail[pairs[i].a] = host_adc_fail[pairs[i].b] = 1;
+        serial_cycles(1);
+        tune_refused(errors[pairs[i].error]);
+        host_adc_fail[pairs[i].a] = host_adc_fail[pairs[i].b] = 0;
+        serial_cycles(1);
+    }
+    host_adc[6] = 450;
+    serial_cycles(1);
+    tune_refused("# error: cold junction too hot\n");
+
+    oven_temperature(410); /* Both sides over 40 C. */
+    serial_cycles(1);
+    tune_refused("# error: too hot\n");
+    oven_temperature(250);
+    host_adc[2] = host_adc[0] + 400U; /* The right side alone. */
+    sensors_filter_reset();
+    serial_cycles(1);
+    tune_refused("# error: too hot\n");
+    host_adc_fail[0] = 1; /* A bad probe wins over a warm one. */
+    serial_cycles(1);
+    tune_refused(errors[0]);
+    host_adc_fail[0] = 0;
+    oven_temperature(250);
+    serial_cycles(1);
+
+    GPIOC->ODR |= HEAT_CTRL_Pin; /* The heater pin high with no run. */
+    command("tune\n", "# error: running\n");
+    GPIOC->ODR &= ~HEAT_CTRL_Pin;
+    run_command("tune\n", "# tune\n# ok\n");
+    CHECK(app_get_status()->tuning);
+    command("tune\n", "# error: running\n");
+    run_command("stop\n", "# ok\n");
+    run_command("bake 150\n", "# bake 150 C no timer\n# ok\n");
+    command("tune\n", "# error: running\n");
+    run_command("stop\n", "# ok\n");
+
+    oven_temperature(2850);
+    serial_cycles(1);
+    CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
+    tune_refused("# error: stop OVERTEMP LEFT\n");
+
+    page_setup("so"); /* UNITS being edited. */
+    tune_refused("# error: editing\n");
+}
+
 /* "# ... unchanged 4.5 heated 3.0 ..." as tenths of a second. */
 static unsigned tenths_after(const char *name)
 {
@@ -3017,6 +3092,7 @@ int main(void)
                         serial_changes_under_run);
     failed |= test_case("latched STOP takes precedence over a queued serial redraw", write_stop_precedence);
     failed |= test_case("serial heat grammar, first line, idle, sensors and latched stop", serial_start_guards);
+    failed |= test_case("every serial reply of tune, byte for byte, and which reason wins", serial_tune_replies);
     failed |= test_case("serial bake target, countdown and override cleanup", serial_bake_target);
     failed |= test_case("model: list, set all five or none, default, refused during a run", model_commands);
     failed |= test_case("serial bake supervisor deadlines with and without seconds", serial_bake_limits);
