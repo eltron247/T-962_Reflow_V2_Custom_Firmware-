@@ -201,7 +201,9 @@ typedef struct
 #define BUZZER_SHORT_MS 70U
 #define BUZZER_FINISHED_MS 300U
 #define BUZZER_GAP_MS 90U
-#define BUZZER_PREVIEW_LEAD_MS 60U /* Silence first, so that a preview does not run on from the one it replaces. */
+/* Silence before whatever takes over from a tune, so that it does not run on from the tune's beep. With the main
+ * loop's passes it is heard as 50 to 60 ms: a stop's alarm must not wait longer. */
+#define BUZZER_HANDOVER_MS 50U
 
 #define UI_GRAPH_MIN_C_X10       0
 #define UI_GRAPH_MIN_MAX_C_X10 1000
@@ -235,22 +237,33 @@ static bool ButtonRepeat(button_debounce_t *btn, uint32_t now_ms);
 static uint8_t buzzer_count;
 static uint16_t buzzer_on_ms;
 static bool buzzer_finish; /* The pattern playing is a finish beep of a chosen length, or a tune. */
-static uint32_t buzzer_start;
+static uint32_t buzzer_start;     /* When the pattern was asked for. */
+static uint32_t buzzer_from;      /* The tick it sounds from. */
+static bool buzzer_waiting;       /* It has not begun: it takes over from a tune, and silence comes first. */
 static const tune_t *buzzer_tune; /* NULL: no tune is playing. */
-static int buzzer_part;           /* A tune's: -1 the lead, then even a beep and odd the gap after it. */
+static int buzzer_part;           /* A tune's: even a beep and odd the gap after it. */
 static uint32_t buzzer_edge;      /* The tick that ends the part. */
+static bool buzzer_cut;           /* A tune ended at buzzer_cut_ms, and the silence after it may not be over. */
+static uint32_t buzzer_cut_ms;
 static stop_cause_t displayed_stop;
 static bool stop_ready;
 static uint32_t stop_beep_ms;
 
 static void Buzzer_Play(uint8_t count, uint16_t on_ms)
 {
+  uint32_t now_ms = HAL_GetTick();
+  /* A tune may have been ended by the key press that asks for this pattern, so the time is kept, not the tune. */
+  buzzer_cut = buzzer_tune != NULL || (buzzer_cut && now_ms - buzzer_cut_ms < BUZZER_HANDOVER_MS);
+  if (buzzer_tune != NULL)
+    buzzer_cut_ms = now_ms;
   buzzer_finish = false;
   buzzer_tune = NULL;
   buzzer_count = count;
   buzzer_on_ms = on_ms;
-  buzzer_start = HAL_GetTick();
-  board_buzzer_set(count != 0U);
+  buzzer_start = now_ms;
+  buzzer_waiting = buzzer_cut && count != 0U;
+  buzzer_from = buzzer_waiting ? buzzer_cut_ms + BUZZER_HANDOVER_MS : now_ms;
+  board_buzzer_set(count != 0U && !buzzer_waiting);
 }
 
 static void Buzzer_BeepCount(uint8_t count)
@@ -267,15 +280,13 @@ static uint32_t Buzzer_PartMs(const tune_t *tune, int part)
 
 /* A tune plays once. It counts as a beep of a chosen length: a new press ends it, and a key's own beep does not
  * overwrite it. */
-static void Buzzer_PlayTune(const tune_t *tune, uint32_t lead_ms)
+static void Buzzer_PlayTune(const tune_t *tune)
 {
-  Buzzer_Play(0U, 0U);
+  Buzzer_Play(1U, 0U);
   buzzer_finish = true;
-  buzzer_count = 1U;
   buzzer_tune = tune;
-  buzzer_part = lead_ms != 0U ? -1 : 0;
-  buzzer_edge = buzzer_start + (lead_ms != 0U ? lead_ms : Buzzer_PartMs(tune, 0));
-  board_buzzer_set(lead_ms == 0U);
+  buzzer_part = 0;
+  buzzer_edge = buzzer_from + Buzzer_PartMs(tune, 0);
 }
 
 /* The end of a profile or a timed bake, as the FINISH BEEP setting says. */
@@ -289,7 +300,7 @@ static void Buzzer_Finish(void)
     buzzer_finish = true;
   }
   else if (tune != NULL)
-    Buzzer_PlayTune(tune, 0U);
+    Buzzer_PlayTune(tune);
   else if (beep != SETTINGS_BEEP_OFF)
     Buzzer_Play(3U, BUZZER_FINISHED_MS);
 }
@@ -312,10 +323,20 @@ static void UI_ReportSave(settings_save_result_t result)
 
 static void Buzzer_Update(uint32_t now_ms)
 {
+  if (buzzer_waiting)
+  {
+    if ((int32_t)(now_ms - buzzer_from) < 0)
+      return;
+    /* Counted from this pass, so that the first beep is whole. */
+    buzzer_waiting = false;
+    buzzer_from = now_ms;
+    if (buzzer_tune != NULL)
+      buzzer_edge = now_ms + Buzzer_PartMs(buzzer_tune, 0);
+  }
   if (buzzer_tune != NULL)
   {
-    /* One part at most in a pass, so that a late one cannot skip a beep or a gap. Each part's end is counted from
-     * the one before and not from the pass, so a late pass does not stretch the tune. */
+    /* Each part's end is counted from the pass that starts it: no beep or gap is ever shorter than the table says,
+     * and a late pass stretches the tune. */
     if ((int32_t)(now_ms - buzzer_edge) >= 0)
     {
       if (++buzzer_part > 2 * (buzzer_tune->count - 1)) /* Past the last beep. */
@@ -323,12 +344,12 @@ static void Buzzer_Update(uint32_t now_ms)
         Buzzer_Play(0U, 0U);
         return;
       }
-      buzzer_edge += Buzzer_PartMs(buzzer_tune, buzzer_part);
+      buzzer_edge = now_ms + Buzzer_PartMs(buzzer_tune, buzzer_part);
     }
     board_buzzer_set(buzzer_part % 2 == 0);
     return;
   }
-  uint32_t elapsed = now_ms - buzzer_start;
+  uint32_t elapsed = now_ms - buzzer_from;
   uint32_t period = buzzer_on_ms + BUZZER_GAP_MS;
   if (elapsed / period >= buzzer_count)
     buzzer_count = 0U;
@@ -1147,6 +1168,8 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
   buzzer_count = 0U;
   buzzer_finish = false;
   buzzer_tune = NULL;
+  buzzer_waiting = false;
+  buzzer_cut = false;
   displayed_stop = STOP_NONE;
   if (factory_reset)
     UI_ReportSave(reset_result);
@@ -1678,14 +1701,14 @@ static void UI_AdjustFinishBeep(int steps)
   int at = from + steps;
   at = at < 0 ? 0 : at > last ? last : at;
   if (at == from)
-    return; /* A tune that is playing is not started again. */
+    return; /* Held at DEFAULT or 20.0S: nothing changes, and a stored number with no tune is kept. */
   tune = at >= 2 && at < 2 + tunes ? tunes_get((unsigned)(at - 2)) : NULL;
   settings_set_finish_beep((uint8_t)(tune != NULL ? (int)tune->number
                                      : at == 0    ? (int)SETTINGS_BEEP_DEFAULT
                                      : at == 1    ? (int)SETTINGS_BEEP_OFF
                                                   : at - 1 - tunes));
   if (tune != NULL)
-    Buzzer_PlayTune(tune, BUZZER_PREVIEW_LEAD_MS);
+    Buzzer_PlayTune(tune);
   else if (buzzer_tune != NULL)
     Buzzer_Play(0U, 0U);
 }

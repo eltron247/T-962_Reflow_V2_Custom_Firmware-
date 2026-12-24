@@ -1128,13 +1128,18 @@ static void builtin_preview_label(void)
 {
     static const uint8_t glyph_r[] = {0x7F,0x09,0x19,0x29,0x46,0};
 
+    /* Which built-ins have been run on an oven, in list order. The change that marks one tested says so here too. */
+    static const bool tested[] = {false, false, false, false, false};
+    _Static_assert(sizeof tested == PROFILE_BUILTIN_COUNT * sizeof tested[0], "one entry for each built-in");
+
     boot_app();
     tap(OK_START_Pin); /* SELECT PROFILE. */
     for (unsigned id = settings_get_last_profile_id(); id > 0; --id)
         tap(UP_Pin);
 
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
-        bool untested = profiles_marked_untested(id);
+        bool untested = !tested[id];
+        CHECK(profiles_marked_untested(id) == untested);
         CHECK(small_text(14, 9, "UNTESTED", false) == untested); /* Inside the graph, before it is chosen. */
         if (id == PROFILE_BUILTIN_SAC305_RAMP) /* The R of RAMP: the preview shows the whole name. */
             CHECK_BYTES(&host_lcd[0][42], glyph_r, sizeof glyph_r);

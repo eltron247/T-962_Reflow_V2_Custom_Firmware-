@@ -15,6 +15,9 @@
 
 /* A short beep that takes over from a finish beep on the pass the press registers: two passes of debounce first. */
 #define OVER_PASSES (SHORT_PASSES + 2U)
+/* The silence before what takes over from a tune: 50 ms. A stop's alarm may not wait longer than about 60 ms, which is
+ * itself the requirement. */
+#define HANDOVER_PASSES 5U
 
 /* The tunes as ruled, in the menu's order: each beep's length and the gap after it, in passes of 10 ms. */
 typedef struct { uint8_t number; const char *name; unsigned count; uint8_t beeps[19][2]; } ruled_t;
@@ -306,8 +309,10 @@ static void a_new_press_ends_a_long_finish_beep(void)
         unsigned own = !bake || pressed == OK_START_Pin ? SHORT_PASSES : 0U;
         if (!tune)
             CHECK(sounded(1U, 103U + own));
-        else /* ZELDA's first beep and gap, then the same into its second. */
-            CHECK(heard.count == 2U && heard.on[0] == 90U && heard.gap[0] == 6U && heard.on[1] == 103U - 96U + own);
+        else { /* ZELDA's first beep and gap, 7 passes of its second, and the key's beep after the silence. */
+            CHECK(heard.count == (own ? 3U : 2U) && heard.on[0] == 90U && heard.gap[0] == 6U && heard.on[1] == 103U - 96U);
+            CHECK(!own || (heard.gap[1] == HANDOVER_PASSES && heard.on[2] == own));
+        }
     }
 }
 
@@ -486,16 +491,44 @@ static void late_pass(uint32_t ms)
     hear();
 }
 
+/* One run of a tune in which the pass that was due to end part stall_in (even a beep, odd a gap) comes 74 ms late, as
+ * after a flash write. Every beep and gap is then timed on the simulated tick: none may be shorter than ruled. */
+static void a_late_pass_in(const ruled_t *tune, unsigned stall_in)
+{
+    late_pass(2000U); /* Past whatever the run before left. */
+    forget();
+    ui_run_finished(false);
+    uint32_t changed = host_tick;
+    bool on = true, stalled = false;
+    CHECK(TIM4->CCR4 != 0U);
+    for (unsigned part = 0, k = 0; part < 2U * tune->count - 1U; ++k) {
+        uint32_t length = 10U * tune->beeps[part / 2U][part % 2U];
+        bool stall = part == stall_in && !stalled && host_tick - changed + 10U >= length;
+        CHECK(k < 2000U); /* Only stops a hung test. */
+        late_pass(stall ? 84U : 10U);
+        stalled = stalled || stall;
+        if ((TIM4->CCR4 != 0U) == on)
+            continue;
+        if (host_tick - changed < length) {
+            fprintf(stderr, "%s, late in part %u: part %u lasted %u ms of %u\n", tune->name, stall_in, part,
+                    (unsigned)(host_tick - changed), (unsigned)length);
+            _exit(1);
+        }
+        on = !on;
+        changed = host_tick;
+        ++part;
+    }
+    CHECK(stalled);
+}
+
 static void late_passes_cost_no_beep(void)
 {
     boot();
     for (unsigned i = 0; i < RULED_COUNT; ++i) {
-        uint32_t length = 0;
-        for (unsigned k = 0; k < RULED[i].count; ++k)
-            length += 10U * (RULED[i].beeps[k][0] + RULED[i].beeps[k][1]);
         settings_set_finish_beep(RULED[i].number);
 
         /* Every pass longer than any beep or gap: each still has its own pass. */
+        late_pass(2000U);
         forget();
         ui_run_finished(false);
         hear();
@@ -505,18 +538,8 @@ static void late_passes_cost_no_beep(void)
         for (unsigned k = 0; k < heard.count; ++k)
             CHECK(heard.on[k] == 1U && (k + 1U == heard.count || heard.gap[k] == 1U));
 
-        /* Every fifth pass late by 75 ms. A tune's length is the requirement: on the simulated tick, it may end
-         * late by one such pass and no more, however many there were. */
-        forget();
-        ui_run_finished(false);
-        hear();
-        uint32_t start = host_tick;
-        for (unsigned k = 0; heard.count < RULED[i].count || TIM4->CCR4 != 0U; ++k) {
-            CHECK(k < 2000U); /* Only stops a hung test. */
-            late_pass(k % 5U == 4U ? 85U : 10U);
-        }
-        CHECK(heard.count == RULED[i].count);
-        CHECK(host_tick - start >= length && host_tick - start <= length + 85U);
+        for (unsigned part = 0; part < 2U * RULED[i].count - 1U; ++part)
+            a_late_pass_in(&RULED[i], part);
     }
 }
 
@@ -561,17 +584,36 @@ static void a_tune_changes_no_output_and_holds_up_nothing(void)
     }
 }
 
-/* The alarm sounds in full, and after it has been acknowledged a save and a finish tune sound as ever. */
-static void stop_and_recover(void)
+/* The last count pulses are short beeps, whole and apart: the first starts after the silence a handover has. */
+static bool ends_with_short_beeps(unsigned count)
 {
+    bool same = heard.count > count && heard.gap[heard.count - count - 1U] >= HANDOVER_PASSES;
+    for (unsigned i = heard.count - count; same && i < heard.count; ++i)
+        same = heard.on[i] == SHORT_PASSES;
+    if (!same) {
+        fprintf(stderr, "expected %u short beeps apart from what came before, heard %u:", count, heard.count);
+        for (unsigned i = 0; i < heard.count; ++i)
+            fprintf(stderr, " %u,%u", heard.on[i], heard.gap[i]);
+        fprintf(stderr, "\n");
+    }
+    return same;
+}
+
+/* The alarm sounds in full and apart from the tune it takes over from, and after it has been acknowledged a save and a
+ * finish tune sound as ever. */
+static void stop_and_recover(bool cuts_first_beep)
+{
+    forget(); /* One trace from here, across the handover. */
     host_adc_fail[6] = 1;
     for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
         CHECK(i < 1000U);
-        forget();
         pass();
     }
+    CHECK(TIM4->CCR4 == 0U); /* The tune is off at once. */
     passes(2000U);
-    CHECK(sounded(3U, SHORT_PASSES));
+    CHECK(ends_with_short_beeps(3U));
+    if (cuts_first_beep) /* The alarm landed in ZELDA's first beep, of 90 passes, and waited only for the silence. */
+        CHECK(heard.count == 4U && heard.on[0] < 90U && heard.gap[0] == HANDOVER_PASSES);
 
     host_adc_fail[6] = 0;
     for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
@@ -604,7 +646,7 @@ static void a_stop_during_a_finish_tune(void)
     bake_to_end();
     passes(20U);
     CHECK(TIM4->CCR4 != 0U);
-    stop_and_recover();
+    stop_and_recover(true);
 }
 
 static void a_stop_during_a_preview(void)
@@ -614,9 +656,9 @@ static void a_stop_during_a_preview(void)
     tap(OK_START_Pin);
     tap(UP_Pin);
     tap(UP_Pin); /* BEETHOVEN */
-    passes(10U);
+    passes(4U);
     CHECK(TIM4->CCR4 != 0U && settings_get()->finish_beep == 207U);
-    stop_and_recover();
+    stop_and_recover(false);
 }
 
 /* Passes until the buzzer sounds: a preview starts after a short silence. */
@@ -655,15 +697,17 @@ static void the_menu_steps_through_the_tunes_and_plays_them(void)
     passes(2000U);
     CHECK(row_names("ZELDA", true) && heard_tune(&RULED[R_ZELDA], 0U));
 
-    tap(DOWN_Pin); /* WM TELL. A step while it sounds plays TETRIS instead, after a gap. */
+    tap(DOWN_Pin); /* WM TELL */
+    tap(DOWN_Pin); /* TETRIS. A step while it sounds plays ROCK YOU instead, after the silence. */
     until_sounding();
     forget();
     tap(DOWN_Pin);
     passes(2000U);
-    CHECK(row_names("TETRIS", true) && heard.on[0] == 2U && heard.gap[0] == 6U);
-    CHECK(heard_tune(&RULED[R_TETRIS], 1U));
+    CHECK(row_names("ROCK YOU", true) && heard.on[0] == 2U && heard.gap[0] == HANDOVER_PASSES);
+    CHECK(heard_tune(&RULED[R_ROCK_YOU], 1U));
 
-    tap(UP_Pin); /* WM TELL, ZELDA, then a length, which ends it. */
+    tap(UP_Pin); /* TETRIS, WM TELL, ZELDA, then a length, which ends it. */
+    tap(UP_Pin);
     tap(UP_Pin);
     until_sounding();
     forget();
@@ -737,6 +781,17 @@ static void saving_ends_a_preview_and_beeps(void)
     CHECK(sounded(2U, SHORT_PASSES));
     settings_init();
     CHECK(settings_get()->finish_beep == 207U);
+
+    /* Pressed while a beep sounds: one trace across the handover, and the save's first beep stands apart. */
+    tap(OK_START_Pin);
+    tap(UP_Pin); /* COIN */
+    tap(UP_Pin); /* HAIRCUT, whose first beep is long. */
+    until_sounding();
+    forget();
+    tap(OK_START_Pin);
+    passes(2000U);
+    CHECK(heard.count == 3U && heard.on[0] == 2U && heard.gap[0] == HANDOVER_PASSES);
+    CHECK(ends_with_short_beeps(2U));
 }
 
 int main(void)

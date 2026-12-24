@@ -2960,6 +2960,12 @@ static void serial_finish_beep(void)
     command("setting 13 250\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 250\n# ok\n");
     command("setting 13 0\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0\n# ok\n");
     CHECK(settings_get()->finish_beep == SETTINGS_BEEP_DEFAULT);
+    command("setting 13 205\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 205\n# ok\n");
+    settings_init();
+    CHECK(settings_get()->finish_beep == 205U); /* TETRIS */
+    command("setting 13 230\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 230\n# ok\n");
+    settings_init();
+    CHECK(settings_get()->finish_beep == 230U); /* No tune has it: it is kept all the same. */
 }
 
 static void serial_changes_on_the_new_screens(void)
