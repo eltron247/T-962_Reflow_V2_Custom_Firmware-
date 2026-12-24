@@ -260,11 +260,12 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   the elements still hold heat. On some simulated ovens a side then coasts, with the heater off, more than 30 C above
   the highest temperature asked for, and the run stops with ABOVE SETPOINT.
 - The temperature shown is at the air sensors, not on the board.
-- The serial pins, PA9 (TX) and PA10 (RX), have not been confirmed on a real T-962 V2 board. Measure the
-  connector's voltage and isolation before connecting anything to it.
+- The serial pins, PA9 (TX) and PA10 (RX), work on one T-962 V2 board (connector P9). Measure the connector's voltage
+  and isolation before connecting anything to yours.
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
-  timing, the serial port, the sensors and calibration.
-- The model-based heat control has only run in simulation.
+  timing, the sensors and calibration.
+- The model-based heat control has run on one T-962 V2 only: with its preheat in the five built-in runs of
+  2026-12-24. The tuning run has run on that oven too.
 - The files under docs/, except CONTROL_STRATEGY.md and PROFILES.md, describe the original firmware and have not
   been updated. Where they differ, this file and the code are right.
 

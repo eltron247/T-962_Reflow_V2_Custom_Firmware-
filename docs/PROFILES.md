@@ -12,14 +12,17 @@ meant to be run before qualification.
 | SAC305 | 33 % | 208 C | 215 C |
 | SAC305 RAMP | 33 % | 207 C | 215 C |
 
-On SAC305 the hotter side reached 216 C, under the 217 C at which SAC305 melts.
+On SAC305 the hotter side showed 216 C, under the 217 C at which SAC305 melts. Custom profiles are untested whatever
+they hold, and the screen does not mark them.
 
-On this oven PROFILE FAN 100 % cooled the left side much faster than the right: in LOWTEMP SNBI's fall the sides came
-46 C apart by the display, 57 C uncorrected, against the 60 C limit. A gap over 60 C is an alert and not a stop when
-it opens while the unpulsed fan cools both falling sides, or within 10 s after it stops with no heat asked for since:
-the screen shows SIDES APART and the run goes on with the heater off until the sides are within 60 C again. It still
-stops if a side stops cooling under the fan, if the gap stops closing once the fan is off, or if a raw reading stays
-unchanged for 15 s; the README has the conditions.
+On this oven PROFILE FAN 100 % cooled the left side much faster than the right: in the cooling at the end of LOWTEMP
+SNBI the sides came 46 C apart by the display (44.8 C during the run, 46.3 C a few seconds after it ended), 57 C
+uncorrected, against the 60 C limit. The side-gap alert was added after these runs: firmware 6367d72 did not have it,
+and it has not run on an oven. With it, a gap over 60 C is an alert and not a stop when it opens while the unpulsed
+fan cools both falling sides, or within 10 s after it stops with no heat asked for since: the screen shows SIDES APART
+and the run goes on with the heater off until the sides are within 60 C again. It still stops if a side stops cooling
+under the fan, if the gap stops closing once the fan is off, or if a raw reading stays unchanged for 15 s; the README
+has the conditions.
 
 ## What the numbers mean
 

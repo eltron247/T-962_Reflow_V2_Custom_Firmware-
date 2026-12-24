@@ -363,6 +363,6 @@ No stop can see two probes that both read low, and the run then heats the oven f
 - The model takes every cycle to be 250 ms. The real one is a few milliseconds longer; the drift absorbs that.
 - The model has no thermal mass in the walls or the board. It learns their effect as drift.
 - With the built-in constants a reflow peak comes in several degrees under its target on many ovens.
-- Preheat and the tuning run have run only in simulation.
+- Preheat (in the five built-in runs of 2026-12-24) and the tuning run have run on one oven only.
 - The fit's progress and result are not shown on the oven's screen; switching off before the last serial line
   loses the fit.
