@@ -1,5 +1,5 @@
 /* Every screen, cursor and edit state the three buttons can reach, and every way of pressing them there: heat starts
- * only from RUN on MAIN MENU, START on BAKE/MANUAL MODE and RESUME, on a fresh OK past its guard.
+ * only from RUN on MAIN MENU, START on BAKE/MANUAL MODE, START on AUTO TUNE and RESUME, on a fresh OK past its guard.
  *
  * Then, in each of those states, everything that can change the screen without a key, with and without a press under
  * way as it lands: the press never acts on the new screen.
@@ -10,31 +10,35 @@
 #include "../Src/ui.c"
 #include "test.h"
 #include "screen.h"
+#include "plant.h"
+#include "tune_ovens.h"
 #include <sys/mman.h>
 
 enum {
     TAP_UP, TAP_DOWN, HOLD_UP, HOLD_DOWN, TAP_OK, HOLD_OK, DOUBLE_OK,
     CHORD, OK_WHILE_UP, OK_WHILE_DOWN, OK_WITH_BOTH, OK_THEN_UP, OK_THEN_DOWN,
-    LATCH_STOP, FINISH_RUN, PAUSE_GOES, ACTION_COUNT
+    LATCH_STOP, FINISH_RUN, PAUSE_GOES, FINISH_TUNE, FINISH_FIT, ACTION_COUNT
 };
 
 static const char *const action_names[ACTION_COUNT] = {
     "UP", "DOWN", "hold UP", "hold DOWN", "OK", "hold OK", "OK twice",
     "UP+DOWN", "OK with UP held", "OK with DOWN held", "OK with UP and DOWN held", "OK then UP", "OK then DOWN",
-    "cold junction fails", "the run finishes", "PAUSE is no longer offered"
+    "cold junction fails", "the run finishes", "PAUSE is no longer offered", "the tuning run finishes",
+    "the fit finishes"
 };
 
-/* The three places heat may start from on the panel, and a serial command. */
-typedef enum { NOWHERE, FROM_RUN, FROM_START, FROM_RESUME, FROM_SERIAL, SPOT_COUNT } spot_t;
+/* The four places heat may start from on the panel, and a serial command. */
+typedef enum { NOWHERE, FROM_RUN, FROM_START, FROM_RESUME, FROM_TUNE, FROM_SERIAL, SPOT_COUNT } spot_t;
 
 /* What changes the screen with no key. */
 typedef enum {
-    EV_STOP, EV_REFLOW, EV_BAKE, EV_SERIAL_STOP, EV_UNITS, EV_GRAPH, EV_SELECT, EV_RUN_END, EVENT_COUNT
+    EV_STOP, EV_REFLOW, EV_BAKE, EV_TUNE, EV_SERIAL_STOP, EV_UNITS, EV_GRAPH, EV_SELECT, EV_RUN_END, EV_TUNE_END,
+    EV_FIT_END, EVENT_COUNT
 } event_t;
 
 static const char *const event_names[EVENT_COUNT] = {
-    "latched stop", "serial reflow", "serial bake", "serial stop", "serial units", "serial graph scale",
-    "serial profile choice", "the run ends"
+    "latched stop", "serial reflow", "serial bake", "serial tune", "serial stop", "serial units",
+    "serial graph scale", "serial profile choice", "the run ends", "the tuning run ends", "the fit ends"
 };
 
 typedef struct {
@@ -49,6 +53,7 @@ typedef struct {
     unsigned states, starts[SPOT_COUNT];
     unsigned pages, setup_rows, setup_edits, editor_fields, editor_entered, run_items, run_edits, profile_items;
     unsigned stops;
+    unsigned tune_items, tune_views;
     unsigned changed[EVENT_COUNT]; /* States where this event changed the screen. */
     unsigned paused_stops; /* Runs of a stop arriving while a profile was paused. */
     /* What the event alone did, for the runs with a press under way to match. */
@@ -123,6 +128,37 @@ static void passes(unsigned ms)
         pass();
 }
 
+/* The walk's own oven cannot take a tuning run to its end; a simulated one does, a control cycle at a time. */
+static plant_t tuned;
+
+static void start_tuning_oven(void)
+{
+    plant_reset(&tuned, &OVENS[23], 1.0f, 1.0f);
+    tuned.view = &VIEWS[12];
+    plant_sample(&tuned);
+}
+
+static void tuning_cycle(void)
+{
+    plant_cycle(&tuned);
+    was_heating = heating();
+    while (host_usart_step() >= 0) {
+    }
+}
+
+/* Back to the walk's oven, at rest. */
+static void end_tuning_oven(void)
+{
+    host_adc[6] = 1992;
+    oven();
+}
+
+static bool fit_waits(void)
+{
+    return tune_fitting() && !control_get_status()->enabled && !profiles_get_status()->active &&
+           g_ui.edit_mode == UI_EDIT_NONE && supervisor_stop()->cause == STOP_NONE;
+}
+
 static void keys(uint16_t pins, bool down)
 {
     if (down)
@@ -144,6 +180,8 @@ static spot_t spot(void)
     if (g_ui.page == UI_PAGE_PROFILE_STATUS && g_ui.profile_item == UI_PROFILE_ITEM_PAUSE &&
         profiles_get_status()->paused)
         return FROM_RESUME;
+    if (g_ui.page == UI_PAGE_TUNE && g_ui.tune_view == UI_TUNE_READY && g_ui.tune_item == UI_TUNE_START)
+        return FROM_TUNE;
     return NOWHERE;
 }
 
@@ -213,6 +251,21 @@ static void perform(unsigned action)
         while (profiles_get_status()->active && profiles_can_pause(host_tick))
             pass();
         break;
+    case FINISH_TUNE:
+        start_tuning_oven();
+        for (unsigned i = 0; app_get_status()->tuning; ++i) {
+            EXPECT(i < 4000U); /* Only stops a hung test. */
+            tuning_cycle();
+        }
+        EXPECT(supervisor_stop()->cause == STOP_NONE);
+        end_tuning_oven();
+        break;
+    case FINISH_FIT:
+        for (unsigned i = 0; tune_fitting(); ++i) {
+            EXPECT(i < 200000U);
+            pass();
+        }
+        break;
     }
     passes(40U);
 }
@@ -226,6 +279,10 @@ static bool applies(unsigned action)
         return profiles_get_status()->active && !profiles_get_status()->paused;
     if (action == PAUSE_GOES)
         return profiles_get_status()->active && !profiles_get_status()->paused && profiles_can_pause(host_tick);
+    if (action == FINISH_TUNE)
+        return !stopped && app_get_status()->tuning;
+    if (action == FINISH_FIT)
+        return fit_waits();
     return true;
 }
 
@@ -260,6 +317,14 @@ static uint64_t state_key(void)
         cursor = g_ui.setup_item;
         walk->setup_rows |= 1U << cursor;
         walk->setup_edits |= editing << cursor;
+        if (ui_settings[cursor].ok == UI_OpenTune) /* What this row opens. */
+            more = UI_TuneView(app_get_status());
+        break;
+    case UI_PAGE_TUNE:
+        more = g_ui.tune_view;
+        cursor = g_ui.tune_item;
+        walk->tune_views |= 1U << more;
+        walk->tune_items |= 1U << cursor;
         break;
     case UI_PAGE_DIAG:
     case UI_PAGE_FACTORY_RESET:
@@ -334,7 +399,9 @@ static bool screen_changed(const seen_t *before, const seen_t *after)
 {
     bool graph = g_ui.page == UI_PAGE_SELECT || g_ui.page == UI_PAGE_RESULT;
     bool names = g_ui.page == UI_PAGE_SELECT || (g_ui.page == UI_PAGE_HOME && g_ui.menu_item == UI_MENU_RUN);
-    return before->key != after->key || before->stop != after->stop || before->active != after->active ||
+    /* On SETUP the key also tells apart what a row would open, which the screen does not show. */
+    uint64_t shown = g_ui.page == UI_PAGE_SETUP ? ~(0xffULL << 24) : ~0ULL;
+    return (before->key & shown) != (after->key & shown) || before->stop != after->stop || before->active != after->active ||
            before->holding != after->holding ||
            (names && (before->select_id != after->select_id || before->last_id != after->last_id)) ||
            (graph && memcmp(&before->settings, &after->settings, sizeof before->settings) != 0);
@@ -349,6 +416,7 @@ static void happen(event_t event, uint16_t pin, unsigned press_pass)
     case EV_STOP: host_adc_fail[6] = 1; break;
     case EV_REFLOW:
     case EV_BAKE:
+    case EV_TUNE:
         send("\n"); /* A heat command is taken only after a line end. */
         permit = FROM_SERIAL;
         break;
@@ -357,6 +425,7 @@ static void happen(event_t event, uint16_t pin, unsigned press_pass)
     switch (event) {
     case EV_REFLOW: snprintf(line, sizeof line, "reflow\n"); break;
     case EV_BAKE: snprintf(line, sizeof line, "bake 100 1\n"); break;
+    case EV_TUNE: snprintf(line, sizeof line, "tune\n"); break;
     case EV_SERIAL_STOP: snprintf(line, sizeof line, "stop\n"); break;
     case EV_UNITS: snprintf(line, sizeof line, "setting 4 %u\n", !settings_get()->display_units_f); break;
     case EV_GRAPH:
@@ -370,16 +439,34 @@ static void happen(event_t event, uint16_t pin, unsigned press_pass)
     for (const char *c = line; *c; ++c)
         host_usart_receive((uint8_t)*c, USART_SR_RXNE);
 
-    /* A serial command and a fault are in within a second; a run takes as long as its profile. */
-    unsigned limit = event == EV_RUN_END ? 200000U : 100U;
+    /* A serial command and a fault are in within a second; a run takes as long as its profile. The tuning run is
+     * stepped a control cycle at a time on its own oven. */
+    unsigned limit = event == EV_RUN_END || event == EV_FIT_END ? 200000U : event == EV_TUNE_END ? 4000U : 100U;
     unsigned changed_at = 0U;
+    if (event == EV_TUNE_END)
+        start_tuning_oven();
     for (unsigned i = 1U; i <= limit && !changed_at; ++i) {
         if (pin && i == press_pass)
             GPIOB->IDR &= ~pin;
-        pass();
+        if (event == EV_TUNE_END)
+            tuning_cycle();
+        else
+            pass();
         seen_t now = see();
-        if (event == EV_RUN_END ? !now.active : screen_changed(&before, &now))
+        if (event == EV_RUN_END     ? !now.active
+            : event == EV_TUNE_END  ? !app_get_status()->tuning
+            : event == EV_FIT_END   ? !tune_fitting()
+                                    : screen_changed(&before, &now))
             changed_at = i;
+    }
+    if (event == EV_TUNE_END)
+        end_tuning_oven();
+    /* A fit that ends behind another screen leaves presses there to act as usual. */
+    if (event == EV_FIT_END) {
+        EXPECT(changed_at);
+        seen_t now = see();
+        if (!screen_changed(&before, &now))
+            changed_at = 0U;
     }
     walk->change_pass = changed_at;
     passes(100U);
@@ -454,6 +541,8 @@ static void event_run(event_t event, uint16_t pin)
     }
     if (event == EV_STOP && before.paused)
         stop_while_paused();
+    if (event == EV_TUNE_END || event == EV_FIT_END)
+        EXPECT(after.stop == STOP_NONE && !after.holding && !heating());
 }
 
 static bool forked_event(event_t event, uint16_t pin, const char *key_name)
@@ -483,6 +572,10 @@ static void events_here(void)
             continue;
         if (event == EV_RUN_END && (!profiles_get_status()->active || profiles_get_status()->paused))
             continue;
+        if (event == EV_TUNE_END && (supervisor_stop()->cause != STOP_NONE || !app_get_status()->tuning))
+            continue;
+        if (event == EV_FIT_END && !fit_waits())
+            continue;
         if (!forked_event(event, 0U, "no key"))
             _exit(1);
         if (!walk->change_pass)
@@ -506,7 +599,14 @@ static void explore(void)
             bool ended = profiles_get_status()->active || control_get_status()->enabled ||
                          supervisor_stop()->cause != STOP_NONE;
             unsigned resets = host_resets;
+            uint8_t page = g_ui.page, view = g_ui.tune_view;
             perform(action);
+            /* However AUTO TUNE is arrived at, START is not under the cursor: unless UP or DOWN, pressed after,
+             * moved it. */
+            bool navigates = action != TAP_OK && action != HOLD_OK && action != DOUBLE_OK && action < LATCH_STOP;
+            if (!navigates && g_ui.page == UI_PAGE_TUNE && g_ui.tune_view == UI_TUNE_READY &&
+                (page != UI_PAGE_TUNE || view != UI_TUNE_READY))
+                EXPECT(g_ui.tune_item == UI_TUNE_BACK);
             /* After a run or an acknowledged stop the cursor is not left on RUN. */
             if (ended && !profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE &&
                 g_ui.page == UI_PAGE_HOME && action != TAP_UP && action != TAP_DOWN && action != HOLD_UP &&
@@ -560,14 +660,17 @@ static void the_walk_reaches_everything_and_starts_heat_only_where_it_may(void)
     CHECK(walk->profile_items == 15U); /* PAUSE, RESUME and ABORT, paused and not. */
     CHECK(walk->stops != 0U);
     CHECK(walk->paused_stops != 0U);
-    CHECK(walk->starts[FROM_RUN] && walk->starts[FROM_START] && walk->starts[FROM_RESUME] && walk->starts[FROM_SERIAL]);
+    CHECK(walk->tune_views == 15U && walk->tune_items == (1U << UI_TUNE_ITEM_COUNT) - 1U);
+    CHECK(walk->starts[FROM_RUN] && walk->starts[FROM_START] && walk->starts[FROM_RESUME] && walk->starts[FROM_TUNE] &&
+          walk->starts[FROM_SERIAL]);
     for (unsigned event = 0; event < EVENT_COUNT; ++event) {
         CHECK(walk->changed[event]);
         printf("heat walk: %s changed the screen in %u states\n", event_names[event], walk->changed[event]);
     }
     printf("heat walk: a stop arrived %u times on a paused run\n", walk->paused_stops);
-    printf("heat walk: %u states, heat started %u times from RUN, %u from START, %u from RESUME\n", walk->states,
-           walk->starts[FROM_RUN], walk->starts[FROM_START], walk->starts[FROM_RESUME]);
+    printf("heat walk: %u states, heat started %u times from RUN, %u from START, %u from RESUME, %u from AUTO TUNE\n",
+           walk->states, walk->starts[FROM_RUN], walk->starts[FROM_START], walk->starts[FROM_RESUME],
+           walk->starts[FROM_TUNE]);
     fflush(stdout);
 }
 
@@ -627,7 +730,8 @@ int main(void)
     walk = mmap(NULL, sizeof *walk, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (walk == MAP_FAILED)
         return 1;
-    int failed = test_case("from every screen, cursor and edit state heat starts only from RUN, START and RESUME",
+    int failed = test_case("from every screen, cursor and edit state heat starts only from RUN, START, AUTO TUNE's START "
+                           "and RESUME",
                            the_walk_reaches_everything_and_starts_heat_only_where_it_may);
     failed |= test_case("ABOVE SETPOINT after PAUSE mid-ramp shows the stop screen and leaves nothing to resume",
                         above_setpoint_while_paused);

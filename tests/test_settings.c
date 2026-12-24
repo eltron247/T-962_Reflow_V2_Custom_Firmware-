@@ -2168,8 +2168,8 @@ static void setup_two_presses(void)
             CHECK((storage_diag_has_run() != 0) == (item == SET_DIAG && press == 1));
             check_setup_records(&settings, &slots[0], flash);
         }
-        if (item == SET_RESET)
-            CHECK(setup_selected(SET_RESET)); /* BACK is what the confirm page offers first. */
+        if (item == SET_RESET || item == SET_AUTO_TUNE)
+            CHECK(setup_selected(item)); /* BACK is what the page it opens offers first. */
         if (item == SET_BACK)
             CHECK(setup_selected(SET_UNITS)); /* Out to MAIN MENU and in again. */
         for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {

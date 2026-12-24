@@ -10,6 +10,7 @@
 #include "storage.h"
 #include "supervisor.h"
 #include "temps.h"
+#include "tune.h"
 #include "main.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,8 +40,25 @@ typedef enum
   UI_PAGE_FACTORY_RESET,
   UI_PAGE_START, /* At power-on. */
   UI_PAGE_ABOUT,
+  UI_PAGE_TUNE, /* AUTO TUNE */
   UI_PAGE_COUNT
 } ui_page_t;
+
+/* What AUTO TUNE shows. It follows the tuning run and its fit, whoever started them. */
+typedef enum
+{
+  UI_TUNE_READY = 0, /* START, or why not */
+  UI_TUNE_RUNNING,
+  UI_TUNE_FITTING,
+  UI_TUNE_RESULT
+} ui_tune_view_t;
+
+typedef enum
+{
+  UI_TUNE_START = 0,
+  UI_TUNE_BACK,
+  UI_TUNE_ITEM_COUNT
+} ui_tune_item_t;
 
 /* The main menu's rows, top to bottom. */
 typedef enum
@@ -159,6 +177,10 @@ typedef struct
   bool ok_heat_blocked;
   bool redraw_pending;
   uint32_t start_ms; /* When the start screen appeared. */
+  uint8_t tune_view;
+  uint8_t tune_item;
+  bool tune_watch; /* A tuning run was shown and its result has not been left with OK. */
+  uint32_t tune_start_ms;
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -291,8 +313,10 @@ static void UI_DrawEditor(void);
 static void UI_DrawArrowBox(uint8_t y, bool up);
 static void UI_ShowMainMenu(ui_menu_item_t item);
 static void UI_ShowSelect(void);
+static void UI_ShowRun(bool reflow, bool started);
 static void UI_OpenDiag(void);
 static void UI_OpenReset(void);
+static void UI_OpenTune(void);
 static void UI_ToggleFan(void);
 static void UI_LeaveSetup(void);
 static void UI_ButtonsScreenChanged(bool up, bool down, bool ok, uint32_t now_ms);
@@ -917,6 +941,8 @@ static void LCD_DrawFreezeCheck(void)
   {
     if (g_ui.page == UI_PAGE_HOME)
       page = 1U;
+    else if (g_ui.page == UI_PAGE_TUNE)
+      page = 0U; /* Beside the short title: the page uses every row below it. */
     else if (g_ui.page == UI_PAGE_PROFILE_STATUS || g_ui.page == UI_PAGE_SELECT || g_ui.page == UI_PAGE_RESULT ||
              g_ui.page == UI_PAGE_START || g_ui.page == UI_PAGE_ABOUT)
       x = 36U;
@@ -1256,7 +1282,7 @@ static void UI_DrawEditButtons(void)
   UI_DrawBox(40U, 15U, true, "OK", "SAVE");
 }
 
-/* BAKE/MANUAL MODE: the manual hold, a serial bake and the tuning run, on one page. */
+/* BAKE/MANUAL MODE: the manual hold and a serial bake, on one page. */
 static void UI_DrawBakePage(const app_status_t *status)
 {
   uint16_t minutes = settings_get()->bake_minutes;
@@ -1264,7 +1290,7 @@ static void UI_DrawBakePage(const app_status_t *status)
   bool fahrenheit = status->display_units_f;
   char line[24], first[10], second[10];
 
-  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, status->tuning ? "AUTO TUNE" : "BAKE/MANUAL MODE");
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "BAKE/MANUAL MODE");
   UI_FormatTemp(first, sizeof first, true, status->control_target_display_x10, fahrenheit);
   snprintf(line, sizeof line, "SETPOINT %s", first);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
@@ -1276,7 +1302,7 @@ static void UI_DrawBakePage(const app_status_t *status)
 
   if (running)
   {
-    const char *state = status->tuning ? "TUNING" : "HOLD ACTIVE";
+    const char *state = "HOLD ACTIVE";
     if (status->bake_warming_up)
       state = "WARMING UP";
     else if (status->bake_remaining_s != 0U)
@@ -1307,7 +1333,7 @@ static void UI_DrawBakePage(const app_status_t *status)
   if (running)
   {
     g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
-    UI_DrawBox(22U, 15U, true, "STOP", status->tuning ? "TUNE" : NULL);
+    UI_DrawBox(22U, 15U, true, "STOP", NULL);
     return;
   }
   if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET)
@@ -1329,6 +1355,158 @@ static int16_t UI_DisplayDifference(int16_t c_x10)
   if (!settings_get()->display_units_f)
     return c_x10;
   return (int16_t)(((int32_t)c_x10 * 9 + (c_x10 < 0 ? -2 : 2)) / 5);
+}
+
+/* One of the five heater constants, held in millionths, rounded to the decimals worth showing. */
+static void UI_FormatModelValue(char *dst, size_t size, unsigned which, uint32_t millionths)
+{
+  static const uint32_t half[HEAT_CONSTANTS] = {500U, 500U, 50U, 0U, 500U};
+  static const uint8_t decimals[HEAT_CONSTANTS] = {3U, 3U, 4U, 6U, 3U};
+  uint32_t value = millionths + half[which];
+  int length = snprintf(dst, size, "%lu.%06lu", (unsigned long)(value / 1000000U), (unsigned long)(value % 1000000U));
+  dst[length - 6 + decimals[which]] = '\0';
+}
+
+/* The five constants, named, one to a text row, ending where the list ends. */
+static void UI_DrawModel(uint8_t page, const uint32_t model[HEAT_CONSTANTS])
+{
+  static const char *const names[HEAT_CONSTANTS] = {"ELEMENT S", "PROBE S", "RATE C/S", "LOSS /S", "CONVECTED"};
+  for (uint8_t i = 0U; i < HEAT_CONSTANTS; ++i)
+  {
+    char value[16];
+    UI_FormatModelValue(value, sizeof value, i, model[i]);
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, (uint8_t)(page + i), names[i]);
+    LCD_BufferWriteString(g_ui.lcd_back, (uint8_t)(UI_PLOT_RIGHT + 2U - 6U * strlen(value)), (uint8_t)(page + i),
+                          value);
+  }
+}
+
+static ui_tune_view_t UI_TuneView(const app_status_t *status)
+{
+  if (status->tuning)
+    return UI_TUNE_RUNNING;
+  if (tune_fitting())
+    return UI_TUNE_FITTING;
+  return g_ui.tune_watch && tune_outcome(NULL) != TUNE_NO_RESULT ? UI_TUNE_RESULT : UI_TUNE_READY;
+}
+
+/* The oven's temperature and each side's, on rows 3 and 4. */
+static void UI_DrawTuneTemps(const app_status_t *status)
+{
+  bool fahrenheit = status->display_units_f;
+  bool probes = (status->fault_bits & (FAULT_LEFT_SENSOR | FAULT_RIGHT_SENSOR)) !=
+                (FAULT_LEFT_SENSOR | FAULT_RIGHT_SENSOR);
+  char line[24], first[10], second[10];
+  UI_FormatTemp(first, sizeof first, probes, status->control_temp_display_x10, fahrenheit);
+  snprintf(line, sizeof line, "ACT %s", first);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, line);
+  UI_FormatTemp(first, sizeof first, (status->fault_bits & FAULT_LEFT_SENSOR) == 0U,
+                status->temps.left_display_x10, fahrenheit);
+  UI_FormatTemp(second, sizeof second, (status->fault_bits & FAULT_RIGHT_SENSOR) == 0U,
+                status->temps.right_display_x10, fahrenheit);
+  snprintf(line, sizeof line, "L %s R %s", first, second);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
+}
+
+static void UI_DrawTuneReady(const app_status_t *status)
+{
+  static const char *const reasons[] = {
+    [APP_START_STOPPED] = "STOP LATCHED",
+    [APP_START_RUNNING] = "A RUN IS ACTIVE",
+    [APP_START_CJ_INVALID] = "COLD JUNCTION BAD",
+    [APP_START_CJ_HOT] = "COLD JUNCTION HOT",
+    [APP_START_LEFT_PROBE] = "LEFT PROBE BAD",
+    [APP_START_RIGHT_PROBE] = "RIGHT PROBE BAD",
+    [APP_START_TOO_HOT] = "OVEN TOO HOT",
+  };
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, "FITS THE HEATER");
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "MODEL TO THIS OVEN");
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, "TAKES ABOUT 8 MIN");
+  app_refusal_t why = app_tune_refusal();
+  if (why == APP_START_OK)
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 5U, "READY");
+  else
+  {
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 5U, "CANNOT START:");
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, reasons[why]);
+  }
+  if (why == APP_START_TOO_HOT)
+  {
+    char line[24];
+    snprintf(line, sizeof line, "MUST BE UNDER %d%c",
+             UI_WholeDisplayTemp(TUNE_START_MAX_C_X10, status->display_units_f), status->display_units_f ? 'F' : 'C');
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, line);
+  }
+  UI_DrawBox(22U, 15U, g_ui.tune_item == (uint8_t)UI_TUNE_START, "START", NULL);
+  UI_DrawBox(40U, 15U, g_ui.tune_item == (uint8_t)UI_TUNE_BACK, "BACK", NULL);
+}
+
+static void UI_DrawTuneResult(const app_status_t *status)
+{
+  bool fahrenheit = status->display_units_f;
+  uint32_t found[HEAT_CONSTANTS];
+  tune_outcome_t outcome = tune_outcome(found);
+  bool saved = outcome == TUNE_SAVED;
+  bool kept = outcome == TUNE_TOO_ROUGH || outcome == TUNE_PROBE_STUCK;
+
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, saved ? "SAVED" : kept ? "KEPT OLD" : "NOT SAVED");
+  /* Whether the constants below are the ones the oven now uses. */
+  if (outcome != TUNE_CUT_SHORT)
+    LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth(saved ? "IN USE" : "NOT IN USE")), 9U,
+              saved ? "IN USE" : "NOT IN USE", false);
+
+  char line[24] = "NEW CONSTANTS:";
+  if (outcome == TUNE_TOO_ROUGH)
+  {
+    int limit = UI_DisplayDifference(TUNE_ACCEPT_C_X10);
+    snprintf(line, sizeof line, "ERROR OVER %d.%d%c", limit / 10, limit % 10, fahrenheit ? 'F' : 'C');
+  }
+  else if (outcome == TUNE_PROBE_STUCK)
+    snprintf(line, sizeof line, "A PROBE STUCK");
+  else if (outcome == TUNE_NOT_SAVED)
+    snprintf(line, sizeof line, "FLASH WRITE FAILED");
+  else if (outcome == TUNE_CUT_SHORT)
+    snprintf(line, sizeof line, "TUNE CUT SHORT");
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
+
+  if (outcome != TUNE_CUT_SHORT)
+    UI_DrawModel(3U, found);
+  UI_DrawBox(49U, 15U, true, "OK", "BACK");
+}
+
+static void UI_DrawTunePage(const app_status_t *status)
+{
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "AUTO TUNE");
+  switch ((ui_tune_view_t)g_ui.tune_view)
+  {
+    case UI_TUNE_RUNNING:
+    {
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, "MEASURING");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, status->heat_output_on ? "HEATER ON" :
+                            status->control_fan_request ? "FAN COOLING" : "HEATER OFF");
+      UI_DrawTuneTemps(status);
+      unsigned seconds = (unsigned)((HAL_GetTick() - g_ui.tune_start_ms) / 1000U);
+      char line[24];
+      snprintf(line, sizeof line, "ELAPSED %u:%02u", seconds / 60U % 100U, seconds % 60U);
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, "NEXT: FITTING");
+      UI_DrawBox(22U, 15U, true, "STOP", "TUNE");
+      break;
+    }
+    case UI_TUNE_FITTING:
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, "FITTING");
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, "HEATER OFF");
+      UI_DrawTuneTemps(status);
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "YOU MAY GO BACK");
+      UI_DrawBox(40U, 15U, true, "BACK", NULL);
+      break;
+    case UI_TUNE_RESULT:
+      UI_DrawTuneResult(status);
+      break;
+    default:
+      UI_DrawTuneReady(status);
+      break;
+  }
 }
 
 static void UI_ValueUnits(char *dst, size_t size)
@@ -1466,12 +1644,22 @@ static const ui_setting_t ui_settings[] = {
   {"FAN DEADBAND", UI_ValueDeadband, UI_AdjustDeadband, NULL, 4U, UI_PROBE_NONE},
   {"GRAPH TEMP", UI_ValueGraphTemp, UI_AdjustGraphTemp, NULL, 2U, UI_PROBE_NONE},
   {"GRAPH TIME", UI_ValueGraphTime, UI_AdjustGraphTime, NULL, 2U, UI_PROBE_NONE},
+  {"AUTO TUNE", NULL, NULL, UI_OpenTune, 0U, UI_PROBE_NONE},
   {"MANUAL FAN", UI_ValueFan, NULL, UI_ToggleFan, 0U, UI_PROBE_NONE},
   {"DIAGNOSTICS", NULL, NULL, UI_OpenDiag, 0U, UI_PROBE_NONE},
   {"FACTORY RESET", NULL, NULL, UI_OpenReset, 0U, UI_PROBE_NONE},
   {"BACK", NULL, NULL, UI_LeaveSetup, 0U, UI_PROBE_NONE},
 };
 #define UI_SETTING_COUNT ((uint8_t)(sizeof ui_settings / sizeof ui_settings[0]))
+
+/* The row whose OK does this, to put the cursor back on it. */
+static uint8_t UI_SettingIndex(void (*ok)(void))
+{
+  uint8_t item = 0U;
+  while (ui_settings[item].ok != ok)
+    ++item;
+  return item;
+}
 
 /* A row's value, ending where the list ends. A minus sign is three pixels wide, so that the longest value stays
  * clear of the longest name. DEFAULT would run into its name, so it is in the small font. */
@@ -1910,6 +2098,10 @@ static void UI_Render(void)
       UI_DrawAboutPage();
       break;
 
+    case UI_PAGE_TUNE:
+      UI_DrawTunePage(status);
+      break;
+
     default:
       break;
   }
@@ -1939,7 +2131,7 @@ static uint8_t UI_GetLockedPage(const app_status_t *status)
     return (uint8_t)UI_PAGE_PROFILE_STATUS;
   }
 
-  return (uint8_t)UI_PAGE_RUN;
+  return (uint8_t)(status->tuning ? UI_PAGE_TUNE : UI_PAGE_RUN);
 }
 
 static void UI_BeginSettingsEdit(void)
@@ -2061,6 +2253,29 @@ static void UI_OpenReset(void)
   Buzzer_BeepCount(1U);
 }
 
+/* AUTO TUNE, with the cursor on BACK: START is never where it lands. */
+static void UI_ShowTune(void)
+{
+  g_ui.page = (uint8_t)UI_PAGE_TUNE;
+  g_ui.tune_view = (uint8_t)UI_TuneView(app_get_status());
+  g_ui.tune_item = (uint8_t)UI_TUNE_BACK;
+}
+
+static void UI_OpenTune(void)
+{
+  UI_ShowTune();
+  Buzzer_BeepCount(1U);
+}
+
+/* The run ended, or the fit did, under the page. A press under way was aimed at what it showed before. */
+static void UI_SyncTune(const app_status_t *status)
+{
+  if (g_ui.page != (uint8_t)UI_PAGE_TUNE || (ui_tune_view_t)g_ui.tune_view == UI_TuneView(status))
+    return;
+  UI_ShowTune();
+  UI_RequestRedraw(true);
+}
+
 static void UI_ToggleFan(void)
 {
   app_toggle_fan_force();
@@ -2106,6 +2321,8 @@ static bool UI_IsGuardedOkAction(const app_status_t *status)
     case UI_PAGE_RUN:
       return g_ui.run_item == (uint8_t)UI_RUN_ITEM_START && g_ui.edit_mode == UI_EDIT_NONE &&
              status->control_enabled == 0U && status->heat_output_on == 0U;
+    case UI_PAGE_TUNE:
+      return g_ui.tune_view == (uint8_t)UI_TUNE_READY && g_ui.tune_item == (uint8_t)UI_TUNE_START;
     default:
       return false;
   }
@@ -2129,7 +2346,46 @@ void ui_run_finished(bool bake)
 void ui_tune_finished(void)
 {
   Buzzer_Play(3U, BUZZER_FINISHED_MS);
-  UI_ShowStoppedHold();
+  UI_ShowTune();
+  UI_RequestRedraw(true);
+}
+
+static void UI_LeaveTune(void)
+{
+  g_ui.page = (uint8_t)UI_PAGE_SETUP;
+  g_ui.setup_item = UI_SettingIndex(UI_OpenTune);
+  Buzzer_BeepCount(1U);
+}
+
+static void UI_TuneOk(uint32_t now_ms)
+{
+  switch ((ui_tune_view_t)g_ui.tune_view)
+  {
+    case UI_TUNE_RUNNING:
+      app_stop_hold(now_ms);
+      UI_ShowTune();
+      UI_RequestRedraw(true);
+      Buzzer_BeepCount(2U);
+      break;
+    case UI_TUNE_RESULT:
+      g_ui.tune_watch = false;
+      UI_LeaveTune();
+      break;
+    case UI_TUNE_FITTING:
+      UI_LeaveTune(); /* The fit carries on. */
+      break;
+    default:
+      if (g_ui.tune_item != (uint8_t)UI_TUNE_START)
+        UI_LeaveTune();
+      else if (app_start_tune(now_ms) != APP_START_OK)
+        Buzzer_BeepCount(3U); /* The page says why. */
+      else
+      {
+        UI_ShowRun(false, true);
+        Buzzer_BeepCount(2U);
+      }
+      break;
+  }
 }
 
 static void UI_AdjustManualHold(int direction, bool repeat)
@@ -2184,7 +2440,15 @@ static void UI_ShowRun(bool reflow, bool started)
 {
   if (started && buzzer_finish)
     Buzzer_Play(0U, 0U); /* A long finish beep does not go on into the next run. */
-  if (!reflow)
+  if (!reflow && started && app_get_status()->tuning)
+  {
+    g_ui.tune_watch = true;
+    g_ui.tune_start_ms = HAL_GetTick();
+    UI_ShowTune();
+  }
+  else if (!reflow && !started && g_ui.page == (uint8_t)UI_PAGE_TUNE)
+    UI_ShowTune(); /* A stopped tune stays, and shows what came of it. */
+  else if (!reflow)
   {
     g_ui.page = UI_PAGE_RUN;
     g_ui.run_item = started ? UI_RUN_ITEM_START : UI_RUN_ITEM_BACK;
@@ -2318,6 +2582,12 @@ static bool UI_Move(bool up, bool tap, uint16_t repeats)
         g_ui.setup_item = (uint8_t)((g_ui.setup_item + UI_SETTING_COUNT + next) % UI_SETTING_COUNT);
       return true;
 
+    case UI_PAGE_TUNE:
+      if (g_ui.tune_view != (uint8_t)UI_TUNE_READY)
+        return false; /* There is one button. */
+      g_ui.tune_item = (uint8_t)((g_ui.tune_item + 1U) % UI_TUNE_ITEM_COUNT);
+      return true;
+
     case UI_PAGE_DIAG:
     case UI_PAGE_FACTORY_RESET:
       g_ui.dialog_item = (uint8_t)((g_ui.dialog_item + 1U) % UI_DIALOG_COUNT);
@@ -2375,6 +2645,7 @@ void ui_task(uint32_t now_ms)
   }
 
   const app_status_t *status = app_get_status();
+  UI_SyncTune(status);
   /* Remember overlap from the first raw sample of OK through its debounce. */
   if (!g_ui.ok.stable_pressed && !g_ui.ok.last_sample_pressed)
     g_ui.ok_navigation_overlap = false;
@@ -2399,6 +2670,8 @@ void ui_task(uint32_t now_ms)
 
   if (nav_locked && g_ui.page != locked_page && g_ui.edit_mode == UI_EDIT_NONE)
   {
+    if (locked_page == (uint8_t)UI_PAGE_TUNE)
+      UI_ShowTune();
     g_ui.page = locked_page;
     if (g_ui.page == UI_PAGE_PROFILE_STATUS)
       render_live = true;
@@ -2627,6 +2900,11 @@ void ui_task(uint32_t now_ms)
           UI_ShowMainMenu((ui_menu_item_t)g_ui.menu_item);
           Buzzer_BeepCount(1U);
         }
+        UI_Render();
+        break;
+
+      case UI_PAGE_TUNE:
+        UI_TuneOk(now_ms);
         UI_Render();
         break;
 

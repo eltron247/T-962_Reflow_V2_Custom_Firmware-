@@ -799,7 +799,14 @@ static void an_open_edit_holds_the_save_back(void)
     send(&p, "\r\n");
     send(&p, "select profile 5\r\n"); /* The first custom slot, so that OK opens the custom list. */
     tuning_run(&p);
-    tap(OK_START_Pin); /* BACK, from the finished run's screen. */
+    tap(OK_START_Pin); /* BACK, from AUTO TUNE while it fits: to SETUP. */
+    CHECK(setup_selected(SET_AUTO_TUNE));
+    for (unsigned i = SET_AUTO_TUNE; i < SET_BACK; ++i)
+        tap(DOWN_Pin);
+    tap(OK_START_Pin); /* MAIN MENU, at SETUP. */
+    tap(DOWN_Pin);
+    tap(DOWN_Pin);
+    CHECK(main_menu(MENU_SELECT));
     tap(OK_START_Pin); /* Custom list. */
     tap(OK_START_Pin); /* RUN, EDIT, BACK. */
     tap(DOWN_Pin);

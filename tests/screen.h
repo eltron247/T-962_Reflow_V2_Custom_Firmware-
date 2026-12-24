@@ -211,7 +211,7 @@ static inline bool bake_running(void)
 
 /* SETUP's rows, top to bottom. */
 enum { SET_UNITS, SET_FINISH_BEEP, SET_PROFILE_FAN, SET_CASE_FAN, SET_LEFT_GAIN, SET_LEFT_OFFSET, SET_RIGHT_GAIN, SET_RIGHT_OFFSET,
-       SET_DEADBAND, SET_GRAPH_TEMP, SET_GRAPH_TIME, SET_MANUAL_FAN, SET_DIAG, SET_RESET, SET_BACK, SET_COUNT };
+       SET_DEADBAND, SET_GRAPH_TEMP, SET_GRAPH_TIME, SET_AUTO_TUNE, SET_MANUAL_FAN, SET_DIAG, SET_RESET, SET_BACK, SET_COUNT };
 #define SETUP_ROWS 5U
 
 /* The text row that shows item while item is selected. */
@@ -228,7 +228,7 @@ static inline bool setup_selected(unsigned item)
 {
     static const char *const labels[SET_COUNT] = {
         "UNITS", "FINISH BEEP", "PROFILE FAN", "CASE FAN", "LEFT GAIN", "LEFT OFFSET", "RIGHT GAIN", "RIGHT OFFSET",
-        "FAN DEADBAND", "GRAPH TEMP", "GRAPH TIME", "MANUAL FAN", "DIAGNOSTICS", "FACTORY RESET", "BACK"
+        "FAN DEADBAND", "GRAPH TEMP", "GRAPH TIME", "AUTO TUNE", "MANUAL FAN", "DIAGNOSTICS", "FACTORY RESET", "BACK"
     };
     unsigned at = setup_page(item);
     for (unsigned page = 1U; page <= SETUP_ROWS; ++page)
