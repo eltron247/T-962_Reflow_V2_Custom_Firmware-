@@ -1,7 +1,11 @@
-/* Run inside a checkout of 9295408: writes a settings image with that commit's own settings and storage code. */
+/* Run inside a checkout of an older commit by gen_settings_image.sh: writes the whole 4 KB store with that commit's
+ * own settings, profile and storage code, and prints it with the values that commit reads back from it.
+ * Usage: gen NAME COMMIT. HAS_MODEL is defined for a commit that stores the heater model. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "main.h"
+#include "profiles.h"
 #include "settings.h"
 #include "supervisor.h"
 #include "storage.h"
@@ -13,18 +17,49 @@ static const settings_data_t first = {
     .graph_temp_scale_extra_percent = 15, .graph_time_scale_extra_percent = 20,
     .case_fan_cj_setpoint_c_x10 = 400, .calib_left_offset_c_x10 = -7, .calib_right_offset_c_x10 = 9};
 
-int main(void)
+#ifdef HAS_MODEL
+static const uint32_t models[2][HEAT_CONSTANTS] = {
+    {20000000U, 12000000U, 3000000U, 900U, 100000U},
+    {31000000U, 6500000U, 2100000U, 3200U, 250000U},
+};
+#endif
+
+static const profile_t custom_steps = {
+    .name = "LEAD FREE BOARD 18", .kind = PROFILE_STEPS, .count = 3,
+    .values = {1500, 90, 1800, 120, 2450, 40}};
+static const profile_t custom_curve = {
+    .name = "my curve", .kind = PROFILE_CURVE, .count = 6, .values = {60, 120, 160, 205, 230, 180}};
+
+static void save_settings(const settings_data_t *data, unsigned generation)
 {
+    settings_restore(data);
+#ifdef HAS_MODEL
+    if (!settings_set_heat_model(models[generation]))
+        fprintf(stderr, "model %u refused\n", generation);
+#else
+    (void)generation;
+#endif
+    if (settings_save() != SETTINGS_SAVE_WRITTEN) {
+        fprintf(stderr, "settings save %u failed\n", generation);
+        exit(1);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3)
+        return 2;
+    const char *name = argv[1], *commit = argv[2];
+
     memset(host_flash, 0xff, sizeof host_flash);
     host_flash_reset_controller();
     host_tick = 0;
     if (supervisor_init(host_tick))
         fprintf(stderr, "supervisor init\n");
+
+    /* Two saves of each, so that both slots hold a record and the newer one has to win. */
     settings_init();
-    settings_restore(&first);
-    if (settings_save() != SETTINGS_SAVE_WRITTEN)
-        return 1;
-    /* A second save, so that both slots hold a record and the newer one has to win. */
+    save_settings(&first, 0);
     settings_data_t second = first;
     second.left_gain_x1000 = 1191;
     second.left_offset_c_x10 = 112;
@@ -34,33 +69,66 @@ int main(void)
     second.bake_minutes = 241;
     second.calib_left_offset_c_x10 = 18;
     second.calib_right_offset_c_x10 = -22;
-    settings_restore(&second);
-    if (settings_save() != SETTINGS_SAVE_WRITTEN || memcmp(settings_get(), &second, sizeof second) != 0)
-        return 1;
-    settings_init();
-    if (memcmp(settings_get(), &second, sizeof second) != 0) {
-        fprintf(stderr, "9295408 did not read back what it wrote\n");
+    save_settings(&second, 1);
+
+    profiles_init();
+    if (profiles_replace_slot(0, &custom_steps) != STORAGE_SAVE_WRITTEN ||
+        profiles_replace_slot(PROFILE_CUSTOM_SLOTS - 1U, &custom_curve) != STORAGE_SAVE_WRITTEN) {
+        fprintf(stderr, "profile save failed\n");
         return 1;
     }
-    printf("/* Written by tests/gen_settings_image.sh with the settings and storage code of commit 9295408: the whole\n"
-           " * settings flash after two saves. The values are the second save's. Do not edit. */\n");
-    printf("static const settings_data_t IMAGE_9295408_VALUES = {\n"
+
+    settings_init();
+    profiles_init();
+    if (memcmp(settings_get(), &second, sizeof second) != 0 ||
+        memcmp(profiles_get_by_id(PROFILE_BUILTIN_COUNT), &custom_steps, sizeof custom_steps) != 0 ||
+        memcmp(profiles_get_by_id(PROFILE_ID_COUNT - 1U), &custom_curve, sizeof custom_curve) != 0
+#ifdef HAS_MODEL
+        || memcmp(settings_get_heat_model(), models[1], sizeof models[1]) != 0
+#endif
+        ) {
+        fprintf(stderr, "%s did not read back what it wrote\n", commit);
+        return 1;
+    }
+
+    printf("/* Written by tests/gen_settings_image.sh with the settings, profile and storage code of commit\n"
+           " * %s: the whole 4 KB store after two saves of each record. The values are what that\n"
+           " * commit read back. Do not edit. */\n", commit);
+    printf("static const settings_data_t IMAGE_%s_VALUES = {\n"
            "    .left_gain_x1000 = %ld, .left_offset_c_x10 = %d, .bake_minutes = %u, .right_gain_x1000 = %ld,\n"
            "    .right_offset_c_x10 = %d, .hold_target_c_x10 = %d, .control_deadband_c_x10 = %d,\n"
            "    .control_cool_margin_c_x10 = %d, .display_units_f = %u, .profile_fan_duty_percent = %u,\n"
            "    .last_profile_id = %u, .graph_temp_scale_extra_percent = %u,\n"
            "    .graph_time_scale_extra_percent = %u, .case_fan_cj_setpoint_c_x10 = %d,\n"
            "    .calib_left_offset_c_x10 = %d, .calib_right_offset_c_x10 = %d};\n",
-           (long)second.left_gain_x1000, second.left_offset_c_x10, second.bake_minutes,
+           name, (long)second.left_gain_x1000, second.left_offset_c_x10, second.bake_minutes,
            (long)second.right_gain_x1000, second.right_offset_c_x10, second.hold_target_c_x10,
            second.control_deadband_c_x10, second.control_cool_margin_c_x10, second.display_units_f,
            second.profile_fan_duty_percent, second.last_profile_id, second.graph_temp_scale_extra_percent,
            second.graph_time_scale_extra_percent, second.case_fan_cj_setpoint_c_x10,
            second.calib_left_offset_c_x10, second.calib_right_offset_c_x10);
+#ifdef HAS_MODEL
+    printf("static const uint32_t IMAGE_%s_MODEL[%u] = {", name, (unsigned)HEAT_CONSTANTS);
+    for (unsigned i = 0; i < HEAT_CONSTANTS; ++i)
+        printf("%s%luU", i ? ", " : "", (unsigned long)settings_get_heat_model()[i]);
+    printf("};\n");
+#endif
+    printf("static const profile_t IMAGE_%s_SLOTS[%u] = {\n", name, (unsigned)PROFILE_CUSTOM_SLOTS);
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
+        const profile_t *slot = profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
+        printf("    {.name = \"%s\", .kind = %u, .count = %u,\n     .values = {", slot->name, slot->kind,
+               slot->count);
+        unsigned used = slot->count * (slot->kind == PROFILE_STEPS ? 2U : 1U);
+        for (unsigned j = 0; j < used; ++j)
+            printf("%s%u", j ? ", " : "", slot->values[j]);
+        printf("}},\n");
+    }
+    printf("};\n");
+
     size_t end = sizeof host_flash;
     while (end && host_flash[end - 1] == 0xff)
         --end;
-    printf("static const uint8_t IMAGE_9295408[%zu] = {", end); /* The rest of the flash is erased. */
+    printf("static const uint8_t IMAGE_%s[%zu] = {", name, end); /* The rest of the store is erased. */
     for (size_t i = 0; i < end; ++i)
         printf("%s0x%02x,", i % 16 ? " " : "\n    ", host_flash[i]);
     printf("\n};\n");
