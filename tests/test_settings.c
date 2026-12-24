@@ -6,6 +6,7 @@
 #include "supervisor.h"
 #include "ui.h"
 #include "test.h"
+#include "screen.h"
 #include "settings_9295408.h" /* Written by gen_settings_image.sh. */
 #include "settings_stage6.h"
 #include <setjmp.h>
@@ -1273,8 +1274,7 @@ static void run_named_slot_eight(void)
     CHECK(profiles_get_status()->active && profiles_get_status()->step_count == 1U);
     CHECK(strcmp(profiles_get_profile()->name, name) == 0);
     /* This low-temperature profile offers ABORT only during the run. */
-    static const uint8_t abort_selected[] = {0x81,0xee,0xee,0xee,0x81};
-    CHECK_BYTES(&host_lcd[6][96], abort_selected, sizeof abort_selected);
+    CHECK(run_abort(true) && run_pause(NULL, false));
     static char wire[512];
     unsigned used = 0;
     while (profiles_get_status()->active) {
@@ -1733,8 +1733,7 @@ static void editor_navigation_lock(void)
             app_toggle_heat_force(host_tick);
         step();
         if (run) {
-            static const uint8_t pause_selected[] = {0x80,0xf6,0xf6,0xf6,0xf9};
-            CHECK_BYTES(host_lcd[6], pause_selected, sizeof pause_selected);
+            CHECK(run_pause("PAUSE", true));
         } else {
             CHECK(host_lcd[6][0] != (uint8_t)~0x7f); /* No entered POINT field. */
         }

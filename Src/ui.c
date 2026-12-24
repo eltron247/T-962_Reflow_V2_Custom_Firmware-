@@ -134,6 +134,17 @@ typedef enum
   UI_EDIT_PROFILE
 } ui_edit_mode_t;
 
+/* What the graph in lcd_back was drawn from. It is redrawn only when this changes. */
+typedef struct
+{
+  uint8_t page; /* UI_PAGE_COUNT: no graph is there. */
+  uint8_t units_f;
+  uint8_t temp_scale;
+  uint8_t id;
+  int16_t start_c_x10;
+  uint16_t elapsed_ds;
+} ui_graph_key_t;
+
 typedef struct
 {
   char last_button[8];
@@ -156,8 +167,7 @@ typedef struct
   uint8_t run_item;
   uint8_t profile_item;
   bool profile_pause_visible;
-  bool live_graph_cached;
-  uint16_t live_graph_elapsed_ds;
+  ui_graph_key_t graph;
   uint8_t service_item;
   uint8_t factory_reset_item;
   uint8_t service_mode;
@@ -196,6 +206,20 @@ typedef struct
 #define UI_GRAPH_MIN_MAX_C_X10 1000
 #define UI_GRAPH_MAX_C_X10    3500
 #define UI_GRAPH_FIXED_MIN_MS 60000U
+
+/* The graph screens: name on row 0, the graph and its axes in columns 0 to 106, and a side column from column
+ * 109 that shows what the buttons do. Columns 107 and 108 are blank; a selected box also fills column 108, so
+ * that a five-letter word in it has a left edge. */
+#define UI_PLOT_LEFT   13U
+#define UI_PLOT_RIGHT  106U
+#define UI_PLOT_TOP    9U
+#define UI_PLOT_BOTTOM 55U
+#define UI_AXIS_X      12U
+#define UI_AXIS_Y      56U
+#define UI_SIDE_X      109U
+#define UI_FILL_X      (UI_SIDE_X - 1U)
+#define UI_SIDE_WIDTH  19U
+#define UI_TIME_LABEL_MIN_PX 16U /* Between time labels, so that they do not run together. */
 
 #define LCD_CONTROLLER_A    0x01U
 #define LCD_CONTROLLER_B    0x02U
@@ -272,6 +296,7 @@ static void LCD_BufferDrawLine(uint8_t buffer[8][128], uint8_t x0, uint8_t y0, u
 static void LCD_FlushFull(void);
 static void UI_DrawProfileGraph(uint8_t y_top, uint8_t y_bottom, uint32_t total_ms, int16_t start_c_x10);
 static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom);
+static int UI_WholeDisplayTemp(int16_t c_x10, bool fahrenheit);
 static void LCD_FlushDiff(void);
 
 static void FormatProbeTempLine(char *dst, const char *label, int16_t temp_x10, uint8_t units_f);
@@ -603,6 +628,88 @@ static void LCD_BufferSetPixel(uint8_t buffer[8][128], uint8_t x, uint8_t y)
   buffer[y >> 3U][x] |= (uint8_t)(1U << (y & 0x07U));
 }
 
+static void LCD_BufferClearPixel(uint8_t buffer[8][128], uint8_t x, uint8_t y)
+{
+  if (x < 128U && y < 64U)
+    buffer[y >> 3U][x] &= (uint8_t)~(1U << (y & 0x07U));
+}
+
+/* The small font, for the side column and the graph labels: 3 columns by 5 rows. Each octal digit is a row,
+ * the top one first, and 4 is its left column. */
+static uint16_t Font3x5_Glyph(char c)
+{
+  static const uint16_t digits[10] = {
+    075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316
+  };
+  static const uint16_t letters[26] = {
+    025755, 065656, 034443, 065556, 074647, 074644, 034553, 055755, 072227, 011152, 055655, 044447, 057755,
+    065555, 025552, 065644, 025563, 065655, 034216, 072222, 055557, 055552, 055775, 055255, 055222, 071247
+  };
+  if (c >= '0' && c <= '9')
+    return digits[c - '0'];
+  if (c >= 'A' && c <= 'Z')
+    return letters[c - 'A'];
+  switch (c)
+  {
+    case ' ': return 000000;
+    case ':': return 002020;
+    case '-': return 000700;
+    case '.': return 000002;
+    case '/': return 011244;
+    case '%': return 051245;
+    default:  return 071202; /* ? */
+  }
+}
+
+/* Small text, 4 pixels a character, at any height. Inverse clears the glyph out of a filled box. */
+static void LCD_Small(uint8_t x, uint8_t y, const char *s, bool inverse)
+{
+  for (; *s != '\0' && x <= 125U; ++s, x = (uint8_t)(x + 4U))
+  {
+    uint16_t glyph = Font3x5_Glyph(*s);
+    for (uint8_t row = 0U; row < 5U; ++row)
+      for (uint8_t col = 0U; col < 3U; ++col)
+        if ((glyph >> (3U * (4U - row) + 2U - col)) & 1U)
+        {
+          if (inverse)
+            LCD_BufferClearPixel(g_ui.lcd_back, x + col, y + row);
+          else
+            LCD_BufferSetPixel(g_ui.lcd_back, x + col, y + row);
+        }
+  }
+}
+
+static uint8_t LCD_SmallWidth(const char *s)
+{
+  size_t length = strlen(s);
+  return length ? (uint8_t)(4U * length - 1U) : 0U;
+}
+
+static void LCD_Fill(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1)
+{
+  for (uint8_t y = y0; y <= y1; ++y)
+    for (uint8_t x = x0; x <= x1; ++x)
+      LCD_BufferSetPixel(g_ui.lcd_back, x, y);
+}
+
+/* A button's box in the side column: filled when selected, otherwise a rule above and below. One or two lines. */
+static void UI_DrawBox(uint8_t y, uint8_t height, bool selected, const char *top, const char *bottom)
+{
+  uint8_t last = (uint8_t)(y + height - 1U);
+  uint8_t text_y = (uint8_t)(y + (height - (bottom != NULL ? 11U : 5U)) / 2U);
+  if (selected)
+    LCD_Fill(UI_FILL_X, y, 127U, last);
+  else
+  {
+    LCD_Fill(UI_SIDE_X, y, 127U, y);
+    LCD_Fill(UI_SIDE_X, last, 127U, last);
+  }
+  LCD_Small((uint8_t)(UI_SIDE_X + (UI_SIDE_WIDTH - LCD_SmallWidth(top)) / 2U), text_y, top, selected);
+  if (bottom != NULL)
+    LCD_Small((uint8_t)(UI_SIDE_X + (UI_SIDE_WIDTH - LCD_SmallWidth(bottom)) / 2U), text_y + 6U, bottom,
+              selected);
+}
+
 static int16_t UI_AbsI16(int16_t v)
 {
   return (v < 0) ? (int16_t)(-v) : v;
@@ -836,7 +943,64 @@ static void UI_LivePlotLine(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1, bool
   }
 }
 
-static void UI_DrawLiveGraph(const app_run_trace_t *trace)
+static uint8_t UI_PlotX(uint32_t ms, uint32_t total_ms)
+{
+  return (uint8_t)(UI_PLOT_LEFT + ms * (UI_PLOT_RIGHT - UI_PLOT_LEFT) / total_ms);
+}
+
+static uint8_t UI_PlotY(int16_t temp_c_x10, int16_t min_c_x10, int16_t max_c_x10)
+{
+  return UI_GraphY(temp_c_x10, min_c_x10, max_c_x10, UI_PLOT_TOP, UI_PLOT_BOTTOM);
+}
+
+/* Axes, temperature labels every 50 C or 100 F, time labels in minutes, a dot where two labels cross, and the
+ * unit in the bottom-left corner. */
+static void UI_DrawGraphFrame(int16_t min_c_x10, int16_t max_c_x10, uint32_t total_ms, bool fahrenheit)
+{
+  static const uint8_t minute_steps[] = {1U, 2U, 5U, 10U, 20U, 30U, 60U};
+  char tiny[12];
+  uint32_t step_ms = 60000U;
+  for (uint8_t i = 0U; i < sizeof minute_steps; ++i)
+  {
+    step_ms = minute_steps[i] * 60000U;
+    if (step_ms / 100U * (UI_PLOT_RIGHT - UI_PLOT_LEFT) / (total_ms / 100U + 1U) >= UI_TIME_LABEL_MIN_PX)
+      break;
+  }
+
+  LCD_BufferDrawLine(g_ui.lcd_back, UI_AXIS_X, 8U, UI_AXIS_X, UI_AXIS_Y);
+  LCD_BufferDrawLine(g_ui.lcd_back, UI_AXIS_X, UI_AXIS_Y, UI_PLOT_RIGHT, UI_AXIS_Y);
+  LCD_Small(0U, 58U, fahrenheit ? "F" : "C", false);
+
+  for (uint32_t ms = 0U; ms <= total_ms; ms += step_ms)
+  {
+    uint8_t x = UI_PlotX(ms, total_ms);
+    snprintf(tiny, sizeof tiny, "%u", (unsigned)(ms / 60000U));
+    int left = x - LCD_SmallWidth(tiny) / 2;
+    int limit = (int)UI_PLOT_RIGHT + 1 - LCD_SmallWidth(tiny);
+    if (left > limit)
+      left = limit;
+    LCD_BufferSetPixel(g_ui.lcd_back, x, UI_AXIS_Y + 1U);
+    LCD_Small((uint8_t)left, 58U, tiny, false);
+  }
+
+  int interval = fahrenheit ? 100 : 50;
+  int lowest = UI_WholeDisplayTemp(min_c_x10, fahrenheit);
+  int highest = UI_WholeDisplayTemp(max_c_x10, fahrenheit);
+  for (int value = lowest / interval * interval; value <= highest; value += interval)
+  {
+    int16_t c_x10 = (int16_t)(fahrenheit ? (value - 32) * 50 / 9 : value * 10);
+    if (c_x10 < min_c_x10 || c_x10 > max_c_x10)
+      continue;
+    uint8_t y = UI_PlotY(c_x10, min_c_x10, max_c_x10);
+    snprintf(tiny, sizeof tiny, "%d", value);
+    LCD_Small((uint8_t)(UI_AXIS_X - 1U - LCD_SmallWidth(tiny)), (uint8_t)(y < 10U ? 8U : y - 2U), tiny, false);
+    LCD_BufferSetPixel(g_ui.lcd_back, UI_AXIS_X - 1U, y);
+    for (uint32_t ms = step_ms; ms <= total_ms; ms += step_ms)
+      LCD_BufferSetPixel(g_ui.lcd_back, UI_PlotX(ms, total_ms), y);
+  }
+}
+
+static void UI_DrawLiveGraph(const app_run_trace_t *trace, bool fahrenheit)
 {
   const profile_t *profile = profiles_get_profile();
   int16_t start = profiles_get_status()->start_c_x10;
@@ -850,14 +1014,15 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace)
   uint32_t total = now + remaining;
   if (total == 0U)
     total = 1U;
+  UI_DrawGraphFrame(min_c_x10, max_c_x10, total, fahrenheit);
 
   uint8_t last_x = 0U, last_aim_y = 0U, last_measured_y = 0U;
   bool have_measured = false;
   for (uint16_t i = 0; i <= trace->live_count; ++i)
   {
     const app_live_sample_t *sample = i < trace->live_count ? &trace->live[i] : &trace->live_latest;
-    uint8_t x = sample->elapsed_ds * 12700U / total;
-    uint8_t y = UI_GraphY(sample->aim_c_x10, min_c_x10, max_c_x10, 0U, 39U);
+    uint8_t x = UI_PlotX(sample->elapsed_ds * 100U, total);
+    uint8_t y = UI_PlotY(sample->aim_c_x10, min_c_x10, max_c_x10);
     if (i == 0U)
       LCD_BufferSetPixel(g_ui.lcd_back, x, y);
     else
@@ -866,7 +1031,7 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace)
 
     if (sample->measured_c_x10 != INT16_MIN)
     {
-      y = UI_GraphY(sample->measured_c_x10, min_c_x10, max_c_x10, 0U, 39U);
+      y = UI_PlotY(sample->measured_c_x10, min_c_x10, max_c_x10);
       if (have_measured)
         UI_LivePlotLine(last_x, last_measured_y, x, y, false);
       else
@@ -881,8 +1046,8 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace)
    * look-ahead aim and the nominal curve can differ at this boundary. */
   if (remaining != 0U)
   {
-    last_aim_y = UI_GraphY(profiles_get_curve_target_c_x10(profile, trace->live_profile_ms, start),
-                          min_c_x10, max_c_x10, 0U, 39U);
+    last_aim_y = UI_PlotY(profiles_get_curve_target_c_x10(profile, trace->live_profile_ms, start),
+                         min_c_x10, max_c_x10);
     uint32_t end_ms = 0U;
     uint8_t segments = profiles_segment_count(profile);
     for (uint8_t i = 0; i < segments; ++i)
@@ -891,8 +1056,8 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace)
       end_ms += segment.duration_ms;
       if (end_ms <= trace->live_profile_ms)
         continue;
-      uint8_t x = (now + end_ms - trace->live_profile_ms) * 127U / total;
-      uint8_t y = UI_GraphY(segment.target_c_x10, min_c_x10, max_c_x10, 0U, 39U);
+      uint8_t x = UI_PlotX(now + end_ms - trace->live_profile_ms, total);
+      uint8_t y = UI_PlotY(segment.target_c_x10, min_c_x10, max_c_x10);
       UI_LivePlotLine(last_x, last_aim_y, x, y, true);
       last_x = x;
       last_aim_y = y;
@@ -990,8 +1155,8 @@ static void UI_DrawActualGraph(uint8_t y_top, uint8_t y_bottom)
 #ifdef FREEZE_CHECK
 static void LCD_DrawFreezeCheck(void)
 {
-  /* Leave columns 0 through 53 free for the longest save message. */
-  LCD_BufferWriteString(g_ui.lcd_back, 56U, 7U, "FREEZE CHECK");
+  /* Leave columns 0 through 53 free for the longest save message, and a graph screen's side column free. */
+  LCD_BufferWriteString(g_ui.lcd_back, g_ui.page == UI_PAGE_PROFILE_STATUS ? 36U : 56U, 7U, "FREEZE CHECK");
 }
 #endif
 
@@ -1320,6 +1485,7 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
     g_ui.ok.last_sample_pressed = 1U;
   }
   g_ui.page = (uint8_t)UI_PAGE_HOME;
+  g_ui.graph.page = UI_PAGE_COUNT;
   uint8_t id = settings_get_last_profile_id();
   if (profiles_select_id(id))
   {
@@ -1715,7 +1881,7 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
   };
 
   g_ui.save_message = NULL;
-  g_ui.live_graph_cached = false;
+  g_ui.graph.page = UI_PAGE_COUNT;
   LCD_BufferClear(g_ui.lcd_back);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U,
                         stop->cause == STOP_STUCK ? "STOP - UNPLUG" : "STOP");
@@ -1726,6 +1892,72 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
   LCD_FlushDiff();
 }
 
+/* True when lcd_back already holds this graph. Otherwise its area is cleared for drawing. */
+static bool UI_KeepGraph(const ui_graph_key_t *key)
+{
+  const ui_graph_key_t *drawn = &g_ui.graph;
+  if (drawn->page == key->page && drawn->units_f == key->units_f && drawn->temp_scale == key->temp_scale &&
+      drawn->id == key->id && drawn->start_c_x10 == key->start_c_x10 && drawn->elapsed_ds == key->elapsed_ds)
+    return true;
+  g_ui.graph = *key;
+  for (uint8_t page = 1U; page < 8U; ++page)
+    memset(g_ui.lcd_back[page], 0, UI_PLOT_RIGHT + 1U);
+  return false;
+}
+
+/* A side column temperature, three characters of the main font. */
+static void UI_SideValue(uint8_t page, bool valid, int value)
+{
+  char line[8] = " --";
+  if (valid)
+    snprintf(line, sizeof line, "%3d", value > 999 ? 999 : value < -99 ? -99 : value);
+  LCD_BufferWriteString(g_ui.lcd_back, UI_SIDE_X + 1U, page, line);
+}
+
+static void UI_DrawRunPage(const app_status_t *status)
+{
+  const app_run_trace_t *trace = app_get_run_trace();
+  bool fahrenheit = status->display_units_f;
+
+  const ui_graph_key_t key = {
+    .page = UI_PAGE_PROFILE_STATUS,
+    .units_f = fahrenheit,
+    .temp_scale = settings_get_graph_temp_scale_extra_percent(),
+    .elapsed_ds = trace->live_latest.elapsed_ds,
+  };
+  if (!UI_KeepGraph(&key))
+    UI_DrawLiveGraph(trace, fahrenheit);
+
+  if (status->profile_paused)
+    LCD_BufferWriteName(0U, 0U, "PAUSED");
+  else if (profiles_get_status()->preheating)
+    LCD_BufferWriteName(0U, 0U, "PREHEAT");
+  else
+    LCD_BufferWriteName(0U, 0U, profiles_get_profile()->name);
+
+  char tiny[12];
+  LCD_Small(UI_SIDE_X, 1U, fahrenheit ? "SET F" : "SET C", false);
+  UI_SideValue(1U, true, UI_WholeDisplayTemp(trace->live_latest.aim_c_x10, fahrenheit));
+  LCD_Small(UI_SIDE_X, 17U, fahrenheit ? "ACT F" : "ACT C", false);
+  bool measured = trace->live_latest.measured_c_x10 != INT16_MIN;
+  UI_SideValue(3U, measured,
+               measured ? UI_WholeDisplayTemp(trace->live_latest.measured_c_x10, fahrenheit) : 0);
+  uint32_t seconds = (trace->nominal_duration_ms - trace->live_profile_ms + 999U) / 1000U;
+  if (seconds > 5999U)
+    seconds = 5999U; /* 99:59 fills the column; the longest profile is 80 minutes. */
+  snprintf(tiny, sizeof tiny, "%u:%02u", (unsigned)(seconds / 60U), (unsigned)(seconds % 60U));
+  LCD_Small((uint8_t)(UI_SIDE_X + (UI_SIDE_WIDTH - LCD_SmallWidth(tiny)) / 2U), 33U, tiny, false);
+
+  g_ui.profile_pause_visible = status->profile_paused || profiles_can_pause(HAL_GetTick());
+  if (!g_ui.profile_pause_visible)
+    g_ui.profile_item = UI_PROFILE_ITEM_BACK;
+  else if (status->profile_paused)
+    UI_DrawBox(40U, 13U, g_ui.profile_item == UI_PROFILE_ITEM_START, "RE-", "SUME");
+  else
+    UI_DrawBox(40U, 13U, g_ui.profile_item == UI_PROFILE_ITEM_START, "PAUSE", NULL);
+  UI_DrawBox(55U, 9U, g_ui.profile_item == UI_PROFILE_ITEM_BACK, "ABORT", NULL);
+}
+
 static void UI_Render(void)
 {
   g_ui.redraw_pending = false;
@@ -1733,11 +1965,16 @@ static void UI_Render(void)
   const app_status_t *status = app_get_status();
   const settings_data_t *settings = settings_get();
 
-  if (g_ui.page == UI_PAGE_PROFILE_STATUS && g_ui.live_graph_cached)
-    memset(g_ui.lcd_back[5], 0, 3U * 128U);
+  if (g_ui.page == UI_PAGE_PROFILE_STATUS)
+  {
+    /* A graph screen keeps its graph; the name row and the side column are drawn afresh. */
+    memset(g_ui.lcd_back[0], 0, 128U);
+    for (uint8_t page = 1U; page < 8U; ++page)
+      memset(&g_ui.lcd_back[page][UI_PLOT_RIGHT + 1U], 0, 127U - UI_PLOT_RIGHT);
+  }
   else
   {
-    g_ui.live_graph_cached = false;
+    g_ui.graph.page = UI_PAGE_COUNT;
     LCD_BufferClear(g_ui.lcd_back);
   }
 
@@ -2109,40 +2346,8 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_PROFILE_STATUS:
-    {
-      const app_run_trace_t *trace = app_get_run_trace();
-      if (!g_ui.live_graph_cached || g_ui.live_graph_elapsed_ds != trace->live_latest.elapsed_ds)
-      {
-        memset(g_ui.lcd_back, 0, 5U * 128U);
-        UI_DrawLiveGraph(trace);
-        g_ui.live_graph_elapsed_ds = trace->live_latest.elapsed_ds;
-        g_ui.live_graph_cached = true;
-      }
-
-      bool fahrenheit = status->display_units_f;
-      char actual[8] = "--";
-      if (trace->live_latest.measured_c_x10 != INT16_MIN)
-        snprintf(actual, sizeof actual, "%d", UI_WholeDisplayTemp(trace->live_latest.measured_c_x10, fahrenheit));
-      uint32_t seconds = (trace->nominal_duration_ms - trace->live_profile_ms + 999U) / 1000U;
-      snprintf(line, sizeof line, "%s/%d%c %lu:%02lu", actual,
-               UI_WholeDisplayTemp(trace->live_latest.aim_c_x10, fahrenheit), fahrenheit ? 'F' : 'C',
-               (unsigned long)(seconds / 60U), (unsigned long)(seconds % 60U));
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 5U, line);
-
-      g_ui.profile_pause_visible = status->profile_paused || profiles_can_pause(HAL_GetTick());
-      if (g_ui.profile_pause_visible)
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, status->profile_paused ? "RESUME" : "PAUSE");
-      else
-        g_ui.profile_item = UI_PROFILE_ITEM_BACK;
-      LCD_BufferWriteString(g_ui.lcd_back, 96U, 6U, "ABORT");
-      if (profiles_get_status()->preheating)
-        LCD_BufferWriteString(g_ui.lcd_back, 45U, 6U, "PREHEAT");
-      uint8_t first = g_ui.profile_item == UI_PROFILE_ITEM_START ? 0U : 96U;
-      uint8_t end = first == 0U ? 36U : 128U;
-      for (uint8_t x = first; x < end; ++x)
-        g_ui.lcd_back[6][x] = (uint8_t)~g_ui.lcd_back[6][x];
+      UI_DrawRunPage(status);
       break;
-    }
 
     default:
       break;
@@ -2152,6 +2357,7 @@ static void UI_Render(void)
   {
     memset(g_ui.lcd_back[7], 0, sizeof(g_ui.lcd_back[7]));
     LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, g_ui.save_message);
+    g_ui.graph.page = UI_PAGE_COUNT; /* The message took the graph's bottom row. */
   }
 
   if (g_ui.force_full_redraw != 0U)
@@ -2428,7 +2634,7 @@ static void UI_ShowRun(bool reflow, bool started)
   {
     g_ui.page = started ? UI_PAGE_PROFILE_STATUS : UI_PAGE_PROFILE;
     g_ui.profile_item = started ? UI_PROFILE_ITEM_START : UI_PROFILE_ITEM_BACK;
-    g_ui.live_graph_cached = false;
+    g_ui.graph.page = UI_PAGE_COUNT;
   }
   else
   {

@@ -33,6 +33,64 @@ def preprocess(compiler, path, flags):
     return "\n".join(lines)
 
 
+def arguments(source, start):
+    """The argument texts of the call whose opening parenthesis is just before start."""
+    depth, quote, parts, current, i = 0, "", [], "", start
+    while i < len(source):
+        c = source[i]
+        if quote:
+            if c == "\\":
+                current += source[i:i + 2]
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                return parts + [current.strip()]
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(current.strip())
+            current, i = "", i + 1
+            continue
+        current += c
+        i += 1
+    raise ValueError("Unterminated call in the LCD source")
+
+
+def small_checks(ui):
+    """Everything drawn with the 3x5 font: literal arguments of its writers, and the formats of `tiny`."""
+    checks = []
+    for name, text_arguments in (("LCD_Small", (2,)), ("UI_DrawBox", (3, 4))):
+        calls = 0
+        for call in re.finditer(rf"\b{name}\s*\(", ui):
+            if re.search(r"\bstatic\s+void\s+$", ui[:call.start()]):
+                continue  # The definition.
+            args = arguments(ui, call.end())
+            calls += 1
+            for index in text_arguments:
+                text = args[index]
+                literals = re.findall(STRING, text)
+                # The writers pass their own text parameter on; any other variable must be `tiny`.
+                if not literals and text not in ("tiny", "NULL", "((void *)0)", "top", "bottom"):
+                    raise ValueError(f"Unaudited small text: {name}(..., {text}, ...)")
+                checks += [f'check_small({literal}, "{name}");' for literal in literals]
+        if not calls:
+            raise ValueError(f"LCD audit found no call of {name}")
+    formats = 0
+    for call in re.finditer(r"\bsnprintf\s*\(\s*tiny\s*,", ui):
+        args = arguments(ui, ui.index("(", call.start()) + 1)
+        checks.append(f"check_small_format({args[2]});")
+        formats += 1
+    if not formats:
+        raise ValueError("LCD audit found no small format")
+    return checks
+
+
 def check_build(compiler, binary, flags):
     ui = preprocess(compiler, "Src/ui.c", flags)
     font = re.search(r"static uint8_t Font5x7_GetColumn\([^;]*?\)\s*\{.*?^}", ui, re.S | re.M)
@@ -41,7 +99,11 @@ def check_build(compiler, binary, flags):
     ui = ui[:font.start()] + ui[font.end():]
     # The name writer uses character literals for ASCII case conversion.
     ui = re.sub(r"static void LCD_BufferWriteName\([^;]*?\)\s*\{.*?^}", "", ui, flags=re.S | re.M)
-    checks = []
+    small_font = re.search(r"static uint16_t Font3x5_Glyph\([^;]*?\)\s*\{.*?^}", ui, re.S | re.M)
+    if not small_font:
+        raise ValueError("Could not locate the small font definition")
+    ui = ui[:small_font.start()] + ui[small_font.end():]
+    checks = small_checks(ui)
     formats = 0
     for token in LCD_TOKEN.finditer(ui):
         value = token.group().strip()
@@ -67,7 +129,42 @@ def check_build(compiler, binary, flags):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-""" + font.group() + r"""
+""" + font.group() + small_font.group() + r"""
+
+static void check_small(const char *text, const char *context)
+{
+    for (; *text; ++text) {
+        unsigned glyph = Font3x5_Glyph(*text);
+        if ((*text != ' ' && glyph == 0) || (*text != '?' && glyph == Font3x5_Glyph('?'))) {
+            fprintf(stderr, "Missing small glyph 0x%02X in %s (at \"%s\")\n",
+                    (unsigned char)*text, context, text);
+            exit(1);
+        }
+    }
+}
+
+static void check_small_format(const char *format)
+{
+    for (const char *p = format; *p; ++p) {
+        if (*p != '%') {
+            check_small((const char[]){*p, 0}, format);
+            continue;
+        }
+        ++p;
+        if (*p == '%') {
+            check_small("%", format);
+            continue;
+        }
+        p += strspn(p, "-0123456789.l");
+        switch (*p) {
+        case 'd': check_small("-0123456789", format); break;
+        case 'u': check_small("0123456789", format); break;
+        default:
+            fprintf(stderr, "Unaudited small conversion in \"%s\"\n", format);
+            exit(1);
+        }
+    }
+}
 
 static void check(const char *text, const char *context)
 {
@@ -126,7 +223,7 @@ int main(void)
                 return 1;
             }
     }
-""" + "\n".join("    " + check for check in checks) + "\n    return 0;\n}\n"
+""" + "\n".join("    " + check for check in checks) + "\n    check_small(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 :-./%\", \"small font set\");\n    return 0;\n}\n"
     subprocess.run(
         [*compiler, "-std=gnu11", "-x", "c", "-o", str(binary), "-"],
         input=source, text=True, check=True,

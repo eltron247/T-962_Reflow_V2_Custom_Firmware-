@@ -7,6 +7,7 @@
 #include "settings.h"
 #include "storage.h"
 #include "test.h"
+#include "screen.h"
 #include <ctype.h>
 #include <regex.h>
 
@@ -2295,8 +2296,8 @@ static void hold_service_chord(void)
 static void check_run_page(bool reflow)
 {
     if (reflow) {
-        /* The first pixel of ABORT on the live page, selected or plain. */
-        CHECK(host_lcd[6][96] == 0x7e || host_lcd[6][96] == 0x81);
+        /* The ABORT box of the live page, selected or plain. */
+        CHECK(run_abort(true) || run_abort(false));
     } else {
         CHECK(host_lcd[4][127] == 0xff && host_lcd[4][12] == (uint8_t)~0x46U);
         CHECK(host_lcd[6][127] == 0); /* STOP HOLD is highlighted, BACK is absent. */
@@ -2309,6 +2310,18 @@ static void check_back_selected(bool reflow)
     CHECK(host_lcd[6][reflow ? 96 : 90] == (uint8_t)~0x7fU); /* BACK. */
     if (reflow)
         CHECK(host_lcd[6][0] == 0x46); /* START is unselected. */
+}
+
+/* What the screen shows for the buttons: the two boxes of the live page, or row 6 of MAN HOLD. */
+static void read_actions(uint8_t actions[128], bool reflow)
+{
+    memset(actions, 0, 128);
+    if (reflow) {
+        for (unsigned page = 5; page < 8; ++page)
+            memcpy(&actions[20 * (page - 5)], &host_lcd[page][108], 20);
+    } else {
+        memcpy(actions, host_lcd[6], 128);
+    }
 }
 
 static void page_setup(const char *path)
@@ -2415,8 +2428,8 @@ static void serial_start_pages(void)
                 run_command(input, "# ok\n");
                 CHECK(control_get_status()->enabled && profiles_get_status()->active == !!mode);
                 check_run_page(mode);
-                uint8_t actions[128];
-                memcpy(actions, host_lcd[6], sizeof actions);
+                uint8_t actions[128], now[128];
+                read_actions(actions, mode);
                 unsigned lcd = host_lcd_writes;
                 host_adc[0] = host_adc[2] = 60;
                 sensors_filter_reset();
@@ -2424,14 +2437,15 @@ static void serial_start_pages(void)
                     task_at(host_tick + 10U);
                     drain();
                     CHECK(control_get_status()->enabled && !profiles_get_status()->paused);
-                    CHECK_BYTES(host_lcd[6], actions, sizeof actions);
+                    read_actions(now, mode);
+                    CHECK_BYTES(now, actions, sizeof actions);
                 }
                 CHECK(host_lcd_writes > lcd);
                 CHECK_BYTES(settings_get(), &saved, sizeof saved);
                 CHECK(host_flash_programs == writes && host_flash_erases == erases);
                 serial_button(buttons[key], false);
                 CHECK(control_get_status()->enabled);
-                if (mode && host_lcd[6][127] == 0)
+                if (mode && !run_abort(true))
                     serial_tap(DOWN_Pin); /* Select ABORT after release. */
                 serial_tap(OK_START_Pin);
                 CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
@@ -2451,7 +2465,7 @@ static void serial_stop_buttons(void)
         page_setup(mode ? "r" : "b");
         if (mode == 1) {
             serial_tap(DOWN_Pin); /* Show ABORT. */
-            CHECK(host_lcd[6][127] == 0xff);
+            CHECK(run_abort(true));
         }
         if (mode == 2) {
             serial_button(OK_START_Pin, true); /* Hold the press that paused the run. */

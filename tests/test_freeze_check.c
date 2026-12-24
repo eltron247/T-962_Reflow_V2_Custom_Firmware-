@@ -1,6 +1,7 @@
 #include "app.h"
 #include "supervisor.h"
 #include "test.h"
+#include "screen.h"
 #include <setjmp.h>
 
 static jmp_buf frozen;
@@ -71,7 +72,8 @@ static void tap(uint16_t pin)
     button(pin, false);
 }
 
-static void check_banner(void)
+/* The running profile's screen keeps its side column free, so the banner sits 20 columns to the left there. */
+static void check_banner_at(unsigned x)
 {
     static const uint8_t banner[] = {
         0x7f,0x09,0x09,0x09,0x01,0, 0x7f,0x09,0x19,0x29,0x46,0,
@@ -81,7 +83,12 @@ static void check_banner(void)
         0x7f,0x08,0x08,0x08,0x7f,0, 0x7f,0x49,0x49,0x49,0x41,0,
         0x3e,0x41,0x41,0x41,0x22,0, 0x7f,0x08,0x14,0x22,0x41,0
     };
-    CHECK_BYTES(&host_lcd[7][56], banner, sizeof banner);
+    CHECK_BYTES(&host_lcd[7][x], banner, sizeof banner);
+}
+
+static void check_banner(void)
+{
+    check_banner_at(56U);
 }
 
 static void manual_hold(void)
@@ -156,13 +163,11 @@ static void profile_heat(void)
     app_toggle_profile(host_tick);
     heated_cycles(26);
     CHECK(profiles_get_status()->active && supervisor_stop()->cause == STOP_NONE);
-    check_banner();
-    static const uint8_t pause_selected[] = {0x80,0xf6,0xf6,0xf6,0xf9};
-    static const uint8_t abort_unselected[] = {0x7e,0x11,0x11,0x11,0x7e};
-    CHECK_BYTES(host_lcd[6], pause_selected, sizeof pause_selected);
-    CHECK_BYTES(&host_lcd[6][96], abort_unselected, sizeof abort_unselected);
-    CHECK(host_lcd[5][12] == 0x20); /* Slash between actual and target. */
-    CHECK(host_lcd[4][0] != 0U); /* Start of the measured trace. */
+    check_banner_at(36U);
+    CHECK(run_pause("PAUSE", true));
+    CHECK(run_abort(false));
+    CHECK(small_text(109, 1, "SET C", false) && small_text(109, 17, "ACT C", false));
+    CHECK(host_lcd[6][13] != 0U); /* Start of the measured trace. */
 }
 
 static void watchdog_reset_stop(void)

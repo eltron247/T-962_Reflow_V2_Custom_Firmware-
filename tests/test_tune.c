@@ -2,6 +2,7 @@
  * simulated tick. plant.h has the ovens. */
 #include "heat_model.h"
 #include "parallel.h"
+#include "screen.h"
 #include "plant.h"
 #include "settings.h"
 #include "tune.h"
@@ -92,10 +93,7 @@ static void preheat_waits_for_the_elements(void)
         cycle(&p);
         CHECK(profile->elapsed_ms == 0 || !profile->preheating);
         CHECK(heat_pin() || !profile->preheating);
-        bool text = false;
-        for (unsigned x = 45; x < 87; ++x)
-            text |= host_lcd[6][x] != 0;
-        CHECK(text || !profile->preheating || host_tick - start < 1000);
+        CHECK(lcd_text(0, 0, "PREHEAT", false) || !profile->preheating || host_tick - start < 1000);
         CHECK(app_get_run_trace()->live_count <= 1);
     }
     /* It ended because the elements were ready, not because the time ran out. */
@@ -107,8 +105,7 @@ static void preheat_waits_for_the_elements(void)
     cycles(&p, 40);
     CHECK(profile->elapsed_ms == host_tick - began);
     CHECK(app_get_run_trace()->live_latest.elapsed_ds == profile->elapsed_ms / 100);
-    for (unsigned x = 45; x < 87; ++x)
-        CHECK(host_lcd[6][x] == 0);
+    CHECK(lcd_text(0, 0, "SAC305", false));
 }
 
 /* The preheat is sized by the curve's first 30 s, not by its first point: this one asks for 2.5 C/s for 10 s and
