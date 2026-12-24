@@ -94,6 +94,7 @@ int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms);
 const profile_t *profiles_get_profile(void);
 /* Built-ins and the slot table, independent of selection and unsaved edits. */
 const profile_t *profiles_get_by_id(unsigned id);
+bool profiles_marked_untested(unsigned id); /* A built-in that has not been run on an oven. Never a custom slot. */
 bool profiles_select_id(uint8_t id); /* Returns true for a custom slot. */
 /* A settings record holds a stored code, not the list id: the ids move when the built-ins change and a stored
  * code does not. The first takes an id below PROFILE_ID_COUNT; the second takes any number. */

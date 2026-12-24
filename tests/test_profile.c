@@ -1787,7 +1787,7 @@ static void preview_passes_every_segment_end(void)
             end += segment.duration_ms;
             unsigned x = 13U + end * 93U / total;
             unsigned y = 55U - (unsigned)(segment.target_c_x10 * 46 / scale);
-            if (x > 45U || y > 14U) /* Not behind the UNTESTED mark. */
+            if (!profiles_marked_untested(id) || x > 45U || y > 14U) /* Not behind the UNTESTED mark. */
                 CHECK(graph_pixel(x, y));
         }
         tap(DOWN_Pin);

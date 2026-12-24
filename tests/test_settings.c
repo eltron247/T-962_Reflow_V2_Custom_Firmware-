@@ -1134,12 +1134,13 @@ static void builtin_preview_label(void)
         tap(UP_Pin);
 
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
-        CHECK(small_text(14, 9, "UNTESTED", false)); /* Inside the graph, before it is chosen. */
+        bool untested = profiles_marked_untested(id);
+        CHECK(small_text(14, 9, "UNTESTED", false) == untested); /* Inside the graph, before it is chosen. */
         if (id == PROFILE_BUILTIN_SAC305_RAMP) /* The R of RAMP: the preview shows the whole name. */
             CHECK_BYTES(&host_lcd[0][42], glyph_r, sizeof glyph_r);
         tap(OK_START_Pin);
         CHECK(settings_get_last_profile_id() == id);
-        CHECK(menu_profile_row(profiles_get_by_id(id)->name, true)); /* MAIN MENU. */
+        CHECK(menu_profile_row(profiles_get_by_id(id)->name, untested)); /* MAIN MENU. */
         reopen_select();
         tap(DOWN_Pin);
     }
@@ -1153,10 +1154,10 @@ static void builtin_preview_label(void)
     idle_heat();
 }
 
-/* The profile's name in MAIN MENU's inverted row, with UNTESTED beside a built-in's. */
+/* The profile's name in MAIN MENU's inverted row, with UNTESTED beside it when it is so marked. */
 static bool menu_names(const char *name)
 {
-    return menu_profile_row(name, settings_get_last_profile_id() < PROFILE_BUILTIN_COUNT);
+    return menu_profile_row(name, profiles_marked_untested(settings_get_last_profile_id()));
 }
 
 static void custom_buttons(void)
@@ -2501,9 +2502,9 @@ static void setup_shows_the_probe_being_calibrated(void)
 {
     boot_app();
     open_setup(tap, SET_LEFT_GAIN);
-    CHECK(lcd_text(6, 0, "LEFT NOW 25.0C", false));
+    CHECK(lcd_text(6, 0, "TEMP 25.0C", false));
     tap(DOWN_Pin);
-    CHECK(setup_selected(SET_LEFT_OFFSET) && lcd_text(6, 0, "LEFT NOW 25.0C", false));
+    CHECK(setup_selected(SET_LEFT_OFFSET) && lcd_text(6, 0, "TEMP 25.0C", false));
     tap(OK_START_Pin);
     button(DOWN_Pin, true);
     for (unsigned i = 0; i < 2000U && settings_get()->left_offset_c_x10 > -100; ++i)
@@ -2515,13 +2516,13 @@ static void setup_shows_the_probe_being_calibrated(void)
     int shown = app_get_status()->temps.left_display_x10;
     CHECK(shown < 200);
     snprintf(temp, sizeof temp, "%d.%dC", shown / 10, shown % 10);
-    snprintf(expect, sizeof expect, "LEFT NOW %s", temp);
+    snprintf(expect, sizeof expect, "TEMP %s", temp);
     CHECK(lcd_text(6, 0, expect, false));
     tap(OK_START_Pin);
     tap(DOWN_Pin);
-    CHECK(setup_selected(SET_RIGHT_GAIN) && lcd_text(6, 0, "RIGHT NOW 25.0C", false));
+    CHECK(setup_selected(SET_RIGHT_GAIN) && lcd_text(6, 0, "TEMP 25.0C", false));
     tap(DOWN_Pin);
-    CHECK(setup_selected(SET_RIGHT_OFFSET) && lcd_text(6, 0, "RIGHT NOW 25.0C", false));
+    CHECK(setup_selected(SET_RIGHT_OFFSET) && lcd_text(6, 0, "TEMP 25.0C", false));
     tap(DOWN_Pin);
     CHECK(setup_selected(SET_DEADBAND));
     for (unsigned x = 0; x < 108; ++x)
@@ -2564,7 +2565,7 @@ int main(void)
     failed |= test_case("eight named slots, working step edits, limits and factory reset", custom_slot_edits);
     failed |= test_case("profile flash refusals keep the custom edit in RAM until reboot", profile_save_refusals);
     failed |= test_case("built-in selection feedback and guarded RUN", builtin_feedback);
-    failed |= test_case("UNTESTED marks every built-in on SELECT PROFILE and MAIN MENU, and no custom", builtin_preview_label);
+    failed |= test_case("UNTESTED marks the built-ins not yet tested on SELECT PROFILE and MAIN MENU, and no custom", builtin_preview_label);
     failed |= test_case("SELECT PROFILE and its USE, EDIT and BACK boxes keep the chosen slot and heat idle", custom_buttons);
     failed |= test_case("built-in and custom selection survive reboot and a failed save holds for the session", remembered_profiles);
     failed |= test_case("out-of-range remembered profile boots to SAC305", invalid_remembered_profile);

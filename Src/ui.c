@@ -1799,7 +1799,7 @@ static void UI_DrawSetupPage(const app_status_t *status)
     UI_FormatTemp(temp, sizeof temp,
                   (status->fault_bits & (left ? FAULT_LEFT_SENSOR : FAULT_RIGHT_SENSOR)) == 0U,
                   left ? status->temps.left_display_x10 : status->temps.right_display_x10, status->display_units_f);
-    snprintf(line, sizeof line, "%s NOW %s", left ? "LEFT" : "RIGHT", temp);
+    snprintf(line, sizeof line, "TEMP %s", temp);
     LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
   }
 
@@ -2033,7 +2033,7 @@ static void UI_DrawMainMenu(const app_status_t *status)
   const char *name = profiles_get_by_id(id)->name;
   size_t length = strnlen(name, PROFILE_NAME_LENGTH);
   /* The name is centered in its row, or in the space left of UNTESTED when that is at the row's right end. */
-  bool untested = id < PROFILE_BUILTIN_COUNT;
+  bool untested = profiles_marked_untested(id);
   size_t width = untested ? UI_UNTESTED_X - 2U : 128U;
   size_t pixels = length ? 6U * length - 1U : 0U;
   LCD_BufferWriteName((uint8_t)(pixels < width ? (width - pixels) / 2U : 0U), 6U, name);
@@ -2107,7 +2107,7 @@ static void UI_DrawSelectPage(const app_status_t *status)
   if (!UI_KeepGraph(&key))
   {
     UI_DrawSelectGraph(profile, start, status->display_units_f);
-    if (g_ui.select_id < PROFILE_BUILTIN_COUNT)
+    if (profiles_marked_untested(g_ui.select_id))
     {
       for (uint8_t y = 8U; y < 15U; ++y)
         for (uint8_t x = UI_PLOT_LEFT; x < UI_PLOT_LEFT + 33U; ++x)

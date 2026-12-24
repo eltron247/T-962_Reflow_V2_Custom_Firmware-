@@ -74,7 +74,7 @@ static const char *name_of(unsigned id) { return profiles_get_by_id(id)->name; }
 
 static bool menu_names(unsigned id)
 {
-    return menu_profile_row(name_of(id), id < PROFILE_BUILTIN_COUNT);
+    return menu_profile_row(name_of(id), profiles_marked_untested(id));
 }
 
 /* The profile RUN and a serial reflow would start is the one the settings name. */
@@ -125,8 +125,9 @@ static void browsing_selects_nothing(void)
         unsigned shown = selected;
         for (unsigned i = 0; i < PROFILE_ID_COUNT; ++i) {
             CHECK(lcd_text(0, 0, name_of(shown), false) && browsing());
-            /* The built-ins, and only they, are marked inside the graph. */
-            CHECK(small_text(14, 9, "UNTESTED", false) == (shown < PROFILE_BUILTIN_COUNT));
+            /* A built-in not yet tested is marked inside the graph; a custom profile never is. */
+            CHECK(small_text(14, 9, "UNTESTED", false) == profiles_marked_untested(shown));
+            CHECK(shown < PROFILE_BUILTIN_COUNT || !profiles_marked_untested(shown));
             check_loaded(selected);
             tap(dir ? UP_Pin : DOWN_Pin);
             shown = (shown + (dir ? PROFILE_ID_COUNT - 1U : 1U)) % PROFILE_ID_COUNT;
