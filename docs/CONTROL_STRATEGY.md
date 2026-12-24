@@ -56,8 +56,8 @@ Because the model keeps following while idle and cooling, a warm restart starts 
 Drift acts only in a run. When heating stops being allowed it is set aside and zeroed; what is set aside fades with
 a 300 s time constant, and the next run starts from it, as its drift and as the level the model-lost rule counts
 from. A supervisor stop or a model reset clears it. With the fan on the drift
-keeps its value and the model is not judged lost: the fan loss is a guess, far too strong for a real fan after its
-first minute, and drift learned against it unwound afterwards as heat going missing. With a probe
+keeps its value and the model is not judged lost: one fan loss cannot follow a real fan, whose cooling changes as
+the walls give up their heat, and drift learned against it unwound afterwards as heat going missing. With a probe
 unreadable the model runs on its own, uncorrected, and the heater stays off.
 
 ## Choosing the power
@@ -66,9 +66,17 @@ Every fourth cycle (once a second), and at once when a run starts or the hold ta
 the model forward 40 seconds in 2 second steps, twice: with a trial power and with 0.15 more, held for 8 seconds
 and then the steady power that would hold the last target. One least-squares step on the error of the two
 rollouts, skipping the first 4 seconds which no decision can change, gives the power. The targets are the hold
-target, or the profile's curve at those coming times but never past its peak time, where it stays at the peak
-value: planning into the fall after the peak would trade height at the peak against it. While the profile clock
-waits for the oven, the plan still looks ahead along the curve.
+target, or the profile's curve at those coming times. Up to its peak time (the end of the last step at the highest
+target) the curve is not read past it, and stays at the peak value: planning into the fall after the peak would
+trade height at the peak against it. After the peak time it is not read past the end of heating. While the profile
+clock waits for the oven, the plan still looks ahead along the curve.
+
+Heating ends with the last step that holds or rises (its target is the same as the step before it or higher), and
+never before the peak time. So a lower plateau or a second rise after the peak is heated, and so are the falls on
+the way to it, where the plan asks for heat only if the oven would drop below the curve. A tail that only falls,
+as on every built-in, gets no heat from the peak time on. The clock does not wait on a fall, the curve wait and
+CANNOT FOLLOW are judged up to the peak only, and on a lower plateau ABOVE TARGET still stands at 30 C over the
+peak.
 
 A plan costs about 29,000 instructions on the Cortex-M3, counted under qemu. The same arithmetic with a division
 where each reciprocal now stands took 51,000.
@@ -102,12 +110,16 @@ falls from a median 11.8 C to 4.2 C.
 | heat rate | 2.4577 C/s | 1.5 to 5.5 |
 | loss | 0.0015 /s | 0 to 0.015 |
 | convected share | 0.5 | 0 to 0.6 |
-| fan loss | 0.021 /s | fixed |
+| fan loss | 0.008 /s | fixed |
 
 They were fitted to one heated run of this oven (2026-12-23: full power for 48 s to 75 C). That run cannot tell
 them all apart: element lags from about 12 to 40 s explain it about equally well, and it says little about the
 loss. The built-in set is a middle one of those. The gains were designed for it; fitting them to each simulated
 oven gained nothing and odd gains weaken the stops, so they are not settings.
+
+The fan loss is not from that run. This oven's cooldowns logged on 2026-12-24 give about 0.0057 /s (full fan; no
+one number fits them closely). 0.008 is used because with 0.0057 a simulated oven with a strong fan stops falsely
+with NO_RISE when a hold target is changed.
 
 The five loadable constants are kept with the settings in flash, saved all together or not at all. A stored set
 that is missing, damaged or out of range means all five built-in values. A record with the built-in set is the
@@ -238,7 +250,7 @@ Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and
 | 0.010 /s | 75 C | 12.7 / 22.9 C | 0.8 / 11.3 C | 47 | 0 |
 | 0.010 /s | 100 C | 11.0 / 20.9 C | 0.2 / 11.1 C | 54 | 9 |
 | 0.010 /s | 150 C | 6.3 / 18.3 C | 0.2 / 10.7 C | 76 | 25 |
-| 0.010 /s | 200 C | 3.7 / 14.7 C | 0.2 / 9.8 C | 118 | 78 |
+| 0.010 /s | 200 C | 3.7 / 14.7 C | 0.2 / 10.2 C | 118 | 77 |
 
 At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
 
@@ -260,13 +272,13 @@ than that stopped most runs after the target was lowered, with either kind of co
 | --- | --- | --- | --- | --- |
 | 0.008 /s | 121 | 0 | 135 | 0 |
 | 0.010 /s | 96 | 0 | 101 | 0 |
-| 0.022 /s | 27 | 35 | 0 | 0 |
-| 0.035 /s | 49 | 51 | 0 | 0 |
+| 0.022 /s | 27 | 25 | 0 | 0 |
+| 0.035 /s | 49 | 37 | 0 | 9 |
 
-So a fan as strong as the model's, or stronger, still stops some ovens on the built-in constants, a few more than
-before. Stops that are correct also occur: with one side 1.4 times the other, holds and profiles near 200 C pass the
-60 C between-sides limit or put the hot side 30 C over the target, and an oven too weak for its line voltage cannot
-get there.
+So a fan much stronger than the model's still stops some ovens on the built-in constants, and the strongest one
+some ovens on their own constants. This oven's fitted fan loss, about 0.0057 /s, is below the model's. Stops that are
+correct also occur: with one side 1.4 times the other, holds and profiles near 200 C pass the 60 C between-sides limit
+or put the hot side 30 C over the target, and an oven too weak for its line voltage cannot get there.
 
 ### The tuning run
 
@@ -315,6 +327,12 @@ No stop can see two probes that both read low, and the run then heats the oven f
   at 150 C, 46 and 39 of 4,842 at 200 C), but its worst 150 C chamber rose from 398 to 454 C. This is accepted for
   attended runs only (D-66): the rule's 0.35 C/s must be tightened from the measured hold power at 75, 100 and 150 C
   before the oven counts as qualified for unattended use.
+- **A lower plateau or a second rise in a profile is heated, so both gaps above apply after the peak too.** With no
+  heat after the peak, frozen probes could not take the oven past the temperature it had reached. Simulated on 26
+  ovens, probes freezing after a 200 C peak: with unchanging codes the oven ends at most about 3 C hotter than it had
+  been where the plateau is 150 or 120 C (and only for a freeze during the fall), but up to 26 C hotter under a
+  195 C plateau, by the heat the frozen-codes rule allows. With codes that still flicker, a ten-minute 150 C plateau
+  reached 322 C in the worst case, and 17 of 27,249 such freezes passed 280 C.
 - **A run started soon after the last one can still stop with `NO_RISE`** although nothing is wrong: a run on a
   warm oven has to find its drift again, and that reads as heat going missing. Keeping the last run's drift removes
   much of it. Simulated with the built-in constants, share of second runs that stop, without the kept drift and
@@ -322,15 +340,16 @@ No stop can see two probes that both read low, and the run then heats the oven f
 
   | First run, then | 10 s after | 1 min | 5 min | 20 min |
   | --- | --- | --- | --- | --- |
-  | 150 C, then 150 C | 45%, 11% | 6%, 1% | 2%, 1% | 3%, 2% |
-  | 150 C, then 100 C | 29%, 6% | 6%, 0 | 0, 0 | 1%, 0 |
-  | 100 C, then 150 C | 11%, 2% | 6%, 2% | 4%, 4% | 7%, 8% |
-  | 150 C, then SAC305 | 45%, 13% | 4%, 1% | 1%, 1% | 1%, 1% |
+  | 150 C, then 150 C | 39%, 9% | 4%, 0 | 2%, 1% | 3%, 2% |
+  | 150 C, then 100 C | 39%, 4% | 5%, 0 | 0, 0 | 1%, 0 |
+  | 100 C, then 150 C | 10%, 2% | 6%, 2% | 4%, 4% | 7%, 8% |
+  | 150 C, then SAC305 | 38%, 10% | 1%, 0 | 1%, 1% | 1%, 1% |
   | a `NO_RISE` or probe stop, acknowledged, then 150 C | 45 to 50% | 6 to 7% | 2% | 3% |
 
-  Nothing is kept from a stopped run, so the last row is the same either way. With the oven's own constants at most
-  5% of runs stop, at 1 minute, and none after 5 minutes. The figures pool fan losses of 0.008, 0.010 and
-  0.022 /s. Waiting a few minutes before the next start avoids most of it.
+  Nothing is kept from a stopped run, so the last row is the same either way; it was measured with the earlier fan
+  loss of 0.021 /s and not again. With the oven's own constants under 1% of runs stop, 10 s after and without the
+  kept drift, and none with it. The figures pool fan losses of 0.008, 0.010 and 0.022 /s. Waiting a few minutes
+  before the next start avoids most of it.
 - The `NO_RISE` threshold is set for unmeasured constants. It can be tightened once the loss is known.
 - The model takes every cycle to be 250 ms. The real one is a few milliseconds longer; the drift absorbs that.
 - The model has no thermal mass in the walls or the board. It learns their effect as drift.

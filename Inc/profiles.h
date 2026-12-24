@@ -86,8 +86,9 @@ float profiles_first_rise_c_s(void);
 /* The elements are ready: the profile clock starts now. */
 void profiles_end_preheat(uint32_t now_ms);
 const profile_status_t *profiles_get_status(void);
-/* The running curve this long from now, held at the peak once past the peak time. A planner that saw the fall
- * after the peak would trade height at the peak against it. */
+/* The running curve this long from now. Before the peak it is held at the peak once past the peak time: a planner
+ * that saw the fall after the peak would trade height at the peak against it. After the peak it is held at the end
+ * of the last step that holds or rises. */
 int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms);
 /* The current built-in or the custom slot working copy. */
 const profile_t *profiles_get_profile(void);

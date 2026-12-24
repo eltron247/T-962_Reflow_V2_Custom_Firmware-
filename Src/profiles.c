@@ -71,7 +71,7 @@ static const profile_t *g_selected = &g_profile;
 static uint8_t g_slot;
 static profile_status_t g_status;
 static uint32_t g_profile_start_ms;
-static uint32_t g_total_ms, g_peak_ms, g_last_clock_ms, g_wait_ms, g_paused_ms;
+static uint32_t g_total_ms, g_peak_ms, g_heat_ms, g_last_clock_ms, g_wait_ms, g_paused_ms;
 static int16_t g_peak_c_x10, g_wait_limit_c_x10;
 static uint32_t g_pause_start_ms;
 static uint8_t g_waiting, g_peak_checked;
@@ -250,7 +250,7 @@ static void update_setpoint(uint32_t elapsed_ms)
     g_status.current_target_c_x10 = point.target_c_x10;
     g_status.aim_c_x10 = point.target_c_x10;
     g_status.rising = point.rising;
-    g_status.heat_allowed = elapsed_ms < g_peak_ms;
+    g_status.heat_allowed = elapsed_ms < g_heat_ms;
     if (point.rising && elapsed_ms < g_peak_ms)
     {
         uint32_t ahead_ms = elapsed_ms + HEAT_LEAD_MS;
@@ -263,8 +263,10 @@ static void update_setpoint(uint32_t elapsed_ms)
 int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms)
 {
     uint32_t at_ms = g_status.elapsed_ms + ahead_ms;
-    if (at_ms > g_peak_ms)
-        at_ms = g_peak_ms;
+    /* Up to the peak the plan does not see past it; after it, not past the end of heating. */
+    uint32_t end_ms = g_status.elapsed_ms < g_peak_ms ? g_peak_ms : g_heat_ms;
+    if (at_ms > end_ms)
+        at_ms = end_ms;
     return curve_point(g_selected, at_ms, g_status.start_c_x10).target_c_x10;
 }
 
@@ -276,8 +278,9 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
     g_profile_start_ms = g_last_clock_ms = now_ms;
     g_paused_ms = g_wait_ms = 0U;
     g_waiting = g_peak_checked = 0U;
-    g_total_ms = g_peak_ms = 0U;
+    g_total_ms = g_peak_ms = g_heat_ms = 0U;
     g_peak_c_x10 = 0;
+    int16_t before_c_x10 = start_c_x10;
     for (uint8_t step = 0; step < g_status.step_count; ++step)
     {
         profile_step_t segment = profiles_segment(g_selected, step);
@@ -287,6 +290,10 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
             g_peak_c_x10 = segment.target_c_x10;
             g_peak_ms = g_total_ms;
         }
+        /* Heating ends with the last step that holds or rises, and never before the peak: falling tails stay off. */
+        if (segment.target_c_x10 >= before_c_x10 || g_peak_ms == g_total_ms)
+            g_heat_ms = g_total_ms;
+        before_c_x10 = segment.target_c_x10;
     }
     g_wait_limit_c_x10 = g_peak_c_x10 - PROFILE_WAIT_PEAK_MARGIN_C_X10;
     if (g_wait_limit_c_x10 > PROFILE_MAX_WAIT_TEMP_C_X10)

@@ -1,7 +1,7 @@
 #include "heat_model.h"
 
 /* Fixed in the code. Fitted to the first heated run (2026-12-23); see docs/CONTROL_STRATEGY.md. */
-#define FAN_LOSS_PER_S 0.021f
+#define FAN_LOSS_PER_S 0.008f
 #define ELEMENT_COLD 0.27f        /* 25 C over about 1100 K. */
 #define ELEMENT_COLD_4 (ELEMENT_COLD * ELEMENT_COLD * ELEMENT_COLD * ELEMENT_COLD)
 
@@ -132,8 +132,9 @@ void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readabl
     g_state.chamber += GAIN_CHAMBER * error;
     g_state.probe += GAIN_PROBE * error;
     g_state.reading += GAIN_READING * error;
-    /* With the fan on, what the readings say is not learned as drift or judged: the fan loss above is a guess,
-     * far too strong for a real fan after its first minute, and drift learned against it unwinds as a lost model. */
+    /* With the fan on, what the readings say is not learned as drift or judged: one fan loss cannot follow a real
+     * fan, whose cooling changes as the walls give up their heat, and drift learned against it unwinds as a lost
+     * model. */
     if (!g_running || fan_on)
     {
         if (!g_running)

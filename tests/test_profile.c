@@ -223,6 +223,62 @@ static void curve_arithmetic(void)
     CHECK(!profile->completed && profile->cannot_follow && !profile->heat_allowed);
 }
 
+/* Heat is allowed to the end of the last step after the peak that holds or rises, and no further. */
+static void a_step_held_after_the_peak_keeps_heat(void)
+{
+    static const profile_step_t steps[] = {{2000, 5000}, {2000, 5000}, {1500, 5000}, {1500, 10000},
+                                           {1000, 5000}};
+    profiles_init();
+    select_steps(steps, 5);
+    const profile_status_t *profile = profiles_get_status();
+    clock_start(0, 1500);
+    profiles_update(7000, 1, 2000); /* On the peak: the plan does not see the fall behind it. */
+    CHECK(profile->heat_allowed && profiles_curve_ahead_c_x10(20000) == 2000);
+    profiles_update(12000, 1, 1900); /* Falling to the held step. */
+    CHECK(profile->heat_allowed && profile->current_target_c_x10 == 1800);
+    profiles_update(18000, 1, 1500);
+    CHECK(profile->heat_allowed && profile->current_target_c_x10 == 1500);
+    CHECK(profiles_curve_ahead_c_x10(20000) == 1500); /* Nor past the last held step. */
+    profiles_update(25000, 1, 1500);
+    CHECK(!profile->heat_allowed);
+}
+
+static void a_rise_after_the_peak_keeps_heat(void)
+{
+    static const profile_step_t steps[] = {{2000, 5000}, {1200, 5000}, {1500, 5000}, {1000, 5000}};
+    profiles_init();
+    select_steps(steps, 4);
+    const profile_status_t *profile = profiles_get_status();
+    clock_start(0, 1500);
+    profiles_update(2000, 1, 1700);
+    CHECK(profile->heat_allowed && profiles_curve_ahead_c_x10(20000) == 2000);
+    profiles_update(7000, 1, 1700);
+    CHECK(profile->heat_allowed && !profile->rising && profiles_curve_ahead_c_x10(20000) == 1500);
+    profiles_update(12000, 1, 1300);
+    CHECK(profile->heat_allowed && profile->rising && profile->current_target_c_x10 == 1320);
+    CHECK(profile->aim_c_x10 == 1320); /* The aim looks ahead only up to the peak. */
+    profiles_update(15000, 1, 1500);
+    CHECK(!profile->heat_allowed);
+}
+
+/* A tail that only falls gets no heat, also on an oven hotter than the peak, whose first step falls. */
+static void a_falling_tail_gets_no_heat(void)
+{
+    static const profile_step_t steps[] = {{1500, 5000}, {1200, 5000}, {1000, 5000}};
+    profiles_init();
+    select_steps(steps, 3);
+    const profile_status_t *profile = profiles_get_status();
+    for (int16_t start = 1000; start <= 2200; start += 1200) {
+        clock_start(0, start);
+        profiles_update(4000, 1, 1500);
+        CHECK(profile->heat_allowed && profiles_curve_ahead_c_x10(20000) == 1500);
+        profiles_update(5000, 1, 1500);
+        CHECK(!profile->heat_allowed);
+        profiles_update(12000, 1, 1100);
+        CHECK(!profile->heat_allowed);
+    }
+}
+
 static void exact_peak_sample(void)
 {
     static const profile_step_t steps[] = {{2150, 5000}, {1800, 5000}};
@@ -1901,6 +1957,9 @@ int main(void)
     failed |= test_case("a stop ends the cooling summary and preserves the completed run", cooling_summary_ends_on_stop);
     failed |= test_case("factory reset clears the cooling summary", cooling_summary_ends_on_factory_reset);
     failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
+    failed |= test_case("a step held after the peak keeps heat allowed", a_step_held_after_the_peak_keeps_heat);
+    failed |= test_case("a rise after the peak keeps heat allowed", a_rise_after_the_peak_keeps_heat);
+    failed |= test_case("a falling tail gets no heat, from a cold or a hot start", a_falling_tail_gets_no_heat);
     failed |= test_case("run summary credits full late control intervals", jittered_run_summary);
     failed |= test_case("hot CJ contributes neither peak nor time to run summary", hot_cj_run_summary);
     failed |= test_case("custom threshold boundaries and C/F run summaries", custom_run_summary);

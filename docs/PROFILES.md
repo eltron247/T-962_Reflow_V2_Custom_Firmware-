@@ -249,6 +249,26 @@ curve only on an oven with no saved customs, or after a factory reset: saving an
 oven that has done that keeps the old SAC305 copy in the untouched slots. Going back to the older firmware, a saved
 choice of SN63PB37 RAMP or SAC305 RAMP shows as SAC305.
 
+## Falling to a lower plateau
+
+A custom profile may step down and hold, or dip and rise again: heat stays allowed to the end of the last step after
+the peak that holds or rises. The heater cannot hurry a fall, and the profile clock does not wait for one, so a down
+step shorter than the time the oven needs eats into the plateau after it. About how long this oven takes, from a long
+hold at the upper temperature to within 2 C of the lower one, heater off:
+
+| From, to (C) | PROFILE FAN 100 % | PROFILE FAN 33 % |
+| --- | --- | --- |
+| 230 to 150 | 87 s | 187 s |
+| 215 to 150 | 72 s | 153 s |
+| 200 to 180 | 19 s | 41 s |
+| 200 to 150 | 56 s | 119 s |
+| 200 to 100 | 175 s | 370 s |
+| 150 to 100 | 90 s | 196 s |
+
+One oven, in shown degrees (the temperature scale may read up to 16 % low). Above 150 C is extrapolated. These are
+worked out from a model fitted to this oven's logs, with 33 % taken as a third of the full fan; they were not timed
+on the oven.
+
 ## Results on the simulated ovens
 
 These compare the five curves above with the five they replace, under the same control code. **They are
@@ -342,42 +362,39 @@ with built-in constants and 687 with own constants.
 
 | Constants | Curve | 10 s after | 1 min | 5 min | 20 min |
 | --- | --- | --- | --- | --- | --- |
-| built-in | old SN63PB37 | 61 / 175 | 0 / 121 | 0 / 123 | 0 / 117 |
-| built-in | SN63PB37 | 79 / 183 | 5 / 110 | 8 / 117 | 7 / 116 |
-| built-in | old SN60PB40 | 59 / 214 | 0 / 168 | 0 / 175 | 0 / 177 |
-| built-in | SN63PB37 RAMP | 46 / 155 | 0 / 109 | 0 / 104 | 0 / 117 |
-| built-in | old SAC305 | 70 / 242 | 0 / 195 | 0 / 193 | 0 / 192 |
-| built-in | SAC305 | 80 / 236 | 8 / 187 | 7 / 184 | 8 / 185 |
-| built-in | old LOWTEMP | 53 / 53 | 0 / 0 | 3 / 3 | 2 / 2 |
-| built-in | LOWTEMP SNBI | 49 / 49 | 0 / 0 | 2 / 2 | 0 / 0 |
-| built-in | old NC191AX50 | 8 / 192 | 5 / 191 | 6 / 191 | 8 / 191 |
-| built-in | SAC305 RAMP | 44 / 230 | 6 / 193 | 7 / 194 | 7 / 193 |
-| own | old SN63PB37 | 0 / 155 | 0 / 156 | 0 / 159 | 0 / 157 |
-| own | SN63PB37 | 0 / 185 | 0 / 186 | 0 / 181 | 0 / 182 |
-| own | old SN60PB40 | 0 / 194 | 0 / 190 | 0 / 195 | 0 / 195 |
-| own | SN63PB37 RAMP | 7 / 189 | 0 / 188 | 0 / 182 | 0 / 185 |
-| own | old SAC305 | 0 / 211 | 0 / 203 | 0 / 213 | 0 / 213 |
-| own | SAC305 | 0 / 201 | 9 / 208 | 0 / 201 | 0 / 201 |
-| own | old LOWTEMP | 1 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| built-in | old SN63PB37 | 79 / 191 | 0 / 119 | 0 / 123 | 0 / 117 |
+| built-in | SN63PB37 | 70 / 175 | 6 / 110 | 8 / 117 | 7 / 116 |
+| built-in | old SN60PB40 | 79 / 230 | 0 / 167 | 0 / 176 | 0 / 177 |
+| built-in | SN63PB37 RAMP | 54 / 165 | 2 / 108 | 0 / 107 | 0 / 117 |
+| built-in | old SAC305 | 71 / 245 | 0 / 194 | 0 / 193 | 0 / 192 |
+| built-in | SAC305 | 60 / 223 | 2 / 181 | 7 / 184 | 8 / 185 |
+| built-in | old LOWTEMP | 72 / 72 | 0 / 0 | 3 / 3 | 2 / 2 |
+| built-in | LOWTEMP SNBI | 51 / 51 | 0 / 0 | 2 / 2 | 0 / 0 |
+| built-in | old NC191AX50 | 7 / 191 | 7 / 190 | 6 / 191 | 8 / 191 |
+| built-in | SAC305 RAMP | 54 / 235 | 4 / 193 | 7 / 194 | 7 / 193 |
+| own | old SN63PB37 | 0 / 156 | 0 / 156 | 0 / 158 | 0 / 157 |
+| own | SN63PB37 | 0 / 183 | 0 / 180 | 0 / 180 | 0 / 182 |
+| own | old SN60PB40 | 0 / 194 | 0 / 191 | 0 / 195 | 0 / 195 |
+| own | SN63PB37 RAMP | 0 / 177 | 0 / 185 | 0 / 179 | 0 / 185 |
+| own | old SAC305 | 0 / 213 | 0 / 211 | 0 / 213 | 0 / 213 |
+| own | SAC305 | 0 / 201 | 0 / 201 | 0 / 201 | 0 / 201 |
+| own | old LOWTEMP | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
 | own | LOWTEMP SNBI | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
 | own | old NC191AX50 | 0 / 207 | 0 / 207 | 0 / 207 | 0 / 207 |
-| own | SAC305 RAMP | 7 / 226 | 0 / 210 | 0 / 210 | 0 / 210 |
+| own | SAC305 RAMP | 0 / 220 | 0 / 210 | 0 / 210 | 0 / 210 |
 
 - **SN63PB37**, the profile meant to be run first:
-  - With own constants neither the old nor the new curve has a NO RISE stop. The new curve stops 22 to 30 more times
-    of 687. All its stops are at side ratio 1.40; at 1.15 and 1.25 it has none, where the old one has 17 or 18 at each
+  - With own constants neither the old nor the new curve has a NO RISE stop. The new curve stops 22 to 27 more times
+    of 687. All its stops are at side ratio 1.40; at 1.15 and 1.25 it has none, where the old one has 18 at each
     gap.
-  - With built-in constants it stops falsely more often than the old one: 79 against 61 at 10 s, and 5, 8 and 7
-    against none at 1, 5 and 20 minutes. All stops together are about as many as before.
-- With own constants the new curves have NO RISE stops in three places: SAC305 9 at 1 minute, and each RAMP 7 at 10 s.
-  All are at 0.81 of rated power with the weakest fan loss (0.008 /s), on simulated ovens that lose the least heat
-  (0.0015 /s) and have enough of it for the peak. The oven's limits do not explain them: they are false stops. With own
-  constants the old curves have one NO RISE stop between them (LOWTEMP, 10 s). Why the RAMPs stop was not traced.
+  - With built-in constants it stops falsely less often than the old one 10 s after the hold (70 against 79) and more
+    often later: 6, 8 and 7 against none at 1, 5 and 20 minutes. All stops together are no more than before.
+- With own constants no curve, old or new, has a NO RISE stop on a warm oven.
 - With built-in constants every case of SAC305 at 5 and 20 minutes is one simulated oven at 1.15 of rated power. From
   cold, too, the new SAC305 stops this way more often than the old one (9 against 3 of 234, above).
 - The heater is off after each of these stops.
 - Why, for SAC305: the new curve asks for 150 C at 100 s, where the old one asked for 120 C at 90 s. It heats harder
-  on the first ramp and is stopped by the same NO RISE rule that stops a repeated 150 C hold on these ovens (7, 8 and
+  on the first ramp and is stopped by the same NO RISE rule that stops a repeated 150 C hold on these ovens (0, 8 and
   15 of 627 at 1, 5 and 20 minutes with built-in constants). This cost is accepted; the curve was not changed to remove
   it.
 

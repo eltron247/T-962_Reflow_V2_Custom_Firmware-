@@ -28,7 +28,7 @@ from scipy.signal import lfilter
 DT = 0.25               # The firmware's control cycle.
 FILTER = 0.125          # sensors.c moves 1/8 of the way each cycle.
 ELEMENT_COLD = 0.27     # As in Src/heat_model.c.
-FAN_LOSS_IN_FIRMWARE = 0.021
+FAN_LOSS_IN_FIRMWARE = 0.008
 # The five constants the firmware stores, with the ranges it accepts (Src/settings.c).
 NAMES = ("element lag s", "probe lag s", "heat rate C/s", "loss /s", "convected share")
 LOW = (12.0, 2.2, 1.5, 0.0, 0.0)

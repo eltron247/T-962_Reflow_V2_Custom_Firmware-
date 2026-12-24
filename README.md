@@ -77,11 +77,14 @@ firmware; see NOTICE and LICENSE.
   The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The serial Set column
-  shows the current curve temperature. The heater plans along the coming curve, never past the last highest point,
-  and the safety supervisor and the screen use the curve 8 seconds ahead. Heat cuts off at that point and stays off
-  through the end.
+  shows the current curve temperature. The heater plans along the coming curve, and up to the last highest point
+  never past it. On a rise up to that point the safety supervisor and the screen use the curve 8 seconds ahead.
+  After the last highest point, heat stays allowed to the end of the last step that holds or rises, so a lower
+  plateau or a second rise is followed. Steps after that which only fall get no heat. A curve that only falls after
+  its highest point, as every built-in does, is unheated from that point on.
   The fan uses the profile duty setting on flat or falling segments when more than 3 C above the curve, and runs
-  until the average returns to the curve.
+  until the average returns to the curve. The curve does not wait for the oven on a fall: a down step shorter than
+  the oven needs eats into the plateau after it (docs/PROFILES.md has the times).
 - The running screen graphs the measured oven average as a solid line and the heater aim and remaining profile
   curve as a dotted line. The column shows SET (aim) and ACT (measured) in C or F, the remaining profile time
   in minutes and seconds, PAUSE or RESUME, and ABORT.

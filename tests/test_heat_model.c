@@ -511,6 +511,279 @@ static void changes(const char *name, void (*run)(unsigned, void *), float over_
     CHECK(over < over_bound && error < error_bound);
 }
 
+/* ---- A profile that goes on after its highest point ---- */
+
+/* 26 ovens, the profile fan at 33 and 100 %, with the oven's own fan and with one as weak as the bench oven's. */
+#define AFTER_PEAK_CASES (26U * 2U * 2U)
+#define BENCH_FAN_LOSS 0.0057f /* Fitted to the bench oven's cooldowns. */
+
+static void start_steps(const profile_step_t *steps, uint8_t count)
+{
+    profiles_select_slot(0U);
+    while (profiles_get_profile()->count > count)
+        CHECK(profiles_delete_step((uint8_t)(profiles_get_profile()->count - 1U)));
+    while (profiles_get_profile()->count < count)
+        CHECK(profiles_insert_step_after((uint8_t)(profiles_get_profile()->count - 1U)));
+    for (uint8_t i = 0; i < count; ++i)
+        CHECK(profiles_set_step(i, (uint16_t)steps[i].target_c_x10, (uint16_t)(steps[i].duration_ms / 1000U)));
+    app_toggle_profile(host_tick);
+    CHECK(profiles_get_status()->active);
+}
+
+static void after_peak_oven(unsigned index, plant_t *p, oven_t *oven)
+{
+    *oven = OVENS[plausible_ovens[index % 26U]];
+    plant_reset(p, oven, 1.25f, 1.0f); /* The plant keeps the pointer. */
+    app_init();
+    load_own_constants(oven);
+    if (index / 52U)
+        oven->fan_loss = BENCH_FAN_LOSS;
+    settings_set_profile_fan_duty_percent(index / 26U % 2U ? 100 : 33);
+}
+
+static void acknowledge_stop(void);
+
+static bool running(void) { return supervisor_stop()->cause == STOP_NONE && profiles_get_status()->active; }
+
+/* Cycles until the profile's clock is here. */
+static void run_to(plant_t *p, uint32_t elapsed_ms)
+{
+    while (running() && profiles_get_status()->elapsed_ms < elapsed_ms)
+        plant_cycle(p);
+    CHECK(running());
+}
+
+/* The rest of the profile, then five minutes more, in which there is never heat. */
+static void run_out(plant_t *p)
+{
+    while (running())
+        plant_cycle(p);
+    for (unsigned k = 0; k < 1200; ++k) {
+        plant_cycle(p);
+        CHECK(!heat_pin());
+    }
+}
+
+typedef struct { float error; uint32_t heat_ms; uint8_t cause, completed; } after_peak_t;
+
+/* Every run completes without a stop, is heated on the part judged, and ends near that part's target: within bound
+ * on the oven as measured, which has the weak fan. The simulated ovens' own fans cool about four times as fast, and
+ * at 100 % swing the reading around a held target by the fan rule's on and off, so they are only held within 10 C. */
+static void judge_after_peak(const char *name, void (*run)(unsigned, void *), float bound)
+{
+    after_peak_t *all = run_parallel(AFTER_PEAK_CASES, sizeof *all, run);
+    float error[2] = {0, 0}; /* Own fan, the bench oven's. */
+    unsigned stopped = 0, unheated = 0;
+    for (unsigned i = 0; i < AFTER_PEAK_CASES; ++i) {
+        stopped += all[i].cause != STOP_NONE || !all[i].completed;
+        unheated += all[i].heat_ms == 0;
+        error[i / 52U] = fmaxf(error[i / 52U], all[i].error);
+    }
+    printf("  %s, %u runs: %u stopped or unfinished, %u without heat, at the end off at most %.1f C with the "
+           "measured fan, %.1f C with a strong one\n", name, AFTER_PEAK_CASES, stopped, unheated, error[1], error[0]);
+    CHECK(stopped == 0 && unheated == 0 && error[1] < bound && error[0] < 10.0f);
+}
+
+/* Runs the profile out from here and records it against the target it ends on. */
+static void finish_heated(plant_t *p, float target_c, after_peak_t *result)
+{
+    float last = shown_average();
+    while (running()) {
+        plant_cycle(p);
+        last = shown_average();
+        result->heat_ms += heat_pin() ? 250U : 0U;
+    }
+    result->error = fabsf(last - target_c);
+    result->cause = (uint8_t)supervisor_stop()->cause;
+    result->completed = profiles_get_status()->completed;
+    run_out(p);
+}
+
+/* 200 C, then 150 C held for two minutes. */
+static const profile_step_t LOWER[] = {{2000, 150000}, {2000, 60000}, {1500, 90000}, {1500, 120000}};
+
+static void lower_plateau_run(unsigned index, void *out)
+{
+    plant_t p;
+    oven_t oven;
+    after_peak_oven(index, &p, &oven);
+    start_steps(LOWER, 4);
+    run_to(&p, 300000); /* On the lower plateau. */
+    finish_heated(&p, 150.0f, out);
+}
+
+static void lower_plateau(void) { judge_after_peak("200 C, then 150 C held", lower_plateau_run, 5.0f); }
+
+/* Down to 120 C, then up to 150 C with no held step: the rise alone keeps the heat allowed. */
+static void dip_and_rise_run(unsigned index, void *out)
+{
+    static const profile_step_t steps[] = {{2000, 150000}, {2000, 30000}, {1200, 120000}, {1500, 60000}};
+    plant_t p;
+    oven_t oven;
+    after_peak_oven(index, &p, &oven);
+    start_steps(steps, 4);
+    run_to(&p, 300000); /* On the second rise. */
+    finish_heated(&p, 150.0f, out);
+}
+
+/* It ends at the top of a ramp, where the reading lags as on any rise. */
+static void dip_and_rise(void) { judge_after_peak("200 C, down to 120 C, up to 150 C", dip_and_rise_run, 10.0f); }
+
+/* PAUSE is offered below 140 C with a 200 C peak, so the plateau is at 120 C. */
+static void paused_plateau_run(unsigned index, void *out)
+{
+    static const profile_step_t steps[] = {{2000, 150000}, {2000, 60000}, {1200, 120000}, {1200, 180000}};
+    after_peak_t *result = out;
+    plant_t p;
+    oven_t oven;
+    after_peak_oven(index, &p, &oven);
+    start_steps(steps, 4);
+    run_to(&p, 390000);
+    app_toggle_profile_pause(host_tick);
+    CHECK(profiles_get_status()->paused);
+    for (unsigned k = 0; k < 400; ++k) {
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    CHECK(supervisor_stop()->cause == STOP_NONE && profiles_get_status()->elapsed_ms < 391000);
+    app_toggle_profile_pause(host_tick);
+    CHECK(!profiles_get_status()->paused);
+    finish_heated(&p, 120.0f, result);
+}
+
+static void paused_plateau(void) { judge_after_peak("120 C held, paused 100 s", paused_plateau_run, 5.0f); }
+
+/* A probe fails on the lower plateau: the stop holds, also after the probe reads again and OK is pressed. */
+static void stopped_plateau_run(unsigned index, void *out)
+{
+    plant_t p;
+    oven_t oven;
+    after_peak_oven(index, &p, &oven);
+    start_steps(LOWER, 4);
+    run_to(&p, 300000);
+    unsigned heated = 0;
+    for (unsigned k = 0; k < 200; ++k) {
+        plant_cycle(&p);
+        heated += heat_pin();
+    }
+    CHECK(heated > 0 && running());
+    host_adc_fail[0] = 1;
+    for (unsigned k = 0; k < 40; ++k) {
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    CHECK(supervisor_stop()->cause == STOP_PROBE && !profiles_get_status()->active);
+    host_adc_fail[0] = 0;
+    for (unsigned k = 0; k < 40; ++k) {
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    acknowledge_stop();
+    run_out(&p);
+    *(after_peak_t *)out = (after_peak_t){0};
+}
+
+static void stopped_plateau(void)
+{
+    run_parallel(AFTER_PEAK_CASES, sizeof(after_peak_t), stopped_plateau_run);
+}
+
+/* Both probes stick, codes unchanging, on the 150 C plateau. The oven gets no hotter than it has already been. This
+ * holds for a plateau well below the peak: one close under it can end up hotter, by the heat the frozen-code rule
+ * allows, and codes that still flicker are covered only by the model-lost rule (D-66). */
+#define DEAD_TIMES 8U /* Every 15 s of the plateau. */
+#define DEAD_CASES (26U * 3U * 3U * DEAD_TIMES) /* Ovens, side ratios, line voltages, times. */
+
+static void dead_plateau_run(unsigned index, void *out)
+{
+    frozen_t *result = out;
+    unsigned one = index / DEAD_TIMES;
+    const oven_t *oven = &OVENS[plausible_ovens[one / 9U]];
+    plant_t p;
+    plant_reset(&p, oven, RATIOS[one / 3U % 3U], MAINS[one % 3U]);
+    app_init();
+    load_own_constants(oven);
+    start_steps(LOWER, 4);
+    uint32_t at_ms = 300000U + index % DEAD_TIMES * 15000U;
+    while (running() && profiles_get_status()->elapsed_ms < at_ms)
+        plant_cycle(&p);
+    if (!running())
+        return; /* Stopped before the freeze: a side ratio or a line voltage the oven cannot take. */
+    result->froze = true;
+    float before = p.hottest;
+    int left = host_adc[0], right = host_adc[2];
+    while (running()) {
+        p.code[0] = left;
+        p.code[1] = right;
+        plant_cycle(&p);
+    }
+    result->cause = (uint8_t)supervisor_stop()->cause;
+    for (unsigned k = 0; k < 720; ++k) /* The elements go on heating. */
+        plant_cycle(&p);
+    result->at_stop = before;
+    result->hottest = p.hottest;
+}
+
+static void dead_probes_on_a_lower_plateau(void)
+{
+    frozen_t *all = run_parallel(DEAD_CASES, sizeof *all, dead_plateau_run);
+    unsigned froze = 0, stopped = 0, hotter = 0;
+    float most = -1000;
+    for (unsigned i = 0; i < DEAD_CASES; ++i) {
+        if (!all[i].froze)
+            continue;
+        ++froze;
+        stopped += all[i].cause == STOP_PROBE;
+        hotter += all[i].hottest > all[i].at_stop;
+        most = fmaxf(most, all[i].hottest - all[i].at_stop);
+    }
+    printf("  both probes frozen on the 150 C plateau: %u cases, %u stopped by the probe rule, %u hotter than "
+           "before (most %.1f C)\n", froze, stopped, hotter, most);
+    CHECK(froze > DEAD_CASES * 3U / 4U && stopped > froze / 4U && hotter == 0);
+}
+
+/* A down step far too short for the oven: the 100 C plateau is over before the oven gets there. Heat stays off
+ * from the plateau's end, whether the profile ends there or falls on, and nothing is taken for a fault. */
+static void slow_fall_run(unsigned index, void *out)
+{
+    static const profile_step_t steps[] = {{2000, 150000}, {2000, 30000}, {1000, 5000}, {1000, 5000},
+                                           {500, 60000}};
+    after_peak_t *result = out;
+    unsigned one = index % AFTER_PEAK_CASES;
+    uint8_t count = index / AFTER_PEAK_CASES % 2U ? 5U : 4U;
+    plant_t p;
+    oven_t oven;
+    after_peak_oven(one, &p, &oven);
+    if (index / AFTER_PEAK_CASES / 2U)
+        settings_set_profile_fan_duty_percent(0); /* No fan at all. */
+    start_steps(steps, count);
+    run_to(&p, 189500);
+    result->error = shown_average() - 100.0f; /* How far the oven still has to go at the plateau's end. */
+    while (running() && profiles_get_status()->elapsed_ms < 190000)
+        plant_cycle(&p);
+    CHECK(supervisor_stop()->cause == STOP_NONE && !profiles_get_status()->heat_allowed);
+    while (running()) {
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    result->cause = (uint8_t)supervisor_stop()->cause;
+    result->completed = profiles_get_status()->completed;
+    run_out(&p);
+}
+
+static void slow_fall(void)
+{
+    after_peak_t *all = run_parallel(4U * AFTER_PEAK_CASES, sizeof *all, slow_fall_run);
+    float least = 1000;
+    for (unsigned i = 0; i < 4U * AFTER_PEAK_CASES; ++i) {
+        CHECK(all[i].cause == STOP_NONE && all[i].completed);
+        least = fminf(least, all[i].error);
+    }
+    printf("  100 C held too briefly to be reached, %u runs: no stop, at least %.0f C above it at its end\n",
+           4U * AFTER_PEAK_CASES, least);
+    CHECK(least > 20.0f);
+}
+
 static void warm_restart(void)
 {
     changes("warm restart of a 150 C hold", warm_restart_run, 14.0f, 2.0f, OVEN_COUNT);
@@ -541,7 +814,7 @@ static void unreadable_probe(void)
     CHECK(heat_pin() && supervisor_stop()->cause == STOP_NONE);
 }
 
-/* A real fan cools less than the model's fan loss says, above all after its first minute. */
+/* Fans far weaker than the simulated ovens' own 0.022 /s, as the measured one is. */
 static const float FAN_LOSSES[] = {0.008f, 0.010f};
 /* A deadband this wide puts the fan's threshold 60 C over the target: the same run with no fan. */
 #define NO_FAN_DEADBAND_C_X10 300
@@ -669,6 +942,41 @@ static void frozen_probes_with_the_fan(void)
     printf("  both probes frozen around a lowered target: %u cases, %u with the fan on, all stopped, %u by the "
            "probe rule, hottest chamber %.0f C\n", tried, fan_on, by_probe, hottest);
     CHECK(fan_on > 100 && hottest < 280.0f);
+}
+
+/* A fan as weak as the measured one brings a 200 C hold down to 150 C. A model that takes it for stronger makes up
+ * the difference with elements it believes are still hot, and then heats late. */
+static void weak_fan_run(unsigned index, void *out)
+{
+    oven_t oven = OVENS[plausible_ovens[index]];
+    oven.fan_loss = BENCH_FAN_LOSS;
+    plant_t p;
+    plant_reset(&p, &oven, 1.0f, 1.0f);
+    app_init();
+    load_own_constants(&oven);
+    settings_set_profile_fan_duty_percent(100); /* Off only when the fan is no longer asked for. */
+    start_hold_at(200);
+    for (unsigned k = 0; k < 2400; ++k)
+        plant_cycle(&p);
+    app_adjust_hold_target_c_x10((int16_t)(1500 - control_hold_target()));
+    bool fanned = false;
+    for (unsigned k = 0; k < 2400 && !(fanned && !fan_pin()); ++k) {
+        plant_cycle(&p);
+        fanned |= fan_pin();
+    }
+    CHECK(fanned && !fan_pin() && supervisor_stop()->cause == STOP_NONE);
+    *(float *)out = heat_model_state()->element - p.element;
+}
+
+static void a_weak_fan_leaves_the_elements_estimate_near(void)
+{
+    float *off = run_parallel(plausible_count, sizeof *off, weak_fan_run);
+    float most = 0;
+    for (unsigned i = 0; i < plausible_count; ++i)
+        most = fmaxf(most, fabsf(off[i]));
+    printf("  element estimate when a weak fan goes off, %u ovens: off by %.2f of full at most\n", plausible_count,
+           most);
+    CHECK(most < 0.15f);
 }
 
 /* Rule F and the model's stop, directly. */
@@ -1159,9 +1467,9 @@ static void a_paused_profile_keeps_its_drift(void)
  * the second run is a false stop. The bounds are per thousand runs and sit just above what this sweep measures;
  * docs/CONTROL_STRATEGY.md has the rates, and those without the kept drift.
  *
- * "150 C then SAC305", NO_RISE of 627 runs after 10, 60, 300 and 1200 s: 70, 0, 0, 0 with the old SAC305 curve, 80, 8,
+ * "150 C then SAC305", NO_RISE of 627 runs after 10, 60, 300 and 1200 s: 71, 0, 0, 0 with the old SAC305 curve, 60, 2,
  * 7, 8 with the new one. The new curve asks for 150 C at 100 s where the old one asked for 120 C at 90 s, so it heats
- * harder and is stopped by the same rule that stops "150 C again" (7, 8 and 15 of 627 at 60, 300 and 1200 s). That cost
+ * harder and is stopped by the same rule that stops "150 C again" (0, 8 and 15 of 627 at 60, 300 and 1200 s). That cost
  * is accepted: the three later bounds are 15 per thousand, up from 10. No oven is set aside, which would hide a rise
  * in the others. */
 static const float RESTART_FANS[] = {0.008f, 0.010f, 0.022f};
@@ -1251,10 +1559,18 @@ int main(void)
     failed |= test_case("cold inputs that have not moved yet do not stop", cold_starts);
     failed |= test_case("a fan weaker than the model's causes no false stop", fan_gives_no_false_stop);
     failed |= test_case("both probes frozen with the fan cycling still stop", frozen_probes_with_the_fan);
+    failed |= test_case("a weak fan does not leave the elements judged hot",
+                        a_weak_fan_leaves_the_elements_estimate_near);
     failed |= test_case("a warm restart", warm_restart);
     failed |= test_case("a hold target changed up and down", target_changes);
     failed |= test_case("a profile paused and resumed", pause_resume);
     failed |= test_case("the last run's drift fades, and a reset or forgetting clears it", the_last_runs_drift_fades);
+    failed |= test_case("a lower plateau after the peak is held", lower_plateau);
+    failed |= test_case("a rise after a dip is heated", dip_and_rise);
+    failed |= test_case("a lower plateau paused and resumed", paused_plateau);
+    failed |= test_case("a stop on a lower plateau keeps the heater off", stopped_plateau);
+    failed |= test_case("a fall too slow for its plateau ends unheated and unstopped", slow_fall);
+    failed |= test_case("probes frozen on a lower plateau make the oven no hotter", dead_probes_on_a_lower_plateau);
     failed |= test_case("nothing learned in a stopped run carries over", a_stopped_run_teaches_the_next_nothing);
     failed |= test_case("a paused profile keeps its drift", a_paused_profile_keeps_its_drift);
     failed |= test_case("a run started on a warm oven is rarely judged lost", restarts_are_rarely_judged_lost);
