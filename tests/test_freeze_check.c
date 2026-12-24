@@ -107,8 +107,7 @@ static void manual_hold(void)
     tap(DOWN_Pin); /* TIME */
     tap(DOWN_Pin);     /* START HOLD */
     check_banner();
-    static const uint8_t selected_start[] = {0xb9, 0xb6, 0xb6, 0xb6, 0xce};
-    CHECK_BYTES(&host_lcd[4][12], selected_start, sizeof selected_start);
+    CHECK(bake_selection(BAKE_START));
     step(500U);
     tap(OK_START_Pin);
     heated_cycles(1);

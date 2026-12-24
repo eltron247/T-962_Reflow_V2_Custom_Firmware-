@@ -172,4 +172,37 @@ static inline bool run_abort(bool selected)
 {
     return side_box(55U, 63U, selected) && small_text(109U, 57U, "ABORT", selected);
 }
+
+/* BAKE/MANUAL MODE, idle: its items in cursor order. A selected row is inverted up to the side column. */
+enum { BAKE_SETPOINT, BAKE_TIMER, BAKE_START, BAKE_BACK };
+
+static inline bool bake_rows(unsigned item)
+{
+    return lcd_text(0, 0, "BAKE/MANUAL MODE", false) && (host_lcd[1][106] == 0xff) == (item == BAKE_SETPOINT) &&
+           (host_lcd[2][106] == 0xff) == (item == BAKE_TIMER);
+}
+
+/* This item is selected and no other, with the START and BACK boxes beside it. */
+static inline bool bake_selection(unsigned item)
+{
+    return bake_rows(item) && side_box(22U, 36U, item == BAKE_START) && small_text(109U, 27U, "START", item == BAKE_START) &&
+           side_box(40U, 54U, item == BAKE_BACK) && small_text(111U, 45U, "BACK", item == BAKE_BACK);
+}
+
+/* A value of this row is being changed: the column shows the two arrows and OK / SAVE. */
+static inline bool bake_editing(unsigned item)
+{
+    return bake_rows(item) && side_box(9U, 19U, true) && side_box(22U, 32U, true) && side_box(40U, 54U, true) &&
+           small_text(115U, 42U, "OK", true) && small_text(111U, 48U, "SAVE", true);
+}
+
+/* Running or warming up: only STOP, selected. */
+static inline bool bake_running(void)
+{
+    for (unsigned y = 37U; y < 56U; ++y)
+        for (unsigned x = 108U; x < 128U; ++x)
+            if (lcd_pixel(x, y))
+                return false;
+    return lcd_text(0, 0, "BAKE/MANUAL MODE", false) && side_box(22U, 36U, true) && small_text(111U, 27U, "STOP", true);
+}
 #endif

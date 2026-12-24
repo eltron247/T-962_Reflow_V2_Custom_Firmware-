@@ -278,7 +278,6 @@ static void FormatProbeTempLine(char *dst, const char *label, int16_t temp_x10, 
 static void FormatProbeFaultLine(char *dst, const char *label);
 static void FormatDiagTripleLine(char *dst, char prefix, uint16_t a, uint16_t b, uint16_t c);
 static void FormatDiagTempDualLine(char *dst, char left_prefix, int16_t left_x10, char right_prefix, int16_t right_x10, uint8_t units_f);
-static void FormatDiagCjOvenFaultLine(char *dst, const app_status_t *status);
 static void FormatDiagStatusLine(char *dst, const app_status_t *status);
 static void FormatStorageStatusLine(char *dst);
 static void FormatValueLine(char *dst, const char *label, int16_t value_x10, uint8_t units_f);
@@ -286,7 +285,6 @@ static void FormatSimpleStateLine(char *dst, const char *label, const char *valu
 static void FormatGainLine(char *dst, const char *label, int32_t gain_x1000);
 static void FormatHeaderLine(char *dst, const char *title, const app_status_t *status);
 static void FormatActionLine(char *dst, const char *label, uint8_t selected);
-static void FormatManualPvTargetLine(char *dst, const app_status_t *status);
 static const char *UI_GetServiceItemLabel(uint8_t item);
 static uint8_t UI_GetServiceItemStartPage(uint8_t item);
 static uint8_t UI_GetServicePageGroup(uint8_t page);
@@ -295,6 +293,7 @@ static uint8_t UI_GetLastServiceSubPage(uint8_t group);
 static uint8_t UI_FindNextServicePage(uint8_t current_page);
 static uint8_t UI_FindPrevServicePage(uint8_t current_page);
 static void UI_Render(void);
+static void UI_DrawArrowBox(uint8_t y, bool up);
 static void UI_ShowMainMenu(ui_menu_item_t item);
 static void UI_ShowSelect(void);
 static void UI_ButtonsScreenChanged(bool up, bool down, bool ok, uint32_t now_ms);
@@ -1066,55 +1065,6 @@ static void FormatDiagTempDualLine(char *dst, char left_prefix, int16_t left_x10
                  (int)(right_abs % 10));
 }
 
-static void FormatDiagCjOvenFaultLine(char *dst, const app_status_t *status)
-{
-  char fault_buf[8];
-  char temp_buf[20];
-  int16_t cj_x10 = status->temps.cj_display_x10;
-  int16_t cj_abs = (cj_x10 < 0) ? (int16_t)(-cj_x10) : cj_x10;
-  uint8_t copy_len;
-
-  FormatDiagStatusLine(fault_buf, status);
-
-  if (status->temps.oven_avg_valid != 0U)
-  {
-    int16_t oven_x10 = status->temps.oven_avg_display_x10;
-    int16_t oven_abs = (oven_x10 < 0) ? (int16_t)(-oven_x10) : oven_x10;
-    (void)snprintf(temp_buf, sizeof(temp_buf), "C%d.%1d O%d.%1d",
-                   (int)(cj_x10 / 10),
-                   (int)(cj_abs % 10),
-                   (int)(oven_x10 / 10),
-                   (int)(oven_abs % 10));
-  }
-  else
-  {
-    (void)snprintf(temp_buf, sizeof(temp_buf), "C%d.%1d O---.-",
-                   (int)(cj_x10 / 10),
-                   (int)(cj_abs % 10));
-  }
-
-  copy_len = (uint8_t)strlen(temp_buf);
-  if (copy_len > 12U)
-  {
-    copy_len = 12U;
-  }
-
-  memcpy(dst, temp_buf, copy_len);
-  dst[copy_len++] = ' ';
-
-  {
-    uint8_t fault_len = (uint8_t)strlen(fault_buf);
-    if (fault_len > (uint8_t)(19U - copy_len))
-    {
-      fault_len = (uint8_t)(19U - copy_len);
-    }
-    memcpy(&dst[copy_len], fault_buf, fault_len);
-    copy_len = (uint8_t)(copy_len + fault_len);
-  }
-
-  dst[copy_len] = ' ';
-}
-
 static void FormatDiagStatusLine(char *dst, const app_status_t *status)
 {
   uint8_t pos = 0U;
@@ -1271,36 +1221,6 @@ static int UI_WholeDisplayTemp(int16_t c_x10, bool fahrenheit)
   int16_t displayed = fahrenheit ? temps_c_to_f_x10(c_x10) : c_x10;
   return (displayed + (displayed < 0 ? -5 : 5)) / 10;
 }
-
-static void FormatProfilePvTargetLine(char *dst, const app_status_t *status)
-{
-  uint16_t pv_abs = (status->profile_current_display_x10 < 0) ? 0U : (uint16_t)status->profile_current_display_x10;
-  uint16_t tv_abs = (status->profile_target_display_x10 < 0) ? 0U : (uint16_t)status->profile_target_display_x10;
-
-  snprintf(dst, 20U, "PV%u.%u%c TV%u.%u%c",
-           (unsigned int)(pv_abs / 10U),
-           (unsigned int)(pv_abs % 10U),
-           status->display_units_f ? 'F' : 'C',
-           (unsigned int)(tv_abs / 10U),
-           (unsigned int)(tv_abs % 10U),
-           status->display_units_f ? 'F' : 'C');
-}
-
-
-static void FormatManualPvTargetLine(char *dst, const app_status_t *status)
-{
-  uint16_t pv_abs = (status->control_temp_display_x10 < 0) ? 0U : (uint16_t)status->control_temp_display_x10;
-  uint16_t tg_abs = (status->control_target_display_x10 < 0) ? 0U : (uint16_t)status->control_target_display_x10;
-
-  (void)snprintf(dst, 20U, "PV%u.%u%c TG%u.%u%c",
-                 (unsigned int)(pv_abs / 10U),
-                 (unsigned int)(pv_abs % 10U),
-                 status->display_units_f ? 'F' : 'C',
-                 (unsigned int)(tg_abs / 10U),
-                 (unsigned int)(tg_abs % 10U),
-                 status->display_units_f ? 'F' : 'C');
-}
-
 
 static uint16_t UI_EditorValue(void)
 {
@@ -1676,6 +1596,100 @@ static void UI_DrawResultPage(const app_status_t *status)
   UI_DrawBox(49U, 15U, true, "OK", "MENU");
 }
 
+/* A temperature to one decimal with its unit, or FAULT. */
+static void UI_FormatTemp(char *dst, size_t size, bool valid, int16_t x10, bool fahrenheit)
+{
+  unsigned magnitude = (unsigned)(x10 < 0 ? -x10 : x10);
+  if (!valid)
+    snprintf(dst, size, "FAULT");
+  else
+    snprintf(dst, size, "%s%u.%u%c", x10 < 0 ? "-" : "", magnitude / 10U, magnitude % 10U,
+             fahrenheit ? 'F' : 'C');
+}
+
+/* Inverts a text row left of the side column. */
+static void UI_InvertRow(uint8_t page)
+{
+  for (uint8_t x = 0U; x <= UI_PLOT_RIGHT; ++x)
+    g_ui.lcd_back[page][x] = (uint8_t)~g_ui.lcd_back[page][x];
+}
+
+/* What UP, DOWN and OK do while a value is being changed. A page that reports saves keeps its side column out of
+ * row 7, which the report takes. */
+static void UI_DrawEditButtons(void)
+{
+  UI_DrawArrowBox(9U, true);
+  UI_DrawArrowBox(22U, false);
+  UI_DrawBox(40U, 15U, true, "OK", "SAVE");
+}
+
+/* BAKE/MANUAL MODE: the manual hold, a serial bake and the tuning run, on one page. */
+static void UI_DrawBakePage(const app_status_t *status)
+{
+  uint16_t minutes = settings_get()->bake_minutes;
+  bool running = status->control_enabled != 0U || status->heat_output_on != 0U;
+  bool fahrenheit = status->display_units_f;
+  char line[24], first[10], second[10];
+
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, status->tuning ? "AUTO TUNE" : "BAKE/MANUAL MODE");
+  UI_FormatTemp(first, sizeof first, true, status->control_target_display_x10, fahrenheit);
+  snprintf(line, sizeof line, "SETPOINT %s", first);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
+  if (minutes == 0U)
+    snprintf(line, sizeof line, "TIMER OFF");
+  else
+    snprintf(line, sizeof line, "TIMER %u MIN", (unsigned)minutes);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
+
+  if (running)
+  {
+    const char *state = status->tuning ? "TUNING" : "HOLD ACTIVE";
+    if (status->bake_warming_up)
+      state = "WARMING UP";
+    else if (status->bake_remaining_s != 0U)
+    {
+      unsigned seconds = status->bake_remaining_s;
+      snprintf(line, sizeof line, "LEFT %02u:%02u:%02u", seconds / 3600U, seconds / 60U % 60U, seconds % 60U);
+      state = line;
+    }
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, state);
+  }
+
+  bool probes = (status->fault_bits & (FAULT_LEFT_SENSOR | FAULT_RIGHT_SENSOR)) !=
+                (FAULT_LEFT_SENSOR | FAULT_RIGHT_SENSOR);
+  UI_FormatTemp(first, sizeof first, probes, status->control_temp_display_x10, fahrenheit);
+  snprintf(line, sizeof line, "ACT %s", first);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
+  UI_FormatTemp(first, sizeof first, (status->fault_bits & FAULT_LEFT_SENSOR) == 0U,
+                status->temps.left_display_x10, fahrenheit);
+  UI_FormatTemp(second, sizeof second, (status->fault_bits & FAULT_RIGHT_SENSOR) == 0U,
+                status->temps.right_display_x10, fahrenheit);
+  snprintf(line, sizeof line, "L %s R %s", first, second);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 5U, line);
+  LCD_Small(0U, 49U, "COLD JUNCTION", false);
+  UI_FormatTemp(first, sizeof first, (status->fault_bits & FAULT_CJ_SENSOR) == 0U,
+                status->temps.cj_display_x10, fahrenheit);
+  LCD_BufferWriteString(g_ui.lcd_back, 60U, 6U, first);
+
+  if (running)
+  {
+    g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
+    UI_DrawBox(22U, 15U, true, "STOP", status->tuning ? "TUNE" : NULL);
+    return;
+  }
+  if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET)
+    UI_InvertRow(1U);
+  if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TIME)
+    UI_InvertRow(2U);
+  if (g_ui.edit_mode != UI_EDIT_NONE)
+    UI_DrawEditButtons();
+  else
+  {
+    UI_DrawBox(22U, 15U, g_ui.run_item == (uint8_t)UI_RUN_ITEM_START, "START", NULL);
+    UI_DrawBox(40U, 15U, g_ui.run_item == (uint8_t)UI_RUN_ITEM_BACK, "BACK", NULL);
+  }
+}
+
 static void UI_DrawMainMenu(const app_status_t *status)
 {
   static const char *const labels[UI_MENU_COUNT] = {
@@ -1872,58 +1886,7 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_RUN:
-      FormatHeaderLine(line, status->tuning ? "AUTO TUNE" : "MAN HOLD", status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
-      FormatManualPvTargetLine(line, status);
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
-
-      if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
-      {
-        g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
-        FormatActionLine(line, status->tuning ? "STOP TUNE" : "STOP HOLD", 1U);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-        LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-        const char *timer = status->tuning ? "TUNING" : "HOLD ACTIVE";
-        if (status->bake_warming_up)
-          timer = "WARMING UP";
-        else if (status->bake_remaining_s != 0U)
-        {
-          uint16_t seconds = status->bake_remaining_s;
-          snprintf(line, sizeof line, "LEFT %02u:%02u:%02u",
-                   (unsigned)(seconds / 3600U), (unsigned)(seconds / 60U % 60U),
-                   (unsigned)(seconds % 60U));
-          timer = line;
-        }
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, timer);
-      }
-      else
-      {
-        if (settings->bake_minutes == 0U)
-          LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, "TIME OFF");
-        else
-        {
-          snprintf(line, sizeof line, "TIME %u MIN", (unsigned)settings->bake_minutes);
-          LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, line);
-        }
-        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TARGET) LCD_BufferInvertPage(g_ui.lcd_back, 2U);
-        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_TIME) LCD_BufferInvertPage(g_ui.lcd_back, 3U);
-
-        if (g_ui.edit_mode != UI_EDIT_NONE)
-        {
-          LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, "UP/DN ADJUST");
-          LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "OK SAVE");
-          break;
-        }
-        FormatActionLine(line, "START HOLD", (g_ui.run_item == (uint8_t)UI_RUN_ITEM_START) ? 1U : 0U);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
-        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_START) LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-
-        memset(line, ' ', 19U);
-        line[19] = '\0';
-        (void)memcpy(&line[15], "BACK", 4U);
-        LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
-        if (g_ui.run_item == (uint8_t)UI_RUN_ITEM_BACK) LCD_BufferInvertPage(g_ui.lcd_back, 6U);
-      }
+      UI_DrawBakePage(status);
       break;
 
     case UI_PAGE_DIAG:
@@ -2404,12 +2367,11 @@ static void UI_ShowRun(bool reflow, bool started)
 
 void ui_serial_run_changed(bool reflow, bool started)
 {
-  /* Serial starts are refused during edits. Keep the selected profile. A serial stop goes to the main menu. */
+  /* Serial starts are refused during edits. Keep the selected profile. A stopped hold stays on its page with
+   * BACK selected; a stopped profile goes to the main menu. */
   g_ui.service_mode = 0U;
-  if (started)
-    UI_ShowRun(reflow, true);
-  else
-    UI_ShowMainMenu(UI_MENU_SELECT);
+  g_ui.menu_item = (uint8_t)UI_MENU_SELECT; /* After any run the cursor is not on RUN. */
+  UI_ShowRun(reflow, started);
   SafeCopy3(g_ui.last_button, started ? "GO " : reflow ? "ABT" : "STP");
   UI_RequestRedraw(true);
 }

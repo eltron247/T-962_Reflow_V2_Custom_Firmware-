@@ -2072,10 +2072,10 @@ static void serial_bake_target(void)
     GPIOB->IDR &= ~OK_START_Pin; /* A press intended for STOP HOLD at countdown expiry. */
     serial_cycles(1);
     CHECK(!app_get_status()->control_enabled && !output(HEAT_CTRL_Pin));
-    CHECK(host_lcd[6][127] == 0xff); /* BACK on the idle MAN HOLD page. */
+    CHECK(bake_selection(BAKE_BACK)); /* Idle again. */
     CHECK(control_hold_target() == saved.hold_target_c_x10);
     serial_cycles(1);
-    CHECK(host_lcd[6][127] == 0xff);
+    CHECK(bake_selection(BAKE_BACK));
     serial_button(OK_START_Pin, false);
 
     oven_temperature(750);
@@ -2325,32 +2325,28 @@ static void check_run_page(bool reflow)
         /* The ABORT box of the live page, selected or plain. */
         CHECK(run_abort(true) || run_abort(false));
     } else {
-        CHECK(host_lcd[4][127] == 0xff && host_lcd[4][12] == (uint8_t)~0x46U);
-        CHECK(host_lcd[6][127] == 0); /* STOP HOLD is highlighted, BACK is absent. */
+        CHECK(bake_running()); /* STOP alone, selected. */
     }
 }
 
-/* What OK on the panel leaves: ABORT goes to MAIN MENU, STOP HOLD stays on MAN HOLD with BACK selected. */
+/* What a stop from the panel or the serial line leaves: ABORT goes to MAIN MENU, a stopped hold stays on
+ * BAKE/MANUAL MODE with BACK selected. */
 static void check_stopped(bool reflow)
 {
     if (reflow) {
         check_menu_select();
     } else {
-        CHECK(host_lcd[6][127] == 0xff);
-        CHECK(host_lcd[6][90] == (uint8_t)~0x7fU); /* BACK. */
+        CHECK(bake_selection(BAKE_BACK));
     }
 }
 
-/* What the screen shows for the buttons: the two boxes of the live page, or row 6 of MAN HOLD. */
+/* What the screen shows for the buttons: the side column's boxes, on the live page or on BAKE/MANUAL MODE. */
 static void read_actions(uint8_t actions[128], bool reflow)
 {
     memset(actions, 0, 128);
-    if (reflow) {
-        for (unsigned page = 5; page < 8; ++page)
-            memcpy(&actions[20 * (page - 5)], &host_lcd[page][108], 20);
-    } else {
-        memcpy(actions, host_lcd[6], 128);
-    }
+    unsigned first = reflow ? 5U : 2U;
+    for (unsigned page = first; page < first + 3U; ++page)
+        memcpy(&actions[20 * (page - first)], &host_lcd[page][108], 20);
 }
 
 static void page_setup(const char *path)
@@ -2510,16 +2506,19 @@ static void serial_stop_buttons(void)
         task_at(host_tick + 30U); /* Same pass as the old press would have acted. */
         drain();
         CHECK(!profiles_get_status()->active && !control_get_status()->enabled && !output(HEAT_CTRL_Pin));
-        check_menu_select();
+        check_stopped(mode != 0U);
         unsigned heat = host_heat_on_writes;
         for (unsigned i = 0; i < 30U; ++i)
             serial_cycles(1);
         CHECK(host_heat_on_writes == heat);
-        check_menu_select();
+        check_stopped(mode != 0U);
         serial_button(OK_START_Pin, false);
-        check_menu_select();
+        check_stopped(mode != 0U);
         serial_tap(OK_START_Pin);
-        CHECK(browsing()); /* A new OK acts on the cursor's row. */
+        if (mode)
+            CHECK(browsing()); /* A new OK acts on the cursor's row. */
+        else
+            check_menu_select(); /* BACK. */
         CHECK(host_heat_on_writes == heat && !control_get_status()->enabled);
     }
 
@@ -2539,9 +2538,9 @@ static void serial_held_ok_start_guard(void)
     GPIOB->IDR &= ~OK_START_Pin;
     run_command("stop\n", "# ok\n");
     serial_cycles(5);
-    check_menu_select();
-    serial_tap(DOWN_Pin); /* Move to RUN while OK is still down. */
-    CHECK(main_menu(MENU_RUN));
+    check_stopped(false);
+    serial_tap(UP_Pin); /* Select START while OK is still down. */
+    CHECK(bake_selection(BAKE_START));
     unsigned heat = host_heat_on_writes;
     serial_button(OK_START_Pin, false);
     serial_tap(OK_START_Pin);
@@ -2565,14 +2564,14 @@ static void serial_held_key_bounce_at_change(void)
         task_at(host_tick + 10U);
         GPIOB->IDR &= ~UP_Pin;
         expect_reply(HEADER "\n# ok\n");
-        check_menu_select();
+        check_stopped(false);
 
         serial_button(UP_Pin, true);
-        check_menu_select();
+        check_stopped(false);
         serial_button(UP_Pin, false);
-        check_menu_select();
+        check_stopped(false);
         serial_tap(UP_Pin);
-        CHECK(main_menu(MENU_BAKE)); /* A fresh UP moves. */
+        CHECK(bake_selection(BAKE_START)); /* A fresh UP moves off BACK. */
     }
 }
 
@@ -2682,29 +2681,12 @@ static void serial_held_key_transitions(void)
                 serial_tap(OK_START_Pin);
                 CHECK(!profiles_get_status()->active && !output(HEAT_CTRL_Pin));
                 serial_button(stuck_keys[key], false);
-            } else if (change == 0) { /* Serial stop: MAIN MENU. */
-                check_menu_select();
-                if (key < 2U) {
-                    uint16_t fresh = key == 0 ? DOWN_Pin : UP_Pin;
-                    for (unsigned i = 0; i < (key == 0 ? 1U : 4U); ++i)
-                        serial_tap(fresh); /* A fresh key moves to RUN beside the stuck key. */
-                    CHECK(main_menu(MENU_RUN));
-                    serial_tap(OK_START_Pin);
-                    CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
-                    serial_button(stuck_keys[key], false);
-                } else {
-                    serial_tap(OK_START_Pin); /* Both stuck keys leave the cursor on SELECT PROFILE. */
-                    CHECK(browsing());
-                    serial_button(stuck_keys[key], false);
-                    serial_tap(OK_START_Pin); /* Choose it: the cursor is on RUN. */
-                    serial_cycles(2);
-                }
-            } else { /* The timed bake finished: MAN HOLD with BACK selected. */
+            } else { /* A serial stop, or the timed bake finishing: BAKE/MANUAL MODE with BACK selected. */
                 check_stopped(false);
                 if (key < 2U) {
                     uint16_t fresh = key == 0 ? DOWN_Pin : UP_Pin;
                     serial_tap(fresh); /* A fresh key navigates beside the stuck key. */
-                    CHECK(host_lcd[6][127] == 0);
+                    CHECK(bake_selection(key == 0 ? BAKE_SETPOINT : BAKE_START));
                     if (key == 0) {
                         serial_tap(fresh);
                         serial_tap(fresh);

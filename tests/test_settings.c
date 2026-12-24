@@ -1823,9 +1823,7 @@ static void manual_open(void)
 
 static void check_manual_selection(unsigned item)
 {
-    static const unsigned rows[] = {2, 3, 4, 6};
-    for (unsigned i = 0; i < 4; ++i)
-        CHECK(host_lcd[rows[i]][127] == (i == item ? 0xff : 0));
+    CHECK(bake_selection(item));
 }
 
 static void manual_buttons(void)
@@ -1857,8 +1855,7 @@ static void manual_buttons(void)
                 tap(OK_START_Pin);
                 check_manual_selection(0);
             } else {
-                check_manual_selection(action);
-                CHECK(host_lcd[6][0] == 0x3e); /* OK SAVE */
+                CHECK(bake_editing(action));
                 tap(OK_START_Pin);
                 CHECK_BYTES(host_lcd[7], saved, sizeof saved);
                 check_manual_selection(action);
@@ -1870,19 +1867,9 @@ static void manual_buttons(void)
 
 static void bake_edit(void)
 {
-    static const uint8_t off[] = {
-        0x3e, 0x41, 0x41, 0x41, 0x3e, 0,
-        0x7f, 0x09, 0x09, 0x09, 0x01, 0,
-        0x7f, 0x09, 0x09, 0x09, 0x01
-    };
-    static const uint8_t minutes_719[] = {
-        0x01, 0x71, 0x09, 0x05, 0x03, 0,
-        0x00, 0x42, 0x7f, 0x40, 0x00, 0,
-        0x06, 0x49, 0x49, 0x29, 0x1e
-    };
     boot_app();
     manual_open();
-    CHECK_BYTES(&host_lcd[3][5 * 6], off, sizeof off); /* TIME OFF */
+    CHECK(lcd_text(2, 0, "TIMER OFF", false));
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     CHECK(settings_get()->bake_minutes == 0);
@@ -1913,7 +1900,7 @@ static void bake_edit(void)
     boot_app();
     CHECK(settings_get()->bake_minutes == 719);
     manual_open();
-    CHECK_BYTES(&host_lcd[3][5 * 6], minutes_719, sizeof minutes_719); /* TIME 719 MIN */
+    CHECK(lcd_text(2, 0, "TIMER 719 MIN", false));
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     button(DOWN_Pin, true);
@@ -1927,7 +1914,7 @@ static void bake_edit(void)
     CHECK(settings_get()->bake_minutes == 0);
     tap(OK_START_Pin);
     idle_heat();
-    CHECK(host_lcd[6][0] == 0x3e);
+    CHECK(bake_editing(BAKE_TIMER));
     boot_app();
     CHECK(settings_get()->bake_minutes == 719);
 }

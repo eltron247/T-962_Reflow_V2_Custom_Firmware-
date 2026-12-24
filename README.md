@@ -72,10 +72,13 @@ firmware; see NOTICE and LICENSE.
   targets of 230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
   more than 10 minutes total triggers TIME LIMIT.
-- MAN HOLD TIME can be set to OFF (0) or 1 to 720 minutes. The countdown starts when a valid oven average is
-  within 2 C of the target and the cold junction reading is valid and within its limit. The supervisor allows one
-  hour from START HOLD plus the set time. When the countdown finishes, the hold ends with three long beeps.
-  Manual fan ON applies while idle and resumes when a hold or profile ends normally.
+- BAKE/MANUAL MODE shows on one page SETPOINT, TIMER (OFF, or 1 to 720 minutes; holding UP or DOWN moves faster),
+  the time left, ACT, the left and right probe temperatures and the cold junction temperature. The side column has
+  START and BACK; while running it has STOP alone. The countdown starts when a valid oven average is within 2 C of
+  the setpoint and the cold junction reading is valid and within its limit. The supervisor allows one hour from
+  START plus the set time. When the countdown finishes, the hold ends with three long beeps. STOP and the end of the
+  countdown leave the page up with BACK selected. The tuning run started over serial shows the same page, titled
+  AUTO TUNE, with STOP TUNE. Manual fan ON applies while idle and resumes when a hold or profile ends normally.
 - A serial log at 115200 baud, 8N1, with one row a second plus lines starting `#` for boot, reset reason,
   stops and acknowledgements. Profile starts log the selected profile's full name. A failed probe's column keeps its last filtered value.
   Rows carry no fault flag. The log reports a latched fault on a `# stop` line. Rows are dropped if the port falls behind. After each boot, while the oven is idle, it
@@ -165,11 +168,11 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 ### Serial run controls
 
 - `reflow` runs the selected profile and displays the live run page. `bake <C> [seconds]` displays
-  MAN HOLD with STOP HOLD selected. Use whole values from 30 to 260 °C and, when supplied, from
+  BAKE/MANUAL MODE with STOP selected. Use whole values from 30 to 260 °C and, when supplied, from
   1 to 43,200 seconds. The timer starts on the first valid oven average within 2 °C of the
   requested target with a valid, cool cold junction. The supervisor allows up to one hour plus
   that duration from the start. Omitting seconds leaves the timer off and limits the hold to
-  one hour. The target and timer apply only to that run. START HOLD on the oven still uses the
+  one hour. The target and timer apply only to that run. START on the oven still uses the
   saved target and TIME. Before `# ok`, a successful start replies with `# reflow <profile name>`,
   `# bake <C> C <seconds> s`, or `# bake <C> C no timer`.
 - A start requires a prior line ending since boot, idle heat, a valid cold junction reading, healthy probes and
@@ -178,8 +181,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   overrun reported with a delimiter damages both adjacent lines. Serial starts and stops
   ignore each held button until its own release is debounced. Fresh OK can stop or pause
   with other buttons held. Starting or resuming heat from the panel still requires UP and DOWN released.
-- `stop` ends an active or paused profile or a hold and shows MAIN MENU with the cursor on SELECT PROFILE.
-  With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
+- `stop` ends an active or paused profile or a hold. A stopped profile shows MAIN MENU with the cursor on SELECT
+  PROFILE; a stopped hold or tuning run stays on BAKE/MANUAL MODE with BACK selected. With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
   oven's OK button can acknowledge a latched stop. The UART interrupt recognizes a complete,
   clean `stop` even when replies or saves are pending. The main loop applies it at the start
   of its next pass. Any older queued start returns `# error: stopped`.
@@ -230,7 +233,7 @@ the store and verifies it); without that script, a flash starts from defaults.
 ## Attended watchdog check
 
 Build the one-use image with `make freeze-check` (`build-freeze/fw-FREEZE-CHECK.bin`).
-The display says FREEZE CHECK from boot. Start a manual hold with the existing START HOLD control.
+The display says FREEZE CHECK from boot. Start a manual hold with START on BAKE/MANUAL MODE.
 After five continuous seconds of heat, the display should freeze. Watch for the heater to go off across the reset
 and for WATCHDOG RESET to appear. The stop stays latched until a fresh OK press when PRESS OK appears.
 Flash the normal `build/fw.bin` afterwards.

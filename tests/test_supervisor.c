@@ -570,7 +570,6 @@ static void bake_warmup_timeout(void)
 
 static void bake_exact_end(void)
 {
-    static const uint8_t digit_one[] = {0x00, 0x42, 0x7f, 0x40, 0x00};
     readings(790, 790);
     app_init();
     const app_status_t *status = app_get_status();
@@ -582,7 +581,7 @@ static void bake_exact_end(void)
     step(400);
     tap(OK_START_Pin);
     CHECK(status->control_enabled && status->bake_warming_up);
-    CHECK(host_lcd[6][0] == 0x3f); /* WARMING UP */
+    CHECK(lcd_text(3, 0, "WARMING UP", false));
     cycles(8);
     CHECK(status->bake_warming_up && !status->bake_remaining_s && !heat());
 
@@ -592,8 +591,7 @@ static void bake_exact_end(void)
     uint32_t start = host_tick;
     /* 1.3 C under the target the heater is modulated, so this cycle may be an off one: check the planned power. */
     CHECK(!status->bake_warming_up && status->bake_remaining_s == 60 && control_get_status()->heat_duty_percent > 0);
-    CHECK(host_lcd[6][0] == 0x7f && host_lcd[6][6] == 0x7f); /* LEFT */
-    CHECK_BYTES(&host_lcd[6][9 * 6], digit_one, sizeof digit_one); /* 00:01:00 */
+    CHECK(lcd_text(3, 0, "LEFT 00:01:00", false));
 
     settings_set_bake_minutes(720);
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
@@ -606,17 +604,17 @@ static void bake_exact_end(void)
     uint32_t before_buttons = host_tick;
     tap(UP_Pin);
     tap(DOWN_Pin);
-    CHECK(host_lcd[4][127] == 0xff && status->control_enabled); /* STOP HOLD */
+    CHECK(bake_running() && status->control_enabled);
     step(before_buttons + 250U - host_tick);
     readings(250, 250); /* A jump far under the target, to have the heater fully on up to the deadline. */
     while (host_tick + 250U < start + 60000U && status->control_enabled)
         cycles(1);
     CHECK(host_tick == start + 59750U && status->bake_remaining_s == 1 && heat());
-    CHECK_BYTES(&host_lcd[6][12 * 6], digit_one, sizeof digit_one); /* 00:00:01 */
+    CHECK(lcd_text(3, 0, "LEFT 00:00:01", false));
     cycles(1);
     CHECK(host_tick == start + 60000U && !status->control_enabled && !heat());
     CHECK(supervisor_stop()->cause == STOP_NONE && status->bake_remaining_s == 0);
-    CHECK(host_lcd[6][127] == 0xff); /* BACK, on idle MAN HOLD. */
+    CHECK(bake_selection(BAKE_BACK)); /* Idle again, BACK selected. */
     tap(OK_START_Pin);
     CHECK(main_menu(MENU_SELECT));
     CHECK(!status->control_enabled && !heat());
@@ -641,15 +639,15 @@ static void active_hold_buttons(void)
                 readings(250, 250);
                 cycles(8);
             }
-            CHECK(heat() && host_lcd[4][127] == 0xff);
+            CHECK(heat() && bake_running());
             CHECK(status->bake_warming_up == (state == 1));
             CHECK((status->bake_remaining_s != 0U) == (state == 2));
             tap(keys[key]);
             if (keys[key] != OK_START_Pin) {
-                CHECK(heat() && status->control_enabled && host_lcd[4][127] == 0xff);
+                CHECK(heat() && status->control_enabled && bake_running());
                 tap(OK_START_Pin);
             }
-            CHECK(!heat() && !status->control_enabled && host_lcd[6][127] == 0xff);
+            CHECK(!heat() && !status->control_enabled && bake_selection(BAKE_BACK));
             tap(OK_START_Pin); /* BACK after STOP HOLD. */
             CHECK(!heat() && !status->control_enabled && main_menu(MENU_SELECT));
         }
@@ -784,7 +782,7 @@ static void service_bake(void)
     CHECK(status->control_enabled && status->bake_remaining_s == 1);
     cycles(1);
     CHECK(!status->control_enabled && !heat() && supervisor_stop()->cause == STOP_NONE);
-    CHECK(buzzer_on() && host_lcd[6][127] == 0xff);
+    CHECK(buzzer_on() && bake_selection(BAKE_BACK));
 }
 
 static void profile_finish_sound(void)
