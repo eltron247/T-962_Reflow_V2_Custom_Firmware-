@@ -126,8 +126,15 @@ rest, so calibration offsets do not matter, and allows for the left input readin
 It says which constants the logs cannot tell apart; where they cannot, it gives the values nearest the built-in
 ones. A log with a long steady hold pins down the loss, and a cold start at full power followed by its coast
 pins down the lags. The model has no slow wall mass, so after the fan has run it cools much faster than the oven;
-the tool leaves those rows out of the five constants. The log has one row a second, so heater periods between one
-and two seconds are only roughly known from it.
+the tool leaves those rows out of the five constants.
+
+The log has one row a second and each row only says whether the heater was on at that moment. Where two rows differ,
+the tool fits the time of the switch between them along with the constants, from two starts. A log with a few
+hundred switches takes up to half a minute. Tested on the firmware's own logs of 150 C holds on five simulated ovens
+without wall mass: taking the rows as they stand, the fit was off by 0.6 to 2.8 C RMS, with probe lags up to 5 s and
+element lags up to 9 s wrong. With the switches fitted it was off by under 0.1 C RMS, and the constants were within
+2 s (element lag), 1.1 s (probe lag), 0.04 C/s, 0.0003 /s and 0.1 (convected share). The ranges it prints can still
+be a little narrow for such a log.
 
 ## The tuning run
 

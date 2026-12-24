@@ -11,6 +11,10 @@ probes' offsets do not matter.
 The model has no slow wall mass, so it cools far faster than the oven does once the fan has run. The five
 constants are fitted to the rows where the fan has not run since the last heat, and the fan's loss only to the
 first minute of each time it runs.
+
+A row says whether the heater was on at that moment, not for how much of the second. Where two rows differ, the
+time of the switch between them is fitted along with the constants. Taking the rows as they stand instead puts
+the fit of a hold, which switches hundreds of times, far off.
 """
 
 import argparse
@@ -34,6 +38,10 @@ BUILT_IN = (25.0, 10.482, 2.4577, 0.0015, 0.5)
 TOLERANCE_SHARE, TOLERANCE_C = 0.10, 0.05
 FAN_SCORED_S = 60.0     # Fan rows this long after it starts say how fast it cools; later, the walls do.
 TAIL_S = 600.0          # Rows this long after the last heat add only the slow loss, and cost time.
+# A switch falls anywhere in its second, so over a run of this many switches the heat given stays close to what the
+# rows count. Without that the fit can move the average power, and with it the loss, as it pleases.
+BLOCK_SWITCHES = 20
+READING_NOISE_C = 0.1   # What one reading is worth, to weigh that against.
 
 ROW = re.compile(r"^(?:(\d+\.\d+) )?(\d+\.\d,(?:-?\d+\.\d,){4}-?\d+,-?\d+\.\d,\d+,\d+,-?\d+\.\d,"
                  r"(?:STANDBY|BAKE|REFLOW))\s*$")
@@ -85,6 +93,14 @@ class Log:
         steps = int(time[-1] / DT) + 1
         held = np.clip(np.searchsorted(time, np.arange(steps) * DT, side="right") - 1, 0, len(time) - 1)
         self.heat, self.fan = heat[held], fan[held]
+        self.sampled = self.heat
+        # Where the heater switched between two rows a second apart: first grid cell, cells, and whether on.
+        switches = []
+        for i in np.flatnonzero((heat[:-1] > 0.5) != (heat[1:] > 0.5)):
+            cells = np.flatnonzero(held == i)
+            if cells.size and time[i + 1] - time[i] < 1.5:
+                switches.append((int(cells[0]), int(cells.size), bool(heat[i + 1] > 0.5)))
+        self.switches = switches
         self.at = np.minimum((time / DT + 0.5).astype(int), steps - 1)
         self.measured = (left - self.rest[0], right - self.rest[1])
         # Rows that score the five constants, and rows that score the fan's loss.
@@ -101,7 +117,36 @@ class Log:
                 self.fanned[i] = fan[i] > 0.0 and time[i] - fan_since <= FAN_SCORED_S
         self.has_fan = bool(fan.any())
 
-    def output(self, element_tau, convected):
+    def place(self, shares):
+        """Sets each switch within its second: shares is the part of that second with the heater on."""
+        heat = self.sampled.copy()
+        for (first, cells, rising), share in zip(self.switches, shares):
+            cell = np.arange(cells)
+            heat[first:first + cells] = np.clip(cell + 1 - cells * (1.0 - share) if rising
+                                                else cells * share - cell, 0.0, 1.0)
+        self.heat = heat
+
+    def switch_slopes(self, element_tau, convected, share):
+        """How the element's output at each step changes with each switch's share."""
+        cold4 = ELEMENT_COLD ** 4
+        per_full = 1.0 / ((1.0 - cold4) * (1.0 - convected) + convected * (1.0 - ELEMENT_COLD))
+        x = np.empty(len(self.heat))
+        self.output(element_tau, convected, x)
+        slope = (4.0 * (1.0 - convected) * x ** 3 + convected) * per_full
+        rate = DT / element_tau
+        added = {}
+        for n, ((first, cells, rising), s) in enumerate(zip(self.switches, share)):
+            edge = cells * (1.0 - s) if rising else cells * s
+            added.setdefault(first + min(int(edge), cells - 1), []).append((n, rate * cells))
+        state, slopes = np.zeros(len(self.switches)), np.empty((len(x), len(self.switches)))
+        for i in range(len(x)):
+            slopes[i] = slope[i] * state
+            state *= 1.0 - rate * slope[i]
+            for n, amount in added.get(i, ()):
+                state[n] += amount
+        return slopes
+
+    def output(self, element_tau, convected, states=None):
         """The element's output, as a share of full, at each step."""
         cold4 = ELEMENT_COLD ** 4
         per_full = 1.0 / ((1.0 - cold4) * (1.0 - convected) + convected * (1.0 - ELEMENT_COLD))
@@ -113,6 +158,8 @@ class Log:
             square = x * x
             q = square * square * radiated + linear * x - offset
             out[i] = q
+            if states is not None:
+                states[i] = x
             x += rate * (power - q)
             if x < ELEMENT_COLD:
                 x = ELEMENT_COLD
@@ -120,17 +167,18 @@ class Log:
 
     def reading(self, output, rate, probe_tau, loss, fan_loss):
         """The reading's rise for one side, without the left input's dead zone."""
+        """With output a column for each switch, the same of the reading's slopes."""
         loses = loss + fan_loss * self.fan
         if self.has_fan:
-            chamber, rise = 0.0, np.empty(len(output))
-            for i, (q, out) in enumerate(zip(output.tolist(), loses.tolist())):
-                chamber += DT * (rate * q - out * chamber)
+            chamber, rise = 0.0, np.empty(output.shape)
+            for i, out in enumerate(loses.tolist()):
+                chamber = chamber + DT * (rate * output[i] - out * chamber)
                 rise[i] = chamber
         else:
-            rise = lfilter([DT * rate], [1.0, -(1.0 - DT * loss)], output)
+            rise = lfilter([DT * rate], [1.0, -(1.0 - DT * loss)], output, axis=0)
         lag = DT / probe_tau
-        probe = lfilter([lag], [1.0, -(1.0 - lag)], rise)
-        shown = lfilter([FILTER], [1.0, -(1.0 - FILTER)], probe)
+        probe = lfilter([lag], [1.0, -(1.0 - lag)], rise, axis=0)
+        shown = lfilter([FILTER], [1.0, -(1.0 - FILTER)], probe, axis=0)
         # The firmware predicts a cycle and then corrects; a row shows the state after its cycle.
         return shown[self.at]
 
@@ -175,6 +223,71 @@ def fit_sides(logs, start, fixed):
     return full(result.x), float(np.sqrt(np.mean(result.fun ** 2)))
 
 
+def fit_switches(logs, start, fixed):
+    """Fits the time of every switch with the constants not named in fixed, and leaves the logs' heat so set."""
+    free = [i for i in range(len(start)) if i not in fixed]
+    base = start.copy()
+    for index, value in fixed.items():
+        base[index] = value
+    ends = np.cumsum([len(free)] + [len(log.switches) for log in logs])
+    # One row for each block of switches: (heat on added by its switches) over its standard deviation.
+    blocks, expected = [], []
+    for log, first, end in zip(logs, ends, ends[1:]):
+        for at in range(first, end, BLOCK_SWITCHES):
+            count = min(BLOCK_SWITCHES, end - at)
+            row = np.zeros(ends[-1])
+            row[at:at + count] = READING_NOISE_C / np.sqrt(count / 12.0)
+            blocks.append(row)
+            falling = sum(not rising for _, _, rising in log.switches[at - first:at - first + count])
+            expected.append(falling * READING_NOISE_C / np.sqrt(count / 12.0))
+    blocks, expected = np.array(blocks), np.array(expected)
+
+    def errors(x):
+        p = base.copy()
+        p[free] = x[:len(free)]
+        for log, first, end in zip(logs, ends, ends[1:]):
+            log.place(x[first:end])
+        return np.concatenate([side_errors(logs, p), blocks @ x - expected])
+
+    def slopes(x):
+        here = errors(x)
+        out = np.zeros((len(here), len(x)))
+        out[len(here) - len(blocks):] = blocks
+        for column in range(len(free)):
+            step = 1e-6 * max(abs(x[column]), 1e-3)
+            moved = x.copy()
+            moved[column] += step
+            out[:, column] = (errors(moved) - here) / step
+            out[len(here) - len(blocks):, column] = 0.0
+        errors(x)
+        p = base.copy()
+        p[free] = x[:len(free)]
+        element_tau, convected, loss, fan_loss, rate_l, tau_l, rate_r, tau_r = p
+        row = 0
+        for log, first, end in zip(logs, ends, ends[1:]):
+            heat = log.switch_slopes(element_tau, convected, x[first:end])
+            left = log.sides(p)[0]
+            for side, (rate, tau) in enumerate(((rate_l, tau_l), (rate_r, tau_r))):
+                of_side = log.reading(heat, rate, tau, loss, fan_loss)
+                if side == 0:
+                    of_side[left <= log.dead] = 0.0
+                use = of_side[log.still]
+                out[row:row + len(use), first:end] = use
+                row += len(use)
+        return out
+
+    switches = ends[-1] - len(free)
+    low = np.concatenate([BOUNDS[0][free], np.zeros(switches)])
+    high = np.concatenate([BOUNDS[1][free], np.ones(switches)])
+    x0 = np.concatenate([base[free], np.full(switches, 0.5)])
+    scale = np.concatenate([(BOUNDS[1][free] - BOUNDS[0][free]) / 10.0, np.full(switches, 0.3)])
+    result = least_squares(errors, x0, jac=slopes, bounds=(low, high), x_scale=scale, ftol=1e-4, xtol=1e-5)
+    errors(result.x)
+    p = base.copy()
+    p[free] = result.x[:len(free)]
+    return p
+
+
 def average_constants(logs, p):
     """The firmware models one chamber, on the average of the two sides. Returns its five constants and the
     error against the measured average."""
@@ -206,6 +319,19 @@ def from_built_in(constants):
 def fit(paths, left_dead):
     logs = [Log(path, left_dead) for path in paths]
     fixed = {3: FAN_LOSS_IN_FIRMWARE}
+    # A log with switches between its rows: fit their times with the constants, from a lightly and a heavily
+    # losing start, since the two can trade. The better one's times are used from here on; how far apart the two
+    # end up is part of what the logs cannot tell.
+    switched = []
+    if any(log.switches for log in logs):
+        for element_tau, loss in ((18.0, 0.001), (32.0, 0.010)):
+            start = START.copy()
+            start[0], start[2] = element_tau, loss
+            p = fit_switches(logs, start, fixed)
+            error = float(np.sqrt(np.mean(side_errors(logs, p) ** 2)))
+            switched.append(((*average_constants(logs, p), p, error), [log.heat for log in logs]))
+        for log, heat in zip(logs, min(switched, key=lambda found: found[0][3])[1]):
+            log.heat = heat
     best, best_error = min((fit_sides(logs, np.where(np.arange(8) == 0, tau, START), fixed)
                             for tau in (18.0, 32.0)), key=lambda found: found[1])
     # Hold one constant at a time over its range and refit the rest: how far it can move without the error
@@ -216,9 +342,10 @@ def fit(paths, left_dead):
         for value in values:
             profile.append(fit_sides(logs, best, {**fixed, index: float(value)}))
     profile.append(fit_sides(logs, best, {**fixed, 0: BUILT_IN[0], 2: BUILT_IN[3], 1: BUILT_IN[4]}))
-    best_error = min(error for _, error in profile)
+    best_error = min([error for _, error in profile] + [found[0][3] for found in switched])
     limit = max(best_error * (1.0 + TOLERANCE_SHARE), best_error + TOLERANCE_C)
     near = [(*average_constants(logs, p), p, error) for p, error in profile if error <= limit]
+    near += [found for found, _ in switched if found[3] <= limit]
     # Of the fits that explain the data about equally well, take the one nearest the built-in constants: where
     # the data cannot tell, there is no reason to move.
     chosen, average_error, best, side_error = min(near, key=lambda found: from_built_in(found[0]))
@@ -238,6 +365,9 @@ def report(paths, left_dead):
     for log in logs:
         warm = " (not at rest before the first heat: treat this fit with suspicion)" if log.warm else ""
         print(f"{log.path}: {log.rows} rows, rest left {log.rest[0]:.1f} right {log.rest[1]:.1f}{warm}")
+    switches = sum(len(log.switches) for log in logs)
+    if switches:
+        print(f"the heater switched {switches} times between two rows; when, within that second, was fitted too")
     print(f"both sides: rms error {side_error:.2f} C; left heat rate {sides[4]:.3f} probe lag {sides[5]:.1f}, "
           f"right heat rate {sides[6]:.3f} probe lag {sides[7]:.1f}")
     print(f"the firmware's one-chamber model on the average: rms error {average_error:.2f} C")

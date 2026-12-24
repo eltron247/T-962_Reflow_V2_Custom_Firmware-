@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""tools/fit_heat_model.py on logs made from a known oven: it finds the constants again and prints the command."""
+"""tools/fit_heat_model.py on logs made from a known oven: it finds the constants again and prints the command.
 
+    test_fit_heat_model.py build/host/hold_log
+"""
+
+from concurrent.futures import ProcessPoolExecutor
 import io
 from pathlib import Path
 import random
 import re
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -57,7 +62,35 @@ def run(*args):
     return status, out.getvalue(), err.getvalue()
 
 
-def main():
+# Ovens whose pulsed holds are far off if the rows are taken as they stand: probe lag 1.5 s for 4 in the first,
+# element lag 35 s for 26 in the second.
+PULSED = ((20.0, 4.0, 2.6, 0.002, 0.5), (26.0, 10.0, 2.3, 0.004, 0.4))
+
+
+def pulsed_hold(job):
+    """The host-built firmware's own log of a hold on this oven, fitted."""
+    program, oven, path = job
+    with open(path, "w", encoding="ascii") as log:
+        subprocess.run([program, *map(str, oven)], stdout=log, check=True)
+    return run("--left-dead", "0", path)
+
+
+def check_pulsed_holds(program, folder):
+    jobs = [(program, oven, folder / f"hold{i}.csv") for i, oven in enumerate(PULSED)]
+    with ProcessPoolExecutor() as pool:
+        for oven, (status, out, err) in zip(PULSED, pool.map(pulsed_hold, jobs)):
+            assert status == 0 and not err, (status, err)
+            command = re.search(r"^model (\S+) (\S+) (\S+) (\S+) (\S+)$", out, re.MULTILINE)
+            found = [float(value) for value in command.groups()]
+            for value, true, slack in zip(found, oven, (6.0, 2.0, 0.2, 0.0015, 0.2)):
+                assert abs(value - true) <= slack, (found, oven, out)
+            error = float(re.search(r"both sides: rms error ([0-9.]+) C", out).group(1))
+            switched = re.search(r"the heater switched (\d+) times", out)
+            assert error < 0.3 and switched and int(switched.group(1)) > 50, out
+    print("PASS fit tool finds the oven behind the firmware's own log of a pulsed hold")
+
+
+def main(argv):
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         # A cold start at full power and its coast, a long hold, then the fan: enough to separate them.
@@ -79,6 +112,8 @@ def main():
         assert "rest left 22.6 right 33.8" in out and "element lag s" in out, out
         print("PASS fit tool finds a known oven's constants from two logs and prints the command")
 
+        check_pulsed_holds(argv[1], folder)
+
         nothing = folder / "idle.csv"
         write_log(nothing, [(60, 0, False)], 3, True)
         status, out, err = run(nothing)
@@ -94,4 +129,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))

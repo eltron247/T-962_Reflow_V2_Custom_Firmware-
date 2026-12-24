@@ -60,11 +60,11 @@ build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h
 build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Itests/host -IInc $(filter %.c,$^) $(HOST_LDFLAGS) -lm -o $@
-test: $(TESTS) build/host/oven
+test: $(TESTS) build/host/oven build/host/hold_log
 	@status=0; for test in $(TESTS); do $$test || status=1; done; exit $$status
 	python3 tests/check_lcd_font.py $(HOSTCC)
 	python3 tests/test_t962.py build/host/oven
-	python3 tests/test_fit_heat_model.py
+	python3 tests/test_fit_heat_model.py build/host/hold_log
 clean:
 	$(RM) -r build build-freeze
 -include $(OBJECTS:.o=.d) $(FREEZE_OBJECTS:.o=.d)
