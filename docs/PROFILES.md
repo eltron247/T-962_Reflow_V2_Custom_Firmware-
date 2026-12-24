@@ -221,11 +221,11 @@ These compare the five curves above with the five they replace, under the same c
 simulations**: ovens fitted to one heated run of a real oven, with no board in them. They say how the control
 follows each curve, not what a board reaches.
 
-**All stop counts here, in both tables, are provisional** until bench runs (the 75 C hold and the tuning run) measure
+**All stop counts here, in every table, are provisional** until bench runs (the 75 C hold and the tuning run) measure
 the real oven's side ratio, the right side's heat over the left's.
 
-Every run in both tables starts from a cold oven. For a run started on an oven still warm from the last one, see
-"What this leaves open" in docs/CONTROL_STRATEGY.md.
+Every run in the first two tables starts from a cold oven. For SAC305 on an oven still warm from the last run, see
+"SAC305 started on a warm oven" below; "What this leaves open" in docs/CONTROL_STRATEGY.md has other restarts.
 
 Each curve ran 234 times: 26 ovens, the right side given 1.15, 1.25 or 1.40 times the heat of the left, and heating
 power of 0.81, 1.00 or 1.15 of rated (line voltage). "Built-in" constants are the heat model the firmware ships
@@ -264,12 +264,12 @@ What this shows:
   with CANNOT FOLLOW only beyond 40 C.
 - **Three new curves stop more often than the ones they replace** (bold): SAC305 with built-in constants by one run,
   SN63PB37 with own constants by eight, and SAC305 RAMP with own constants by one.
-  - With own constants every stop is the oven's limit: sides 1.40 apart, or an oven too weak for the peak at that
-    line voltage. SN63PB37's extra stops are all the 60 C between-sides limit at side ratio 1.40 (17 runs stop only
-    with the new curve there, and 9 only with the old one across all three ratios).
+  - With own constants every stop from cold is the oven's limit: sides 1.40 apart, or an oven too weak for the peak
+    at that line voltage. SN63PB37's extra stops are all the 60 C between-sides limit at side ratio 1.40 (17 runs
+    stop only with the new curve there, and 9 only with the old one across all three ratios).
   - With built-in constants, some stops are not explained by the oven: NO RISE at 1.15 of rated power on old and new
     curves, and CANNOT FOLLOW at 0.81 on the old SN63PB37 and SN60PB40. There are more of them with SN63PB37 (8
-    against 6) and SAC305 (9 against 3). With the oven's own constants there are none.
+    against 6) and SAC305 (9 against 3). With the oven's own constants there are none from cold.
   - No curve or limit was adjusted to change these numbers.
 
 ### A pause in the middle of a ramp
@@ -293,9 +293,37 @@ power, on 26 ovens:
 
 The straight ramps stop more often under a pause than the curves they replace, though on fewer ovens.
 
-To repeat both tables: `make build/host/builtin_ovens && build/host/builtin_ovens` (source:
+To repeat the first two tables: `make build/host/builtin_ovens && build/host/builtin_ovens` (source:
 `tests/builtin_ovens.c`). It prints where a curve stops more often than the one it replaces, and exits with an
 error only if a new curve, with own constants, stops for something the oven's limit does not explain.
+
+### SAC305 started on a warm oven
+
+**Started on a warm oven, the new SAC305 stops falsely with NO RISE more often than the old one.** Each run here is a
+150 C hold that ends well, then SAC305 started 10 s to 20 minutes after the hold is turned off. The second run starts
+from the drift the hold learned, as the firmware does after a run that ended well.
+
+| Constants | Curve | 10 s after | 1 min | 5 min | 20 min |
+| --- | --- | --- | --- | --- | --- |
+| built-in | old SAC305 | 70 of 627 | 0 of 627 | 0 of 627 | 0 of 627 |
+| built-in | SAC305 | 80 of 627 | 8 of 627 | 7 of 627 | 8 of 627 |
+| own | old SAC305 | 0 of 687 | 0 of 687 | 0 of 687 | 0 of 687 |
+| own | SAC305 | 0 of 687 | 9 of 687 | 0 of 687 | 0 of 687 |
+
+- With own constants the new curve has no such stop from cold, or 10 s, 5 or 20 minutes after the hold. It has 9 at
+  1 minute.
+- With built-in constants, every case at 5 and 20 minutes is one simulated oven at 1.15 of rated power. From cold,
+  too, the new curve stops this way more often than the old one (9 against 3 of 234, above).
+- The heater is off after each of these stops.
+- Why: the new curve asks for 150 C at 100 s, where the old one asked for 120 C at 90 s. It heats harder on the first
+  ramp and is stopped by the same NO RISE rule that stops a repeated 150 C hold on these ovens (7, 8 and 15 of 627 at
+  1, 5 and 20 minutes with built-in constants). This cost is accepted; the curve was not changed to remove it.
+
+The runs are 26 ovens, the right side given 1.15, 1.25 or 1.40 times the heat of the left, heating power of 0.81,
+1.00 or 1.15 of rated, and fan losses of 0.008, 0.010 and 0.022 /s. Only runs whose hold ended well are counted.
+`make test` prints the built-in counts for SAC305 (`tests/test_heat_model.c`); those for the old curve are the same
+test on commit eb6b277, which has the old curves. The counts with own constants came from a one-off driver that is
+not in the repository.
 
 ## Sources
 

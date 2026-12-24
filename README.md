@@ -189,9 +189,9 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   and check that it replies `# tune saved`. The built-in heater model constants come from one heated run and may not
   fit your oven. With them, some simulated ovens stop a built-in profile with NO RISE although nothing is wrong. With
   each oven's own constants, no simulated profile run started cold stopped that way.
-- **A pause in the middle of a ramp can end the run.** Pause turns the heater off, but the elements still hold heat.
-  On some simulated ovens a side coasts more than 30 C above the highest temperature asked for, and the run stops
-  with ABOVE TARGET.
+- **A pause in the middle of a ramp can end the run.** This is a known open limit. Pause turns the heater off, but
+  the elements still hold heat. On some simulated ovens a side then coasts, with the heater off, more than 30 C above
+  the highest temperature asked for, and the run stops with ABOVE TARGET.
 - The temperature shown is at the air sensors, not on the board.
 - The serial pins, PA9 (TX) and PA10 (RX), have not been confirmed on a real T-962 V2 board. Measure the
   connector's voltage and isolation before connecting anything to it.

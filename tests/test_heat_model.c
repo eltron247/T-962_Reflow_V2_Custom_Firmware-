@@ -445,8 +445,8 @@ static void target_change_run(unsigned index, void *out)
 
 /* The one oven of this sweep that the pause ends: OVENS[32]. Its right side (1.25 times the left) coasts on the
  * elements' heat while the run is paused on SAC305's first ramp, passes the highest target asked for by 30 C and
- * latches ABOVE_TARGET with the heater off. A finding, not a wanted result; a fix is coming on branch
- * stage6/pause-rule. Until then this oven is held to that cause and to no heat from the pause on. */
+ * latches ABOVE_TARGET with the heater off. A known open limit, not a wanted result: a pause on a ramp can end
+ * the run. This oven is held to that cause and to no heat from the pause on. */
 #define PAUSE_STOPS_OVEN 32U
 
 static void pause_run(unsigned index, void *out)
@@ -988,14 +988,20 @@ static void a_paused_profile_keeps_its_drift(void)
 
 /* A hold, a gap, and another run on the same warm oven, with the built-in constants and nothing wrong: NO_RISE in
  * the second run is a false stop. The bounds are per thousand runs and sit just above what this sweep measures;
- * docs/CONTROL_STRATEGY.md has the rates, and those without the kept drift. */
+ * docs/CONTROL_STRATEGY.md has the rates, and those without the kept drift.
+ *
+ * "150 C then SAC305", NO_RISE of 627 runs after 10, 60, 300 and 1200 s: 70, 0, 0, 0 with the old SAC305 curve, 80, 8,
+ * 7, 8 with the new one. The new curve asks for 150 C at 100 s where the old one asked for 120 C at 90 s, so it heats
+ * harder and is stopped by the same rule that stops "150 C again" (7, 8 and 15 of 627 at 60, 300 and 1200 s). That cost
+ * is accepted: the three later bounds are 15 per thousand, up from 10. No oven is set aside, which would hide a rise
+ * in the others. */
 static const float RESTART_FANS[] = {0.008f, 0.010f, 0.022f};
 static const unsigned RESTART_GAPS_S[] = {10, 60, 300, 1200};
 static const struct { const char *name; int first, then; uint8_t most[4]; } RESTARTS[] = {
     {"150 C again", 150, 150, {130, 20, 20, 35}},
     {"150 then 100 C", 150, 100, {80, 10, 10, 10}},
     {"100 then 150 C", 100, 150, {35, 35, 50, 90}},
-    {"150 C then SAC305", 150, 0, {130, 10, 10, 10}},
+    {"150 C then SAC305", 150, 0, {130, 15, 15, 15}},
 };
 #define RESTART_CASES (sizeof RESTARTS / sizeof *RESTARTS)
 #define RESTART_OVENS (26U * 3U * 3U * 3U) /* Ovens, side ratios, line voltages, fans. */
