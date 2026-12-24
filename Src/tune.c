@@ -24,11 +24,10 @@
 #define FAN_CYCLES 800U
 #define ROW_CYCLES 4U            /* One record row a second. */
 #define TUNE_ROWS 600U
-/* A side that stays within STILL of one value, well above rest, while the other side moves by MOVED is not following
- * the oven. No stop sees one such probe here, because heat is cut before the sides are far apart. */
+/* A side that stays within STILL of one value while the other side moves by MOVED is not following the oven, at rest
+ * or later. No stop is sure to see one such probe here, because heat is cut before the sides are far apart. */
 #define STUCK_STILL_C_X10 5
 #define STUCK_MOVED_C_X10 150
-#define STUCK_ABOVE_C_X10 100
 
 typedef enum { OFF, REST, PULSE, PAUSE, BURST1, COAST1, SLOW, BURST2, COAST2, FAN, DONE } phase_t;
 
@@ -92,7 +91,7 @@ static void record(const int16_t side[2], bool heat_was_on, bool fan_was_on)
                 g_run.still[i] = (int16_t)value;
                 g_run.other[i] = (int16_t)other;
             }
-            else if (value >= STUCK_ABOVE_C_X10 && abs(other - g_run.other[i]) >= STUCK_MOVED_C_X10)
+            else if (abs(other - g_run.other[i]) >= STUCK_MOVED_C_X10)
                 g_run.stuck = true;
         }
     }
