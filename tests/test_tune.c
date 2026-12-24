@@ -488,7 +488,11 @@ static void an_unfinished_run_saves_nothing(void)
 }
 
 /* A probe that stops following at any time in the run changes nothing that is saved: the run stops, or the fit is
- * refused, or the freeze came after the data the fit uses and the constants are those of a healthy run. */
+ * refused, or the freeze came after the data the fit uses and the constants are those of a healthy run.
+ *
+ * This is why the run ends with the fan stage (tune.c). Heat is off there and the fit's data complete, but the fan
+ * takes the oven far enough down for the stuck-probe check to see which side did not follow. Without that stage
+ * this test fails: freezes before it pass the check and leave wrong constants saved. */
 static const unsigned FROZEN_VIEWS[] = {0, 3, 6, 11, 13, 20};
 static const unsigned FROZEN_AT[] = {200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800};
 #define FROZEN_VIEW_COUNT (sizeof FROZEN_VIEWS / sizeof FROZEN_VIEWS[0])
@@ -566,9 +570,6 @@ static void the_fit_stays_out_of_the_way(void)
 {
     plant_t p;
     boot_view(&p, 12, 1.0f);
-    /* A hold started on a warm oven can be judged lost with nothing wrong (docs/CONTROL_STRATEGY.md, "What this
-     * leaves open"); this one is. The subject is the fit. */
-    host_model_lost_off = 1;
     tuning_run(&p);
     CHECK(tune_fitting());
     cycles(&p, 20);

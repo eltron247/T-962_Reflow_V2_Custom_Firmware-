@@ -788,6 +788,245 @@ static void drift_belongs_to_a_run(void)
     CHECK(most < -1.5f && most >= -k.heat_rate_c_s);
 }
 
+/* ---- What a run hands to the next ---- */
+
+/* A run that learns a falling drift: the heater on and the reading not moving. */
+static float learned_run(void)
+{
+    heat_model_run(true);
+    for (unsigned i = 0; i < 400; ++i)
+        heat_model_observe(true, false, 25.0f, true, 100.0f);
+    float drift = heat_model_state()->drift;
+    CHECK(drift < -0.1f);
+    heat_model_run(false);
+    CHECK(heat_model_state()->drift == 0.0f);
+    return drift;
+}
+
+static void idle_cycles(unsigned count)
+{
+    while (count--)
+        heat_model_observe(false, false, 25.0f, true, 100.0f);
+}
+
+/* The next run starts from the last one's drift, faded with a 300 s time constant; a model reset, or forgetting it,
+ * leaves nothing. */
+static void the_last_runs_drift_fades(void)
+{
+    heat_constants_t k = {25.0f, 10.482f, 2.4577f, 0.0015f, 0.5f};
+    heat_model_configure(&k);
+    static const struct { unsigned idle; float share; } WAIT[] = {{0, 1.0f}, {40, 0.9672f}, {1200, 0.3677f},
+                                                                  {4800, 0.0183f}};
+    for (unsigned i = 0; i < sizeof WAIT / sizeof *WAIT; ++i) {
+        heat_model_reset(100.0f);
+        float drift = learned_run();
+        idle_cycles(WAIT[i].idle);
+        CHECK(heat_model_state()->drift == 0.0f); /* Nothing acts while idle. */
+        heat_model_run(true);
+        CHECK(fabsf(heat_model_state()->drift - drift * WAIT[i].share) < 0.001f);
+        CHECK(!heat_model_lost());
+        heat_model_run(false);
+    }
+    heat_model_reset(100.0f);
+    learned_run();
+    heat_model_reset(100.0f);
+    heat_model_run(true);
+    CHECK(heat_model_state()->drift == 0.0f);
+
+    heat_model_reset(100.0f);
+    learned_run();
+    heat_model_forget_drift();
+    heat_model_run(true);
+    CHECK(heat_model_state()->drift == 0.0f);
+}
+
+/* Through the application: the drift a run starts with, seen one control cycle after the start. That cycle's own
+ * reading moves it by much less than 0.05 C/s. */
+static float drift_after_start(plant_t *p)
+{
+    start_hold_at(150);
+    plant_cycle(p);
+    return heat_model_state()->drift;
+}
+
+static void run_for(plant_t *p, unsigned count)
+{
+    while (count-- && supervisor_stop()->cause == STOP_NONE)
+        plant_cycle(p);
+}
+
+/* The oven stands while the OK button acknowledges the stop. */
+static void acknowledge_stop(void)
+{
+    for (unsigned i = 0; i < 8; ++i) {
+        if (i < 4)
+            GPIOB->IDR &= ~OK_START_Pin;
+        else
+            GPIOB->IDR |= OK_START_Pin;
+        host_tick += 10U;
+        app_task(host_tick);
+    }
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+}
+
+/* A 150 C hold, then both probes stick 2 C under a raised target until a stop: with flickering codes the model
+ * finds the heat missing (NO_RISE), with exact ones the frozen-codes rule does (PROBE). */
+static void stopped_by_stuck_probes(plant_t *p, bool flicker)
+{
+    start_hold_at(150);
+    run_for(p, 2400);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    app_adjust_hold_target_c_x10(500);
+    int left = host_adc[0], right = host_adc[2];
+    float learned = 0.0f;
+    host_adc_flicker = flicker;
+    for (unsigned n = 0; n < 2400 && supervisor_stop()->cause == STOP_NONE; ++n) {
+        learned = fminf(learned, heat_model_state()->drift);
+        p->code[0] = left + (flicker ? (int)(n & 1U) : 0);
+        p->code[1] = right + (flicker ? (int)(n & 1U) : 0);
+        plant_cycle(p);
+    }
+    CHECK(supervisor_stop()->cause == (flicker ? STOP_NO_RISE : STOP_PROBE));
+    CHECK(learned < -0.05f); /* The bad readings did teach the model something. */
+    p->code[0] = p->code[1] = -1; /* The probes read the oven again. */
+    host_adc_flicker = 1;
+    for (unsigned n = 0; n < 40; ++n)
+        plant_cycle(p);
+    acknowledge_stop();
+    app_adjust_hold_target_c_x10(-500);
+}
+
+static void a_stopped_run_teaches_the_next_nothing(void)
+{
+    plant_t p;
+    for (int flicker = 0; flicker < 2; ++flicker) {
+        plant_reset(&p, &OVENS[23], 1.25f, 1.0f);
+        app_init();
+        host_adc_flicker = 1;
+        stopped_by_stuck_probes(&p, flicker != 0);
+        CHECK(fabsf(drift_after_start(&p)) < 0.02f);
+        app_toggle_heat_force(host_tick);
+    }
+
+    /* A run that ends normally keeps its drift; a stop latched after it has ended drops it all the same. The line
+     * voltage is low, so that there is a drift to see. */
+    for (int stop = 0; stop < 2; ++stop) {
+        plant_reset(&p, &OVENS[23], 1.25f, 0.81f);
+        app_init();
+        host_adc_flicker = 1;
+        start_hold_at(150);
+        run_for(&p, 300);
+        float learned = heat_model_state()->drift;
+        CHECK(learned < -0.2f);
+        app_toggle_heat_force(host_tick);
+        if (stop) {
+            p.code[0] = p.code[1] = 2000; /* Far over 280 C, once the filter has followed. */
+            for (unsigned n = 0; n < 40 && supervisor_stop()->cause == STOP_NONE; ++n)
+                plant_cycle(&p);
+            CHECK(supervisor_stop()->cause == STOP_OVERTEMP);
+            p.code[0] = p.code[1] = -1;
+            for (unsigned n = 0; n < 40; ++n)
+                plant_cycle(&p);
+            acknowledge_stop();
+        } else
+            for (unsigned n = 0; n < 48; ++n)
+                plant_cycle(&p);
+        float drift = drift_after_start(&p);
+        if (stop)
+            CHECK(fabsf(drift) < 0.02f);
+        else
+            CHECK(drift < learned * 0.5f);
+        app_toggle_heat_force(host_tick);
+    }
+}
+
+static void a_paused_profile_keeps_its_drift(void)
+{
+    plant_t p;
+    plant_reset(&p, &OVENS[23], 1.25f, 0.81f);
+    app_init();
+    host_adc_flicker = 1;
+    app_toggle_profile(host_tick);
+    run_for(&p, 300);
+    float before = heat_model_state()->drift;
+    CHECK(profiles_get_status()->active && before < -0.15f);
+    app_toggle_profile_pause(host_tick);
+    for (unsigned n = 0; n < 120; ++n) /* 30 s: a tenth of the time constant. */
+        plant_cycle(&p);
+    CHECK(profiles_get_status()->paused && heat_model_state()->drift == 0.0f);
+    app_toggle_profile_pause(host_tick);
+    plant_cycle(&p);
+    CHECK(!profiles_get_status()->paused && fabsf(heat_model_state()->drift - 0.905f * before) < 0.02f);
+}
+
+/* A hold, a gap, and another run on the same warm oven, with the built-in constants and nothing wrong: NO_RISE in
+ * the second run is a false stop. The bounds are per thousand runs and sit just above what this sweep measures;
+ * docs/CONTROL_STRATEGY.md has the rates, and those without the kept drift. */
+static const float RESTART_FANS[] = {0.008f, 0.010f, 0.022f};
+static const unsigned RESTART_GAPS_S[] = {10, 60, 300, 1200};
+static const struct { const char *name; int first, then; uint8_t most[4]; } RESTARTS[] = {
+    {"150 C again", 150, 150, {130, 20, 20, 35}},
+    {"150 then 100 C", 150, 100, {80, 10, 10, 10}},
+    {"100 then 150 C", 100, 150, {35, 35, 50, 90}},
+    {"150 C then SAC305", 150, 0, {130, 10, 10, 10}},
+};
+#define RESTART_CASES (sizeof RESTARTS / sizeof *RESTARTS)
+#define RESTART_OVENS (26U * 3U * 3U * 3U) /* Ovens, side ratios, line voltages, fans. */
+typedef struct { uint8_t cause; bool counted; } restart_t;
+
+static void restart_run(unsigned index, void *out)
+{
+    restart_t *result = out;
+    unsigned one = index % RESTART_OVENS, fan = one / (26U * 3U * 3U);
+    unsigned gap = index / RESTART_OVENS % 4U, which = index / RESTART_OVENS / 4U;
+    unsigned of_oven = one % (26U * 3U * 3U);
+    oven_t oven = OVENS[plausible_ovens[of_oven / 9U]];
+    oven.fan_loss = RESTART_FANS[fan];
+    plant_t p;
+    plant_reset(&p, &oven, RATIOS[of_oven / 3U % 3U], MAINS[of_oven % 3U]);
+    app_init();
+    host_adc_flicker = 1;
+    start_hold_at(RESTARTS[which].first);
+    run_for(&p, 2400);
+    if (supervisor_stop()->cause != STOP_NONE)
+        return; /* The first run has to have ended well. */
+    app_toggle_heat_force(host_tick);
+    for (unsigned n = 0; n < 4U * RESTART_GAPS_S[gap]; ++n)
+        plant_cycle(&p);
+    result->counted = supervisor_stop()->cause == STOP_NONE;
+    if (RESTARTS[which].then) {
+        start_hold_at(RESTARTS[which].then);
+        run_for(&p, 1200);
+    } else {
+        app_toggle_profile(host_tick); /* SAC305 is selected. */
+        for (unsigned n = 0; n < 3600 && profiles_get_status()->active; ++n)
+            plant_cycle(&p);
+    }
+    result->cause = supervisor_stop()->cause;
+}
+
+static void restarts_are_rarely_judged_lost(void)
+{
+    restart_t *all = run_parallel(RESTART_CASES * 4U * RESTART_OVENS, sizeof *all, restart_run);
+    bool good = true;
+    for (unsigned which = 0; which < RESTART_CASES; ++which) {
+        printf("  %-18s NO_RISE of runs after", RESTARTS[which].name);
+        for (unsigned gap = 0; gap < 4; ++gap) {
+            unsigned runs = 0, lost = 0;
+            for (unsigned i = 0; i < RESTART_OVENS; ++i) {
+                const restart_t *r = &all[(which * 4U + gap) * RESTART_OVENS + i];
+                runs += r->counted;
+                lost += r->counted && r->cause == STOP_NO_RISE;
+            }
+            printf("  %4u s %3u/%u", RESTART_GAPS_S[gap], lost, runs);
+            CHECK(runs * 4U > RESTART_OVENS * 3U);
+            good &= lost * 1000U <= runs * RESTARTS[which].most[gap];
+        }
+        printf("\n");
+    }
+    CHECK(good);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0); /* Forked cases must not repeat buffered lines. */
@@ -809,6 +1048,10 @@ int main(void)
     failed |= test_case("a warm restart", warm_restart);
     failed |= test_case("a hold target changed up and down", target_changes);
     failed |= test_case("a profile paused and resumed", pause_resume);
+    failed |= test_case("the last run's drift fades, and a reset or forgetting clears it", the_last_runs_drift_fades);
+    failed |= test_case("nothing learned in a stopped run carries over", a_stopped_run_teaches_the_next_nothing);
+    failed |= test_case("a paused profile keeps its drift", a_paused_profile_keeps_its_drift);
+    failed |= test_case("a run started on a warm oven is rarely judged lost", restarts_are_rarely_judged_lost);
     failed |= test_case("an unreadable probe gets no heat and no correction", unreadable_probe);
     return failed;
 }

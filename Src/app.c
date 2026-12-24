@@ -3,6 +3,7 @@
 #include "commands.h"
 #include "control.h"
 #include "faults.h"
+#include "heat_model.h"
 #include "profiles.h"
 #include "sensors.h"
 #include "settings.h"
@@ -304,6 +305,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         profiles_abort();
         supervisor_end_run();
         control_set_enabled(0U);
+        heat_model_forget_drift(); /* Nor does the next run start from what a stopped one learned. */
         app_clear_bake();
         tune_cancel(); /* A stopped run is not fitted. */
         g_app.tuning = 0U;
