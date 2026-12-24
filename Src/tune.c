@@ -57,6 +57,10 @@ static void fit_start(void);
 
 static tune_outcome_t g_outcome;
 
+/* The report lines of a finished fit that are still to be sent. */
+enum { LINE_OLD = 1U << 0, LINE_NEW = 1U << 1, LINE_VERDICT = 1U << 2 };
+static uint8_t g_lines;
+
 void tune_cancel(void)
 {
     if (g_run.phase != OFF || tune_fitting())
@@ -69,6 +73,7 @@ void tune_begin(void)
 {
     tune_cancel();
     g_outcome = TUNE_NO_RESULT;
+    g_lines = 0U; /* An earlier run's unsent report goes with it. */
     memset(&g_run, 0, sizeof g_run);
     g_run.phase = REST;
 }
@@ -236,9 +241,6 @@ static struct
     uint32_t old_model[HEAT_CONSTANTS], new_model[HEAT_CONSTANTS];
 } g_result;
 
-enum { LINE_OLD = 1U << 0, LINE_NEW = 1U << 1, LINE_VERDICT = 1U << 2 };
-static uint8_t g_lines;
-
 static float limit(float value, float low, float high)
 {
     return !(value > low) ? low : value > high ? high : value;
@@ -246,8 +248,7 @@ static float limit(float value, float low, float high)
 
 static void fit_cancel(void)
 {
-    g_fit.step = IDLE;
-    g_lines = 0U;
+    g_fit.step = IDLE; /* A finished fit's report lines stay: serial still gets them. */
 }
 
 bool tune_fitting(void)

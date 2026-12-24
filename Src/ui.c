@@ -1291,8 +1291,9 @@ static void UI_DrawEditButtons(void)
 /* BAKE/MANUAL MODE: the manual hold and a serial bake, on one page. */
 static void UI_DrawBakePage(const app_status_t *status)
 {
-  uint16_t minutes = settings_get()->bake_minutes;
   bool running = status->control_enabled != 0U || status->heat_output_on != 0U;
+  /* A running hold has its own timer, which a serial bake sets apart from the panel's. */
+  unsigned timer = running ? status->bake_duration_s : settings_get()->bake_minutes * 60U;
   bool fahrenheit = status->display_units_f;
   char line[24], first[10], second[10];
 
@@ -1300,10 +1301,12 @@ static void UI_DrawBakePage(const app_status_t *status)
   UI_FormatTemp(first, sizeof first, true, status->control_target_display_x10, fahrenheit);
   snprintf(line, sizeof line, "SETPOINT %s", first);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
-  if (minutes == 0U)
+  if (timer == 0U)
     snprintf(line, sizeof line, "TIMER OFF");
+  else if (timer % 60U == 0U)
+    snprintf(line, sizeof line, "TIMER %u MIN", timer / 60U);
   else
-    snprintf(line, sizeof line, "TIMER %u MIN", (unsigned)minutes);
+    snprintf(line, sizeof line, "TIMER %02u:%02u:%02u", timer / 3600U, timer / 60U % 60U, timer % 60U);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
 
   if (running)
@@ -1456,10 +1459,13 @@ static void UI_DrawTuneResult(const app_status_t *status)
   bool kept = outcome == TUNE_TOO_ROUGH || outcome == TUNE_PROBE_STUCK;
 
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, saved ? "SAVED" : kept ? "KEPT OLD" : "NOT SAVED");
-  /* Whether the constants below are the ones the oven now uses. */
+  /* Whether the constants below are the ones the oven now uses: they may have been replaced since the run. */
   if (outcome != TUNE_CUT_SHORT)
-    LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth(saved ? "IN USE" : "NOT IN USE")), 9U,
-              saved ? "IN USE" : "NOT IN USE", false);
+  {
+    bool used = memcmp(found, settings_get_heat_model(), sizeof found) == 0;
+    LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth(used ? "IN USE" : "NOT IN USE")), 9U,
+              used ? "IN USE" : "NOT IN USE", false);
+  }
 
   char line[24] = "NEW CONSTANTS:";
   if (outcome == TUNE_TOO_ROUGH)

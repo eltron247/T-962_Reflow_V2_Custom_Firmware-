@@ -24,7 +24,7 @@ typedef enum
     TUNE_CUT_SHORT    /* The run or its fit was ended before it finished. */
 } tune_outcome_t;
 
-/* Starts a new record. Forgets any fit still in progress. */
+/* Starts a new record. Forgets any fit still in progress and any report lines not yet sent. */
 void tune_begin(void);
 /* One control cycle of the run: records what the outputs did since the last one and says what to do next. */
 void tune_cycle(const int16_t side_c_x10[2], bool heat_was_on, bool fan_was_on, bool *heat, bool *fan);
@@ -32,6 +32,7 @@ void tune_cycle(const int16_t side_c_x10[2], bool heat_was_on, bool fan_was_on, 
 bool tune_sequence_done(void);
 /* The run has ended. Only a run whose sequence finished is fitted. */
 void tune_end(void);
+/* Drops the run or the fit under way. The report of a fit that had finished is still sent. */
 void tune_cancel(void);
 /* A fit is waiting or under way. */
 bool tune_fitting(void);

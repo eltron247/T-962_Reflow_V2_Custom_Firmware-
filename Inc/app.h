@@ -80,6 +80,7 @@ typedef struct
     uint8_t bake_warming_up;
     uint8_t tuning; /* A tuning run is active. */
     uint16_t bake_remaining_s;
+    uint16_t bake_duration_s; /* The running hold's own timer: 0 when it has none, or no hold runs. */
     int16_t control_target_display_x10;
     int16_t control_temp_display_x10;
     int16_t control_deadband_display_x10;

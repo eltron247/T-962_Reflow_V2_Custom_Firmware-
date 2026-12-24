@@ -100,7 +100,8 @@ firmware; see NOTICE and LICENSE.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
   more than 10 minutes total triggers TIME LIMIT.
 - BAKE/MANUAL MODE shows on one page SETPOINT, TIMER (OFF, or 1 to 720 minutes; holding UP or DOWN moves faster),
-  the time left, ACT, the left and right probe temperatures and the cold junction temperature. The side column has
+  the time left, ACT, the left and right probe temperatures and the cold junction temperature. While a hold runs, TIMER
+  is that hold's own, also for a serial bake: OFF, whole minutes, or HH:MM:SS. The side column has
   START and BACK; while running it has STOP alone. The countdown starts when a valid oven average is within 2 C of
   the setpoint and the cold junction reading is valid and within its limit. The supervisor allows one hour from
   START plus the set time. When the countdown finishes, the hold ends with the FINISH BEEP. STOP and the end of the

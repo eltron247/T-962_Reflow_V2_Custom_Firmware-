@@ -1,6 +1,7 @@
 /* MAIN MENU and SELECT PROFILE: what starts heat, where the cursor rests and which profile is loaded. Written for
  * any number of built-ins; tests/test_builtin_count.py also builds it with one more. */
 #include "app.h"
+#include "control.h"
 #include "supervisor.h"
 #include "test.h"
 #include "screen.h"
@@ -673,6 +674,118 @@ static void any_key_leaves_about_and_does_nothing_else(void)
     }
 }
 
+/* BAKE/MANUAL MODE's TIMER row: this text and nothing after it, up to the side column. */
+static bool timer_row(const char *text)
+{
+    for (unsigned x = 6U * (unsigned)strlen(text); x < 108U; ++x)
+        if (host_lcd[2][x] != 0U)
+            return false;
+    return lcd_text(2U, 0U, text, false);
+}
+
+/* A serial line, with every reply taken. */
+static void send(const char *line)
+{
+    for (; *line; ++line)
+        host_usart_receive((uint8_t)*line, USART_SR_RXNE);
+    for (unsigned i = 0; i < 20U; ++i) {
+        advance(10U);
+        while (host_usart_step() >= 0) {}
+    }
+}
+
+/* MAIN MENU, with the setpoint at 100 C and the panel's timer at this many minutes. */
+static void boot_to_bake(unsigned minutes)
+{
+    boot();
+    host_model_lost_off = 1; /* The readings jump: no oven does that. */
+    settings_set_hold_target_c_x10(1000);
+    settings_set_bake_minutes((int)minutes);
+    send("\n"); /* A serial start needs a line ending first. */
+}
+
+/* A timed hold warms up until the oven reaches the setpoint, and only then counts down. */
+static void until_counting(void)
+{
+    readings(1000);
+    for (unsigned i = 0; app_get_status()->bake_warming_up; ++i) {
+        CHECK(i < 1000U); /* Only stops a hung test. */
+        cycles(1U);
+    }
+    CHECK(app_get_status()->bake_remaining_s != 0U);
+    cycles(2U);
+    CHECK(lcd_text(3U, 0U, "LEFT ", false));
+}
+
+static void a_panel_bake_shows_its_timer(void)
+{
+    boot_to_bake(30U);
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* BAKE/MANUAL MODE. */
+    taps(DOWN_Pin, 2U);
+    cycles(2U);
+    tap(OK_START_Pin);
+    cycles(2U);
+    CHECK(control_get_status()->enabled && app_get_status()->bake_warming_up);
+    CHECK(lcd_text(3U, 0U, "WARMING UP", false) && timer_row("TIMER 30 MIN"));
+    settings_set_bake_minutes(5); /* The setting moves under the run: the run keeps its own. */
+    cycles(2U);
+    CHECK(timer_row("TIMER 30 MIN"));
+    until_counting();
+    CHECK(timer_row("TIMER 30 MIN"));
+    tap(OK_START_Pin); /* STOP. */
+    cycles(2U);
+    CHECK(!control_get_status()->enabled && timer_row("TIMER 5 MIN")); /* Idle: the panel's setting. */
+}
+
+static void an_untimed_serial_bake_shows_no_timer(void)
+{
+    boot_to_bake(10U);
+    send("bake 100\n");
+    CHECK(control_get_status()->enabled && bake_running() && !app_get_status()->bake_warming_up);
+    CHECK(timer_row("TIMER OFF"));
+    readings(1000); /* An untimed hold never warms up: before the setpoint and at it. */
+    cycles(8U);
+    CHECK(control_get_status()->enabled && timer_row("TIMER OFF") && lcd_text(3U, 0U, "HOLD ACTIVE", false));
+    send("stop\n");
+    CHECK(!control_get_status()->enabled && timer_row("TIMER 10 MIN"));
+}
+
+static void a_serial_bake_of_90_s_shows_its_own_timer(void)
+{
+    boot_to_bake(10U);
+    send("bake 100 90\n");
+    CHECK(control_get_status()->enabled && app_get_status()->bake_warming_up);
+    CHECK(lcd_text(3U, 0U, "WARMING UP", false) && timer_row("TIMER 00:01:30"));
+    until_counting();
+    CHECK(timer_row("TIMER 00:01:30") && lcd_text(3U, 0U, "LEFT 00:01:", false));
+    for (unsigned i = 0; control_get_status()->enabled; ++i) {
+        CHECK(i < 1000U && timer_row("TIMER 00:01:30"));
+        cycles(1U);
+    }
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+    cycles(2U);
+    CHECK(timer_row("TIMER 10 MIN"));
+}
+
+static void serial_bake_timers_read_as_minutes_or_as_a_clock(void)
+{
+    static const struct { const char *command, *shown; } cases[] = {
+        {"bake 100 60\n", "TIMER 1 MIN"},
+        {"bake 100 43200\n", "TIMER 720 MIN"},
+        {"bake 100 59\n", "TIMER 00:00:59"},
+        {"bake 100 3690\n", "TIMER 01:01:30"},
+        {"bake 100 43199\n", "TIMER 11:59:59"},
+    };
+    boot_to_bake(0U);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        send(cases[i].command);
+        CHECK(control_get_status()->enabled && timer_row(cases[i].shown));
+        send("stop\n");
+        CHECK(!control_get_status()->enabled && timer_row("TIMER OFF"));
+    }
+}
+
 int main(void)
 {
     int failed = test_case("browsing SELECT PROFILE shows every profile and selects nothing",
@@ -708,5 +821,10 @@ int main(void)
     failed |= test_case("ABOUT names the firmware, the last reset and why nothing is saved",
                         about_names_the_firmware_and_the_last_reset);
     failed |= test_case("any key leaves ABOUT and does nothing else", any_key_leaves_about_and_does_nothing_else);
+    failed |= test_case("a panel bake shows the running bake's timer", a_panel_bake_shows_its_timer);
+    failed |= test_case("an untimed serial bake shows TIMER OFF", an_untimed_serial_bake_shows_no_timer);
+    failed |= test_case("a 90 s serial bake shows its own timer", a_serial_bake_of_90_s_shows_its_own_timer);
+    failed |= test_case("a serial bake's timer reads as minutes or a clock",
+                        serial_bake_timers_read_as_minutes_or_as_a_clock);
     return failed;
 }

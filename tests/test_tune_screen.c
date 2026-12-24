@@ -1,6 +1,7 @@
 /* The AUTO TUNE screen: what it says, what starts and stops a run from it, and what it shows afterwards. And the
  * HEATER MODEL screen with its RESTORE DEFAULTS. The whole application runs, on simulated ovens where a run is
  * needed. Time is the simulated tick. */
+#include "commands.h"
 #include "heat_model.h"
 #include "screen.h"
 #include "plant.h"
@@ -23,6 +24,18 @@ static bool ok_box(void)
     return side_box(49U, 63U, true) && small_text(115U, 51U, "OK", true) && small_text(111U, 57U, "BACK", true);
 }
 static bool title(void) { return lcd_text(0U, 0U, "AUTO TUNE", false); }
+
+/* The label over a result's constants. "IN USE" is also the end of "NOT IN USE", so the space before it is read. */
+static bool marked_in_use(bool used)
+{
+    if (!used)
+        return small_text(68U, 9U, "NOT IN USE", false);
+    for (unsigned x = 68U; x < 84U; ++x)
+        for (unsigned y = 9U; y < 14U; ++y)
+            if (lcd_pixel(x, y))
+                return false;
+    return small_text(84U, 9U, "IN USE", false);
+}
 static bool row(unsigned page, const char *text) { return lcd_text(page, 0U, text, false); }
 
 static bool ready_page(unsigned cursor_on_start)
@@ -389,7 +402,7 @@ static void a_run_from_the_panel_is_shown_and_saved(void)
     CHECK(back_box(true) && !ui_editing());
     fit_to_end(&p); /* The page stays open: the save must not wait for it. */
     CHECK(tune_outcome(NULL) == TUNE_SAVED);
-    CHECK(title() && row(1U, "SAVED") && row(2U, "NEW CONSTANTS:") && small_text(84U, 9U, "IN USE", false) && ok_box());
+    CHECK(title() && row(1U, "SAVED") && row(2U, "NEW CONSTANTS:") && marked_in_use(true) && ok_box());
     static const char *const names[] = {"ELEMENT S", "PROBE S", "RATE C/S", "LOSS /S", "CONVECTED"};
     static const unsigned long unit[] = {1000U, 1000U, 100U, 1U, 1000U};
     static const int decimals[] = {3, 3, 4, 6, 3};
@@ -723,6 +736,198 @@ static void a_fit_ending_under_the_page_takes_the_press(void)
     }
 }
 
+/* ---- IN USE on a result, and the report of a fit that has finished ---- */
+
+/* A run from the panel, fitted and saved with the page open. */
+static void saved_result(plant_t *p, uint32_t tuned[HEAT_CONSTANTS])
+{
+    boot_oven(p, 12, 1.0f);
+    open_tune();
+    press_start();
+    run_to_end(p);
+    fit_to_end(p);
+    CHECK(tune_outcome(NULL) == TUNE_SAVED && row(1U, "SAVED") && marked_in_use(true) && ok_box());
+    memcpy(tuned, settings_get_heat_model(), HEAT_CONSTANTS * sizeof *tuned);
+}
+
+/* Passes until the constants are these and the page marks the result so. */
+static void until_marked(const uint32_t *model, bool used)
+{
+    for (unsigned i = 0; !in_use(model) || !marked_in_use(used); ++i) {
+        CHECK(i < 100U); /* Only stops a hung test. */
+        pass();
+    }
+    CHECK(title() && row(1U, "SAVED") && ok_box());
+}
+
+static void serial_model(const uint32_t *model)
+{
+    char line[128] = "model";
+    for (unsigned i = 0; i < HEAT_CONSTANTS; ++i) {
+        size_t at = strlen(line);
+        snprintf(line + at, sizeof line - at, " %lu.%06lu", (unsigned long)(model[i] / 1000000U),
+                 (unsigned long)(model[i] % 1000000U));
+    }
+    strcat(line, "\n");
+    send(line);
+}
+
+static void a_result_replaced_by_serial_model_is_not_in_use(void)
+{
+    plant_t p;
+    uint32_t tuned[HEAT_CONSTANTS];
+    saved_result(&p, tuned);
+    send("model 31 6.5 2.1 0.0032 0.25\n");
+    until_marked(MINE, false);
+    serial_model(tuned); /* The same five again, however they got there. */
+    until_marked(tuned, true);
+}
+
+static void a_result_replaced_by_model_default_is_not_in_use(void)
+{
+    plant_t p;
+    uint32_t tuned[HEAT_CONSTANTS];
+    saved_result(&p, tuned);
+    send("model default\n");
+    until_marked(settings_default_heat_model(), false);
+}
+
+/* Left with BACK while fitting, so the result has not been acknowledged and AUTO TUNE opens on it. */
+static void a_result_reopened_after_restore_defaults_is_not_in_use(void)
+{
+    plant_t p;
+    boot_oven(&p, 12, 1.0f);
+    open_tune();
+    press_start();
+    run_to_end(&p);
+    tap(OK_START_Pin); /* BACK to SETUP. */
+    fit_to_end(&p);
+    CHECK(tune_outcome(NULL) == TUNE_SAVED);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* HEATER MODEL. */
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* RESTORE DEFAULTS. */
+    CHECK(in_use(settings_default_heat_model()));
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(setup_selected(SET_AUTO_TUNE));
+    tap(OK_START_Pin);
+    CHECK(title() && row(1U, "SAVED") && row(3U, "ELEMENT S") && marked_in_use(false) && ok_box());
+}
+
+/* Bytes from the serial line with no pass of the main loop between them. */
+static void type(const char *text)
+{
+    for (; *text; ++text)
+        host_usart_receive((uint8_t)*text, USART_SR_RXNE);
+}
+
+/* A panel run whose fit finishes while a half typed serial line holds its report back. */
+static void finished_fit_unreported(plant_t *p, uint32_t tuned[HEAT_CONSTANTS])
+{
+    boot_oven(p, 12, 1.0f);
+    open_tune();
+    press_start();
+    run_to_end(p);
+    type("x");
+    passes(4U);
+    wire_len = 0;
+    wire[0] = '\0';
+    for (unsigned i = 0; tune_fitting(); ++i) {
+        CHECK(i < 100000U); /* Only stops a hung test. */
+        cycle(p);
+    }
+    CHECK(tune_outcome(NULL) == TUNE_SAVED && tune_report_pending() && !strstr(wire, "# tune"));
+    memcpy(tuned, settings_get_heat_model(), HEAT_CONSTANTS * sizeof *tuned);
+}
+
+/* The three report lines, in order, with the constants that run found. */
+static void the_report_arrives(plant_t *p, const uint32_t *tuned)
+{
+    fit_to_end(p); /* Until nothing is waiting to be sent. */
+    char expected[128];
+    commands_format_model(expected, sizeof expected, "# tune new", tuned, "\n");
+    const char *old = strstr(wire, "# tune old model ");
+    CHECK(old != NULL);
+    const char *fresh = strstr(old, expected);
+    CHECK(fresh != NULL && strstr(fresh, "# tune saved, fit error "));
+}
+
+static void the_report_survives_a_panel_restore(void)
+{
+    plant_t p;
+    uint32_t tuned[HEAT_CONSTANTS];
+    finished_fit_unreported(&p, tuned);
+    tap(OK_START_Pin); /* OK BACK on the result. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* HEATER MODEL. */
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* RESTORE DEFAULTS. */
+    CHECK(in_use(settings_default_heat_model()) && !strstr(wire, "# tune"));
+    CHECK(tune_report_pending());
+    type("\n");
+    the_report_arrives(&p, tuned);
+}
+
+static void the_report_survives_serial_model_default(void)
+{
+    plant_t p;
+    uint32_t tuned[HEAT_CONSTANTS];
+    finished_fit_unreported(&p, tuned);
+    type("\nmodel default\n"); /* Both lines are in before the oven reads either, so the command goes first. */
+    for (unsigned i = 0; !in_use(settings_default_heat_model()); ++i) {
+        CHECK(i < 100U);
+        pass();
+    }
+    CHECK(!strstr(wire, "# tune"));
+    the_report_arrives(&p, tuned);
+}
+
+static void the_report_survives_a_latched_stop(void)
+{
+    plant_t p;
+    uint32_t tuned[HEAT_CONSTANTS];
+    finished_fit_unreported(&p, tuned);
+    host_adc_fail[6] = 1;
+    cycles(&p, 20U);
+    CHECK(supervisor_stop()->cause == STOP_CJ && !strstr(wire, "# tune"));
+    CHECK(tune_report_pending());
+    type("\n");
+    the_report_arrives(&p, tuned);
+}
+
+/* The oven as it was before the run, as far as auto-tune can tell. */
+static void cool(plant_t *p)
+{
+    p->chamber[0] = p->chamber[1] = p->probe[0] = p->probe[1] = AMBIENT_C;
+    p->walls = p->fan_state = 0.0f;
+    p->element = ELEMENT_START;
+    for (unsigned i = 0; app_tune_refusal() != APP_START_OK; ++i) {
+        CHECK(i < 100U);
+        cycle(p);
+    }
+    cycles(p, 400U); /* The filtered readings have come to rest too. */
+}
+
+static void a_new_tune_clears_an_unsent_report(void)
+{
+    plant_t p;
+    uint32_t tuned[HEAT_CONSTANTS];
+    finished_fit_unreported(&p, tuned);
+    tap(OK_START_Pin); /* OK BACK on the result. */
+    cool(&p);
+    tap(OK_START_Pin);
+    CHECK(ready_page(0U) && tune_report_pending());
+    wire_len = 0;
+    wire[0] = '\0';
+    press_start();
+    CHECK(!tune_report_pending());
+    type("\n");
+    cycles(&p, 40U);
+    CHECK(app_get_status()->tuning && !strstr(wire, "# tune"));
+}
+
 int main(void)
 {
     int failed = test_case("AUTO TUNE opens with the cursor on BACK", the_page_opens_on_back);
@@ -742,5 +947,15 @@ int main(void)
     failed |= test_case("a failed save keeps the old constants", a_failed_save_keeps_the_old_constants);
     failed |= test_case("only a saved restore drops a fit", only_a_saved_restore_drops_the_fit);
     failed |= test_case("a fit ending under HEATER MODEL takes the press", a_fit_ending_under_the_page_takes_the_press);
+    failed |= test_case("a result replaced by serial `model` is NOT IN USE",
+                        a_result_replaced_by_serial_model_is_not_in_use);
+    failed |= test_case("a result replaced by `model default` is NOT IN USE",
+                        a_result_replaced_by_model_default_is_not_in_use);
+    failed |= test_case("a result reopened after RESTORE DEFAULTS is NOT IN USE",
+                        a_result_reopened_after_restore_defaults_is_not_in_use);
+    failed |= test_case("a finished fit's report survives RESTORE DEFAULTS", the_report_survives_a_panel_restore);
+    failed |= test_case("a finished fit's report survives `model default`", the_report_survives_serial_model_default);
+    failed |= test_case("a finished fit's report survives a latched stop", the_report_survives_a_latched_stop);
+    failed |= test_case("a new tune clears an unsent report", a_new_tune_clears_an_unsent_report);
     return failed;
 }

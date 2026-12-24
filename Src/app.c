@@ -64,6 +64,7 @@ static void app_end_tune(void)
 static void app_clear_bake(void)
 {
     g_bake_duration_ms = 0U;
+    g_app.bake_duration_s = 0U;
     g_app.bake_warming_up = 0U;
     g_app.bake_remaining_s = 0U;
 }
@@ -641,6 +642,7 @@ void app_start_hold(uint32_t now_ms, int16_t target_override_c_x10, uint32_t dur
     g_app.control_enabled = 1U;
     g_run_summary_cooling = 0U;
     g_bake_duration_ms = duration_ms;
+    g_app.bake_duration_s = (uint16_t)(duration_ms / 1000U);
     g_app.bake_warming_up = duration_ms != 0U;
     supervisor_begin_run(now_ms, control_hold_target(), duration_ms);
     refresh_display_values();

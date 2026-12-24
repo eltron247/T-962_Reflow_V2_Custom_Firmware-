@@ -513,6 +513,58 @@ static void bake_warming(void)
     shot("bake, warming up");
 }
 
+/* The bake page while a hold runs: its TIMER row is the run's own. */
+static void bake_setpoint_100(unsigned panel_minutes)
+{
+    boot();
+    settings_set_hold_target_c_x10(1000);
+    settings_set_bake_minutes((int)panel_minutes);
+    app_refresh_settings_display();
+}
+
+/* At the setpoint the countdown of a timed hold runs. */
+static void count_down(void)
+{
+    readings(1000);
+    for (unsigned i = 0; app_get_status()->bake_warming_up; ++i) {
+        NEED(i < 1000U);
+        cycles(1);
+    }
+    cycles(2);
+}
+
+static void bake_panel_run(void)
+{
+    bake_setpoint_100(30U);
+    open_bake();
+    taps(DOWN_Pin, 2);
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(app_get_status()->control_enabled);
+    count_down();
+    shot("bake, panel bake of 30 minutes, counting");
+}
+
+static void bake_serial_untimed(void)
+{
+    bake_setpoint_100(10U);
+    serial_line("\n");
+    serial_line("bake 100\n");
+    NEED(app_get_status()->control_enabled);
+    shot("bake, untimed serial bake, panel timer 10 min");
+}
+
+static void bake_serial_90(void)
+{
+    bake_setpoint_100(10U);
+    serial_line("\n");
+    serial_line("bake 100 90\n");
+    NEED(app_get_status()->control_enabled && app_get_status()->bake_warming_up);
+    shot("bake, serial bake of 90 s, warming up");
+    count_down();
+    shot("bake, serial bake of 90 s, counting");
+}
+
 static void finish_beep_off(void)
 {
     boot();
@@ -648,6 +700,27 @@ static void tune_rough(void)
     tune_fit();
     NEED(tune_outcome(NULL) == TUNE_TOO_ROUGH);
     shot("auto tune, too rough");
+}
+
+/* Left while fitting, the defaults restored on HEATER MODEL, then back to the result. */
+static void tune_restored(void)
+{
+    start_tune_on(12U, 1.0f, -1);
+    tune_to_end(false);
+    tap(OK_START_Pin); /* BACK */
+    tune_fit();
+    NEED(tune_outcome(NULL) == TUNE_SAVED);
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* HEATER MODEL */
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* RESTORE DEFAULTS */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* AUTO TUNE */
+    cycles(2);
+    NEED(!memcmp(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t)));
+    shot("auto tune, saved then defaults restored");
 }
 
 static void tune_stuck(void)
@@ -829,6 +902,9 @@ static const struct {
     {"bake", bake, true},
     {"bake, longest", bake_longest, true},
     {"bake, warming", bake_warming, true},
+    {"bake, panel run", bake_panel_run, true},
+    {"bake, serial untimed", bake_serial_untimed, true},
+    {"bake, serial 90 s", bake_serial_90, true},
     {"finish beep off", finish_beep_off, true},
     {"tune, ready", tune_ready, true},
     {"tune, too hot", tune_too_hot, true},
@@ -837,6 +913,7 @@ static const struct {
     {"tune, cj bad", tune_cj_bad, true},
     {"tune, cj hot", tune_cj_hot, true},
     {"tune, run", tune_run, true},
+    {"tune, restored", tune_restored, true},
     {"tune, rough", tune_rough, true},
     {"tune, stuck", tune_stuck, true},
     {"tune, not saved", tune_not_saved, true},
