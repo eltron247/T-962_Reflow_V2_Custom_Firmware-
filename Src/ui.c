@@ -1594,11 +1594,6 @@ static void UI_ValueGraphTemp(char *dst, size_t size)
   snprintf(dst, size, "+%u%%", (unsigned)settings_get_graph_temp_scale_extra_percent());
 }
 
-static void UI_ValueGraphTime(char *dst, size_t size)
-{
-  snprintf(dst, size, "+%u%%", (unsigned)settings_get_graph_time_scale_extra_percent());
-}
-
 static void UI_ValueFan(char *dst, size_t size)
 {
   snprintf(dst, size, "%s", app_get_status()->fan_forced_on ? "ON" : "OFF");
@@ -1642,11 +1637,6 @@ static void UI_AdjustGraphTemp(int steps)
   settings_set_graph_temp_scale_extra_percent(UI_ScalePercent(settings_get_graph_temp_scale_extra_percent(), steps));
 }
 
-static void UI_AdjustGraphTime(int steps)
-{
-  settings_set_graph_time_scale_extra_percent(UI_ScalePercent(settings_get_graph_time_scale_extra_percent(), steps));
-}
-
 /* SETUP's rows, top to bottom. A new row needs only a line here. */
 static const ui_setting_t ui_settings[] = {
   {"UNITS", UI_ValueUnits, UI_AdjustUnits, NULL, 0U, UI_PROBE_NONE},
@@ -1659,7 +1649,6 @@ static const ui_setting_t ui_settings[] = {
   {"RIGHT OFFSET", UI_ValueRightOffset, UI_AdjustRightOffset, NULL, 10U, UI_PROBE_RIGHT},
   {"FAN DEADBAND", UI_ValueDeadband, UI_AdjustDeadband, NULL, 4U, UI_PROBE_NONE},
   {"GRAPH TEMP", UI_ValueGraphTemp, UI_AdjustGraphTemp, NULL, 2U, UI_PROBE_NONE},
-  {"GRAPH TIME", UI_ValueGraphTime, UI_AdjustGraphTime, NULL, 2U, UI_PROBE_NONE},
   {"AUTO TUNE", NULL, NULL, UI_OpenTune, 0U, UI_PROBE_NONE},
   {"HEATER MODEL", UI_ValueModel, NULL, UI_OpenModel, 0U, UI_PROBE_NONE},
   {"MANUAL FAN", UI_ValueFan, NULL, UI_ToggleFan, 0U, UI_PROBE_NONE},

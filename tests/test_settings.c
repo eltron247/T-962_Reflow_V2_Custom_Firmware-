@@ -2371,7 +2371,6 @@ static int set_right_gain(void) { return settings_get()->right_gain_x1000; }
 static int set_right_offset(void) { return settings_get()->right_offset_c_x10; }
 static int set_deadband(void) { return settings_get()->control_deadband_c_x10; }
 static int set_graph_temp(void) { return settings_get_graph_temp_scale_extra_percent(); }
-static int set_graph_time(void) { return settings_get_graph_time_scale_extra_percent(); }
 
 typedef struct {
     unsigned item;
@@ -2396,7 +2395,6 @@ static const setup_value_t setup_values[] = {
     {SET_RIGHT_OFFSET, set_right_offset, 1, 10, -200, 200, {{"-20.0C", "20.0C"}, {"-36.0F", "36.0F"}}},
     {SET_DEADBAND, set_deadband, 5, 4, 5, 300, {{"0.5C", "30.0C"}, {"0.9F", "54.0F"}}},
     {SET_GRAPH_TEMP, set_graph_temp, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
-    {SET_GRAPH_TIME, set_graph_time, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
     {SET_FINISH_BEEP, read_finish_beep, 1, 10, 0, 251, {{"DEFAULT", "25.0S"}, {"DEFAULT", "25.0S"}}},
 };
 

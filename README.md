@@ -44,11 +44,11 @@ firmware; see NOTICE and LICENSE.
   log, SEE LICENSE, NOTICE and, on a chip reporting under 128 KB of flash, that settings are not saved. Any key
   returns to MAIN MENU.
 - SETUP is one scrolling list: UNITS, FINISH BEEP, PROFILE FAN duty, CASE FAN temperature, LEFT GAIN, LEFT OFFSET,
-  RIGHT GAIN, RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, GRAPH TIME scale, AUTO TUNE, HEATER MODEL, MANUAL FAN,
+  RIGHT GAIN, RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, AUTO TUNE, HEATER MODEL, MANUAL FAN,
   DIAGNOSTICS, FACTORY RESET and BACK. OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL
   FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature. DIAGNOSTICS has
   the raw readings and the EEPROM test, and FACTORY RESET asks first. GRAPH TEMP scale stretches the graphs'
-  temperature axis; GRAPH TIME scale is still stored, but no screen uses it.
+  temperature axis. The graph time scale (serial setting 8) is still stored, but the screen no longer lists it.
 - FINISH BEEP is the sound at the end of a profile or a timed bake. DEFAULT is three short beeps. A length from
   0.1 to 25.0 s gives one beep that long, and OFF gives none. A stop's alarm replaces a long beep and a new run
   ends it. Tune ends, saves and alarms sound the same whatever it says.

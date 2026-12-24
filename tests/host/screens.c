@@ -345,7 +345,6 @@ static void setup_values(unsigned high)
     settings_set_right_calibration(high ? 1200 : 800, high ? 200 : -200);
     settings_set_control_deadband_c_x10(high ? 300 : 5);
     settings_set_graph_temp_scale_extra_percent(high ? 100U : 0U);
-    settings_set_graph_time_scale_extra_percent(high ? 100U : 0U);
     settings_set_finish_beep(high ? SETTINGS_BEEP_MAX_DS : SETTINGS_BEEP_DEFAULT);
     static const uint32_t widest[HEAT_CONSTANTS] = {45000000U, 40000000U, 5500000U, 15000U, 600000U};
     if (high)
@@ -354,7 +353,7 @@ static void setup_values(unsigned high)
     choose_setup();
     static const char *const rows[] = {
         "units", "finish beep", "profile fan", "case fan", "left gain", "left offset", "right gain", "right offset",
-        "fan deadband", "graph temp", "graph time", "auto tune", "heater model", "manual fan", "diagnostics",
+        "fan deadband", "graph temp", "auto tune", "heater model", "manual fan", "diagnostics",
         "factory reset", "back"
     };
     for (unsigned row = 0; row < sizeof rows / sizeof rows[0]; ++row) {
@@ -362,7 +361,7 @@ static void setup_values(unsigned high)
         cycles(2);
         snprintf(name, sizeof name, "setup %s, %s", high ? "max" : "min", rows[row]);
         shot(name);
-        if (row < 11U) {
+        if (row < 10U) {
             tap(OK_START_Pin);
             cycles(2);
             snprintf(name, sizeof name, "setup %s, %s edited", high ? "max" : "min", rows[row]);
@@ -370,7 +369,7 @@ static void setup_values(unsigned high)
             tap(OK_START_Pin);
             cycles(2);
         }
-        if (row == 13U) {
+        if (row == 12U) { /* MANUAL FAN. */
             tap(OK_START_Pin);
             cycles(2);
             snprintf(name, sizeof name, "setup %s, %s on", high ? "max" : "min", rows[row]);
@@ -527,9 +526,9 @@ static void finish_beep_off(void)
     shot("setup finish beep off, edited");
 }
 
-/* SETUP > AUTO TUNE, eleven rows down, and HEATER MODEL after it. */
-static void choose_tune(void) { choose_setup(); taps(DOWN_Pin, 11); tap(OK_START_Pin); }
-static void choose_model(void) { choose_setup(); taps(DOWN_Pin, 12); tap(OK_START_Pin); }
+/* SETUP > AUTO TUNE, ten rows down, and HEATER MODEL after it. */
+static void choose_tune(void) { choose_setup(); taps(DOWN_Pin, 10); tap(OK_START_Pin); }
+static void choose_model(void) { choose_setup(); taps(DOWN_Pin, 11); tap(OK_START_Pin); }
 
 static void tune_ready(void)
 {
