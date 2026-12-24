@@ -688,9 +688,9 @@ static void stopped_plateau(void)
     run_parallel(AFTER_PEAK_CASES, sizeof(after_peak_t), stopped_plateau_run);
 }
 
-/* Both probes stick, codes unchanging, on the 150 C plateau. The oven gets no hotter than it has already been. This
- * holds for a plateau well below the peak: one close under it can end up hotter, by the heat the frozen-code rule
- * allows, and codes that still flicker are covered only by the model-lost rule (D-66). */
+/* Both probes stick, codes unchanging, on the 150 C plateau, and the oven gets no hotter than it already has been.
+ * That is all this shows. It is not so under a plateau near the peak, nor with codes that still flicker, which only
+ * the model-lost rule covers (D-66; docs/CONTROL_STRATEGY.md, "What this leaves open"). */
 #define DEAD_TIMES 8U /* Every 15 s of the plateau. */
 #define DEAD_CASES (26U * 3U * 3U * DEAD_TIMES) /* Ovens, side ratios, line voltages, times. */
 
@@ -724,7 +724,7 @@ static void dead_plateau_run(unsigned index, void *out)
     result->hottest = p.hottest;
 }
 
-static void dead_probes_on_a_lower_plateau(void)
+static void unchanging_codes_on_a_150_c_plateau(void)
 {
     frozen_t *all = run_parallel(DEAD_CASES, sizeof *all, dead_plateau_run);
     unsigned froze = 0, stopped = 0, hotter = 0;
@@ -737,9 +737,93 @@ static void dead_probes_on_a_lower_plateau(void)
         hotter += all[i].hottest > all[i].at_stop;
         most = fmaxf(most, all[i].hottest - all[i].at_stop);
     }
-    printf("  both probes frozen on the 150 C plateau: %u cases, %u stopped by the probe rule, %u hotter than "
+    printf("  both probes' codes unchanging on the 150 C plateau: %u cases, %u stopped by the probe rule, %u hotter than "
            "before (most %.1f C)\n", froze, stopped, hotter, most);
     CHECK(froze > DEAD_CASES * 3U / 4U && stopped > froze / 4U && hotter == 0);
+}
+
+/* ---- False stops of the lower plateau run ---- */
+
+/* The bench oven as its tuning identified it (D-99): the constants it runs with, on a plant built from them. */
+static const oven_t TUNED_OVEN = {30.663236f, 2.2f, 2.347847f, 0.003687f, BENCH_FAN_LOSS, 0.0f, 0.0f, 0.139260f};
+
+#define LOWER_PEAK_END_MS 210000U /* The end of LOWER's 200 C steps. */
+/* The plant's fan as measured on the bench oven, and as the simulated ovens have it. */
+static const float PLANT_FANS[] = {BENCH_FAN_LOSS, 0.022f};
+/* Every side ratio and line voltage of this file, PROFILE FAN 33 and 100 %, and both plant fans. */
+#define LOWER_SIDE_CASES (3U * 3U * 2U * 2U)
+#define LOWER_SET_CASES (26U * LOWER_SIDE_CASES)
+enum { BUILTIN_SET, OWN_SET, TUNED_SET };
+
+typedef struct { uint8_t cause; bool after_peak, completed; } lower_stop_t;
+
+static void lower_stop_run(unsigned index, void *out)
+{
+    lower_stop_t *result = out;
+    unsigned set = index / LOWER_SET_CASES; /* The tuned oven's cases follow the other two sets. */
+    unsigned one = index % LOWER_SET_CASES, side = one % LOWER_SIDE_CASES;
+    oven_t oven = set == TUNED_SET ? TUNED_OVEN : OVENS[plausible_ovens[one / LOWER_SIDE_CASES]];
+    oven.fan_loss = PLANT_FANS[side / 18U];
+    plant_t p;
+    plant_reset(&p, &oven, RATIOS[side % 9U / 3U], MAINS[side % 3U]);
+    app_init();
+    if (set != BUILTIN_SET)
+        load_own_constants(&oven);
+    settings_set_profile_fan_duty_percent(side / 9U % 2U ? 100 : 33);
+    start_steps(LOWER, 4);
+    while (running())
+        plant_cycle(&p);
+    result->cause = (uint8_t)supervisor_stop()->cause;
+    result->after_peak = profiles_get_status()->elapsed_ms >= LOWER_PEAK_END_MS;
+    result->completed = profiles_get_status()->completed;
+    if (result->cause != STOP_NONE) { /* Off with the stop, and after it, also once it is acknowledged. */
+        CHECK(!heat_pin());
+        run_out(&p);
+        acknowledge_stop();
+        run_out(&p);
+    }
+}
+
+/* With an oven's own constants, and with the bench oven's tuned ones, no run stops falsely. The built-in constants
+ * stop some falsely with NO_RISE after the peak (docs/PROFILES.md has the share). */
+static void false_stops_on_a_lower_plateau(void)
+{
+    static const char *const SETS[] = {"built-in", "own", "tuned"};
+    /* By plant fan. Measured: 40 and 102. These record a known weakness of the built-in constants and keep it from
+     * growing unseen; they are not a target. */
+    static const unsigned BUILTIN_MOST[] = {42, 105};
+    lower_stop_t *all = run_parallel(2U * LOWER_SET_CASES + LOWER_SIDE_CASES, sizeof *all, lower_stop_run);
+    for (unsigned set = BUILTIN_SET; set <= TUNED_SET; ++set) {
+        unsigned cases = set == TUNED_SET ? LOWER_SIDE_CASES : LOWER_SET_CASES;
+        for (unsigned fan = 0; fan < 2; ++fan) {
+            unsigned reached = 0, before = 0, after = 0, other = 0;
+            for (unsigned i = 0; i < cases; ++i) {
+                if (i % LOWER_SIDE_CASES / 18U != fan)
+                    continue;
+                const lower_stop_t *r = &all[set * LOWER_SET_CASES + i];
+                CHECK(r->cause != STOP_NONE || r->completed);
+                reached += r->after_peak;
+                if (r->cause == STOP_NONE)
+                    continue;
+                before += !r->after_peak;
+                after += r->after_peak;
+                if (set == BUILTIN_SET) {
+                    other += r->after_peak && r->cause != STOP_NO_RISE;
+                } else {
+                    /* The one true stop here, before the peak: a side 40 % hotter than the other passes the
+                     * target by 30 C or leaves the other 60 C behind. Any other stop is counted as false. */
+                    bool sides = (r->cause == STOP_ABOVE_TARGET || r->cause == STOP_DISAGREE) &&
+                                 RATIOS[i % 9U / 3U] > 1.3f;
+                    other += r->after_peak || !sides;
+                }
+            }
+            printf("  200 C then 150 C, %-8s constants, plant fan %.4f: %u of %u runs that reached the peak stopped "
+                   "after it, %u stopped before it, %u %s\n", SETS[set], PLANT_FANS[fan], after, reached, before,
+                   other, set == BUILTIN_SET ? "after it not NO_RISE" : "falsely");
+            CHECK(reached * 4U > cases / 2U * 3U && other == 0);
+            CHECK(set != BUILTIN_SET || after <= BUILTIN_MOST[fan]);
+        }
+    }
 }
 
 /* A down step far too short for the oven: the 100 C plateau is over before the oven gets there. Heat stays off
@@ -1570,7 +1654,10 @@ int main(void)
     failed |= test_case("a lower plateau paused and resumed", paused_plateau);
     failed |= test_case("a stop on a lower plateau keeps the heater off", stopped_plateau);
     failed |= test_case("a fall too slow for its plateau ends unheated and unstopped", slow_fall);
-    failed |= test_case("probes frozen on a lower plateau make the oven no hotter", dead_probes_on_a_lower_plateau);
+    failed |= test_case("unchanging codes on a 150 C plateau make the oven no hotter",
+                        unchanging_codes_on_a_150_c_plateau);
+    failed |= test_case("a lower plateau stops falsely only with the built-in constants, and no oftener than known",
+                        false_stops_on_a_lower_plateau);
     failed |= test_case("nothing learned in a stopped run carries over", a_stopped_run_teaches_the_next_nothing);
     failed |= test_case("a paused profile keeps its drift", a_paused_profile_keeps_its_drift);
     failed |= test_case("a run started on a warm oven is rarely judged lost", restarts_are_rarely_judged_lost);

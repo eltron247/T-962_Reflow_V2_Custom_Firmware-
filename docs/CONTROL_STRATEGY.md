@@ -327,12 +327,19 @@ No stop can see two probes that both read low, and the run then heats the oven f
   at 150 C, 46 and 39 of 4,842 at 200 C), but its worst 150 C chamber rose from 398 to 454 C. This is accepted for
   attended runs only (D-66): the rule's 0.35 C/s must be tightened from the measured hold power at 75, 100 and 150 C
   before the oven counts as qualified for unattended use.
-- **A lower plateau or a second rise in a profile is heated, so both gaps above apply after the peak too.** With no
-  heat after the peak, frozen probes could not take the oven past the temperature it had reached. Simulated on 26
-  ovens, probes freezing after a 200 C peak: with unchanging codes the oven ends at most about 3 C hotter than it had
-  been where the plateau is 150 or 120 C (and only for a freeze during the fall), but up to 26 C hotter under a
-  195 C plateau, by the heat the frozen-codes rule allows. With codes that still flicker, a ten-minute 150 C plateau
-  reached 322 C in the worst case, and 17 of 27,249 such freezes passed 280 C.
+- **A plateau after the peak carries the same limits as any hold at that temperature.** A lower plateau or a second
+  rise in a profile is heated, so both gaps above apply there too, and being past the peak protects nothing. A tail
+  that only falls gets no heat, and probes freezing there leave the oven within 0.4 C of what it had already reached;
+  a plateau gives that up. Simulated on 26 ovens, both probes freezing after the peak. With unchanging codes the oven
+  ended hotter than it had been, by the heat the frozen-codes rule allows: up to about 3 C in a profile with a 150 or
+  120 C plateau after a 200 C peak, about 12 C with a 180 C one and 26 C with a 195 C one. With codes that still
+  flicker, a ten-minute 150 C plateau after a 200 C peak reached 322 C in the worst case (17 of 27,249 such freezes
+  passed 280 C), and a ten-minute 100 C plateau after a 150 C peak reached 260 C.
+- **With a fan much stronger than the model's, a low manual hold can keep swinging after the fan has run.** Simulated
+  30 minute holds of 75 to 150 C, fan 0.030 /s and more, about five times this oven's fitted 0.0057 (with built-in
+  constants from 0.022): from as much as 6 C under the target (11 C in some built-in cases at 150 C) to about 10 C
+  over it, the hotter side up to about 4 C hotter than with a fan loss of 0.021 /s in the model. It added no stop, and
+  none of this happened at 0.0057, or with this oven's tuned constants on its own simulated oven.
 - **A run started soon after the last one can still stop with `NO_RISE`** although nothing is wrong: a run on a
   warm oven has to find its drift again, and that reads as heat going missing. Keeping the last run's drift removes
   much of it. Simulated with the built-in constants, share of second runs that stop, without the kept drift and

@@ -261,6 +261,28 @@ static void a_rise_after_the_peak_keeps_heat(void)
     CHECK(!profile->heat_allowed);
 }
 
+/* Each later step that holds or rises moves the end of heating on, past the falls between them: here a held step
+ * and, further on, a rise. */
+static void heat_lasts_to_the_last_step_that_holds_or_rises(void)
+{
+    static const profile_step_t steps[] = {{2000, 5000}, {1500, 5000}, {1500, 5000}, {1200, 5000}, {1300, 5000},
+                                           {1000, 5000}};
+    profiles_init();
+    select_steps(steps, 6);
+    const profile_status_t *profile = profiles_get_status();
+    clock_start(0, 1500);
+    profiles_update(12000, 1, 1500); /* On the held step. */
+    CHECK(profile->heat_allowed && profiles_curve_ahead_c_x10(20000) == 1300);
+    profiles_update(17000, 1, 1400); /* Past it, falling towards the rise. */
+    CHECK(profile->heat_allowed);
+    profiles_update(22000, 1, 1200);
+    CHECK(profile->heat_allowed && profile->rising);
+    profiles_update(24999, 1, 1300);
+    CHECK(profile->heat_allowed);
+    profiles_update(25000, 1, 1300);
+    CHECK(!profile->heat_allowed);
+}
+
 /* A tail that only falls gets no heat, also on an oven hotter than the peak, whose first step falls. */
 static void a_falling_tail_gets_no_heat(void)
 {
@@ -1959,6 +1981,8 @@ int main(void)
     failed |= test_case("all built-in melt points and valid control samples", builtin_run_summary);
     failed |= test_case("a step held after the peak keeps heat allowed", a_step_held_after_the_peak_keeps_heat);
     failed |= test_case("a rise after the peak keeps heat allowed", a_rise_after_the_peak_keeps_heat);
+    failed |= test_case("heat lasts to the last of two steps after the peak that hold or rise",
+                        heat_lasts_to_the_last_step_that_holds_or_rises);
     failed |= test_case("a falling tail gets no heat, from a cold or a hot start", a_falling_tail_gets_no_heat);
     failed |= test_case("run summary credits full late control intervals", jittered_run_summary);
     failed |= test_case("hot CJ contributes neither peak nor time to run summary", hot_cj_run_summary);

@@ -269,6 +269,18 @@ One oven, in shown degrees (the temperature scale may read up to 16 % low). Abov
 worked out from a model fitted to this oven's logs, with 33 % taken as a third of the full fan; they were not timed
 on the oven.
 
+**Run AUTO TUNE before using a profile with a plateau or a second rise after its peak** (SETUP > AUTO TUNE from a
+cold oven, and check that it shows SAVED). With the built-in heater model constants such a run can stop partway
+although nothing is wrong. The screen then shows `STOP`, `NOT HEATING`, `BOTH` and `PRESS OK`, the buzzer beeps three
+times and the serial port sends `# stop NO_RISE BOTH`. The heater is off and the fan runs. OK acknowledges the stop
+and returns to MAIN MENU; the run is over and does not resume.
+
+In simulation of 200 C followed by a 150 C plateau, started cold, with the built-in constants, this stopped 40 of 398
+runs that got past the peak (10 %) with a fan as weak as this oven's, and 102 of 396 (26 %) with a stronger one. No
+run stopped falsely with ideal constants for each simulated oven (the values it was built from, not what `tune`
+fits), or with this oven's tuned constants on a simulated oven built from them
+(`tests/test_heat_model.c`).
+
 ## Results on the simulated ovens
 
 These compare the five curves above with the five they replace, under the same control code. **They are
