@@ -220,10 +220,9 @@ The chip is a 128 KB part and the program must stay under 124 KB. The last 4 KB,
 settings use 2 KB of it and the custom profile record uses the other 2 KB. Each image says where its store is in
 16 bytes at file offset 0x110: "T962", the address, the size, and the NOT of the XOR of those three.
 
-Earlier builds kept the store at 0x0800F000. Flashing this firmware does not move it. When upgrading from one of
-them, read those 4 KB first, because an image over 60 KB writes over them, and write them byte for byte to
-0x0801F000. Otherwise calibration, model constants and custom profiles start from their defaults. Do this only
-once: a chip that already holds an image with the marker keeps its store at the new address.
+The parent campaign's flash script moves the store (it reads the store address from the marker of the image on the
+chip and of the new image, saves both stores to disk, and whenever the addresses differ, in either direction, copies
+the store and verifies it); without that script, a flash starts from defaults.
 
 ## Attended watchdog check
 
