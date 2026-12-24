@@ -178,7 +178,6 @@ typedef struct
 #define BUZZER_GAP_MS 90U
 
 #define UI_GRAPH_MIN_C_X10       0
-#define UI_GRAPH_DEFAULT_MAX_C_X10 3500
 #define UI_GRAPH_MIN_MAX_C_X10 1000
 #define UI_GRAPH_MAX_C_X10    3500
 
