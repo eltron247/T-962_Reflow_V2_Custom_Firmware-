@@ -15,7 +15,7 @@ HOST_SOURCES = $(filter-out $(addprefix Src/,main.c stm32f1xx_it.c stm32f1xx_hal
 TESTS = $(patsubst tests/%.c,build/host/%,$(sort $(wildcard tests/test_*.c)))
 COMMIT_HEADER = build/generated/build_commit.h
 
-.PHONY: all freeze-check test clean FORCE
+.PHONY: all freeze-check test screens clean FORCE
 all: build/fw.elf build/fw.bin
 	$(CROSS)size build/fw.elf
 freeze-check: build-freeze/fw-FREEZE-CHECK.elf build-freeze/fw-FREEZE-CHECK.bin
@@ -67,6 +67,14 @@ test: $(TESTS) build/host/oven build/host/hold_log build/fw.bin build-freeze/fw-
 	python3 tests/test_image_marker.py STM32F103RBTX_FLASH.ld build/fw.bin build-freeze/fw-FREEZE-CHECK.bin
 	python3 tests/test_t962.py build/host/oven
 	python3 tests/test_fit_heat_model.py build/host/hold_log
+# Pictures of the real LCD buffer, for judging the look. Not a test and not part of make test.
+build/host/screens: tests/host/screens.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/host/*.h)
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Itests/host -IInc $(filter %.c,$^) $(HOST_LDFLAGS) -lm -o $@
+screens: build/host/screens
+	@test -n "$(SCREENS_DIR)" || { echo 'usage: make screens SCREENS_DIR=<dir>'; exit 2; }
+	build/host/screens build/host/screens.raw
+	python3 tests/host/screens.py build/host/screens.raw "$(SCREENS_DIR)"
 clean:
 	$(RM) -r build build-freeze
 -include $(OBJECTS:.o=.d) $(FREEZE_OBJECTS:.o=.d)
