@@ -32,8 +32,14 @@ firmware; see NOTICE and LICENSE.
   microcontroller's flash, at 0x0801F000 and 0x0801F400. A save that fails shows NOT SAVED. On a chip that reports
   less than 128 KB of flash the firmware writes nothing to it, so saving a changed setting or profile fails, and the
   serial log says why at boot.
-- CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
-  either profile list saves the choice and restores it and its menu position at the next power-on.
+- MAIN MENU lists ABOUT, SETUP, BAKE/MANUAL MODE, SELECT PROFILE and RUN REFLOW PROFILE, with the selected
+  profile's name and the oven temperature below. UP/DOWN moves the cursor and OK takes the row. The cursor
+  starts on SELECT PROFILE and returns there after a run, ABORT, an acknowledged stop and a serial stop. ABOUT
+  has no screen yet. SETUP opens the service menu and BAKE/MANUAL MODE the manual hold.
+- SELECT PROFILE graphs one profile at a time. UP/DOWN goes through the built-ins and all eight custom slots;
+  looking at a profile selects nothing. OK chooses a built-in. On a custom slot OK offers USE, EDIT and BACK.
+  The choice is saved and restored at the next power-on. UNTESTED marks a built-in here and on MAIN MENU.
+  A column at the right of this screen and of the running screen shows what the buttons do.
 - EDIT shows the graph and marks the selected point. UP/DOWN selects a field and OK enters or leaves
   POINT, TEMP or TIME. While entered, UP/DOWN changes the value. Leaving a changed TEMP or TIME saves.
   ADD inserts a 30 s step with the selected target and selects it. DELETE removes the selected step.
@@ -49,9 +55,9 @@ firmware; see NOTICE and LICENSE.
   through the end.
   The fan uses the profile duty setting on flat or falling segments when more than 3 C above the curve, and runs
   until the average returns to the curve.
-- The live run graph shows the measured oven average as a solid line and the heater aim and remaining profile
-  curve as a dotted line. The line below shows measured/aim temperature in C or F and remaining profile time
-  in minutes and seconds.
+- The running screen graphs the measured oven average as a solid line and the heater aim and remaining profile
+  curve as a dotted line. The column shows SET (aim) and ACT (measured) in C or F, the remaining profile time
+  in minutes and seconds, PAUSE or RESUME, and ABORT.
 - Below the lower of 150 C and the peak minus 60 C, the curve can wait up to 120 seconds total if the oven is
   more than 15 C behind and the curve is still before its last highest point. PAUSE is available below that same
   curve temperature limit. Pause turns heat off and freezes the curve. RESUME requires a fresh OK after one second.
@@ -169,7 +175,7 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   overrun reported with a delimiter damages both adjacent lines. Serial starts and stops
   ignore each held button until its own release is debounced. Fresh OK can stop or pause
   with other buttons held. Starting or resuming heat from the panel still requires UP and DOWN released.
-- `stop` ends an active or paused profile or a hold and selects BACK on the resulting page.
+- `stop` ends an active or paused profile or a hold and shows MAIN MENU with the cursor on SELECT PROFILE.
   With no run or with a latched stop it returns `# ok` and leaves the oven as it was. Only the
   oven's OK button can acknowledge a latched stop. The UART interrupt recognizes a complete,
   clean `stop` even when replies or saves are pending. The main loop applies it at the start
@@ -183,7 +189,7 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 
 ## What does not work yet, or is not known
 
-- **All built-in profiles are marked UNTESTED on the preview screen and await qualification.** Their peak setpoints
+- **All built-in profiles are marked UNTESTED on the screen and await qualification.** Their peak setpoints
   are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
   run, and only attended.
 - The temperature shown is at the air sensors, not on the board.
@@ -205,6 +211,7 @@ Point CROSS at the toolchain's prefix:
 
     make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin
     make test                                     # host tests, no hardware needed
+    make screens SCREENS_DIR=<dir>                # PNGs of the oven's screen from the host build (needs PIL)
     make clean
 
 `make test` also builds both firmware images, to check the marker in each, so it needs the Arm toolchain too.
