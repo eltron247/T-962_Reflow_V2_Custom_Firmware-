@@ -97,6 +97,19 @@ typedef struct
     uint32_t profile_step_remaining_s;
 } app_status_t;
 
+/* Why a heat start is refused. */
+typedef enum
+{
+    APP_START_OK = 0,
+    APP_START_STOPPED, /* A stop is latched. */
+    APP_START_RUNNING,
+    APP_START_CJ_INVALID,
+    APP_START_CJ_HOT,
+    APP_START_LEFT_PROBE,
+    APP_START_RIGHT_PROBE,
+    APP_START_TOO_HOT /* A side is not cool enough to tune from. */
+} app_refusal_t;
+
 void app_init(void);
 void app_task(uint32_t now_ms);
 
@@ -107,8 +120,12 @@ void app_toggle_display_units(void);
 void app_toggle_heat_force(uint32_t now_ms);
 void app_start_hold(uint32_t now_ms, int16_t target_override_c_x10, uint32_t duration_ms);
 void app_stop_hold(uint32_t now_ms);
-/* Starts a tuning run, or returns false: a run is active, a stop is latched or a side is not cool. */
-bool app_start_tune(uint32_t now_ms);
+/* A bad cold junction or probe, which refuses every serial start and auto-tune. */
+app_refusal_t app_sensor_refusal(void);
+/* Why auto-tune cannot start now. The one rule for the panel and serial `tune`. */
+app_refusal_t app_tune_refusal(void);
+/* Starts a tuning run, or says why not and changes nothing. */
+app_refusal_t app_start_tune(uint32_t now_ms);
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10);
 void app_adjust_deadband_c_x10(int16_t delta_c_x10);
 void app_adjust_cool_margin_c_x10(int16_t delta_c_x10);

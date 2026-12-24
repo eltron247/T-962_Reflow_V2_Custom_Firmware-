@@ -651,6 +651,16 @@ static unsigned parse_whole(const char **cursor, unsigned max)
 
 typedef enum { START_BAKE, START_REFLOW, START_TUNE } start_t;
 
+static const char *const start_errors[] = {
+    [APP_START_STOPPED] = "# error: stopped\n",
+    [APP_START_RUNNING] = "# error: running\n",
+    [APP_START_CJ_INVALID] = "# error: invalid cold junction\n",
+    [APP_START_CJ_HOT] = "# error: cold junction too hot\n",
+    [APP_START_LEFT_PROBE] = "# error: invalid left probe\n",
+    [APP_START_RIGHT_PROBE] = "# error: invalid right probe\n",
+    [APP_START_TOO_HOT] = "# error: too hot\n",
+};
+
 static void start_command(start_t start)
 {
     bool reflow = start == START_REFLOW;
@@ -670,7 +680,6 @@ static void start_command(start_t start)
     }
 
     const supervisor_stop_t *stop = supervisor_stop();
-    uint32_t faults = app_get_status()->fault_bits;
     if (serial_rx_start_blocked())
         reply_end = "# error: stopped\n";
     else if (stop->cause != STOP_NONE) {
@@ -683,20 +692,15 @@ static void start_command(start_t start)
         reply_end = "# error: editing\n";
     else if (!commands_heat_start_allowed())
         reply_end = "# error: first line\n";
-    else if (faults & FAULT_CJ_SENSOR)
-        reply_end = app_get_status()->temps.cj_valid ? "# error: cold junction too hot\n" :
-                                                      "# error: invalid cold junction\n";
-    else if (faults & FAULT_LEFT_SENSOR)
-        reply_end = "# error: invalid left probe\n";
-    else if (faults & FAULT_RIGHT_SENSOR)
-        reply_end = "# error: invalid right probe\n";
     else {
         uint32_t now = HAL_GetTick();
+        /* Auto-tune starts by the rule the panel uses, which refuses a bad probe itself. */
+        app_refusal_t why = start == START_TUNE ? app_start_tune(now) : app_sensor_refusal();
+        if (why != APP_START_OK) {
+            reply_end = start_errors[why];
+            return;
+        }
         if (start == START_TUNE) {
-            if (!app_start_tune(now)) {
-                reply_end = "# error: too hot\n"; /* Every other reason was refused above. */
-                return;
-            }
             strcpy(line, "# tune\n");
         } else if (reflow) {
             app_start_profile(now);

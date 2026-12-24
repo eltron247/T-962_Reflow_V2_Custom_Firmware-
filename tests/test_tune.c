@@ -268,7 +268,7 @@ static void first_minute_of_a_profile(void)
 /* Runs a tuning run to its end; returns how many control cycles it took. */
 static unsigned tuning_run(plant_t *p)
 {
-    CHECK(app_start_tune(host_tick));
+    CHECK(app_start_tune(host_tick) == APP_START_OK);
     unsigned count = 0;
     while (app_get_status()->tuning) {
         cycle(p);
@@ -416,7 +416,7 @@ static void a_tuning_run_starts_only_when_it_may(void)
     wire_len = 0;
     send(&p, "tune\r\n");
     CHECK(strstr(wire, "# error: running\n"));
-    CHECK(!app_start_tune(host_tick));
+    CHECK(app_start_tune(host_tick) == APP_START_RUNNING);
     wire_len = 0;
     send(&p, "model default\r\n");
     CHECK(strstr(wire, "# error: running\n"));
@@ -437,12 +437,12 @@ static void a_tuning_run_starts_only_when_it_may(void)
 
     boot_view(&p, 12, 1.0f);
     start_hold_at(100);
-    CHECK(!app_start_tune(host_tick) && !app_get_status()->tuning);
+    CHECK(app_start_tune(host_tick) == APP_START_RUNNING && !app_get_status()->tuning);
 
     boot_view(&p, 12, 1.0f);
     p.code[0] = 2000;
     cycles(&p, 40);
-    CHECK(supervisor_stop()->cause != STOP_NONE && !app_start_tune(host_tick));
+    CHECK(supervisor_stop()->cause != STOP_NONE && app_start_tune(host_tick) == APP_START_STOPPED);
 }
 
 /* Each way of not finishing leaves the saved constants exactly as they were. */
@@ -456,7 +456,7 @@ static void an_unfinished_run_saves_nothing(void)
         CHECK(settings_set_heat_model(mine) && settings_save() != SETTINGS_SAVE_FAILED);
         remember_flash();
         wire_len = 0;
-        CHECK(app_start_tune(host_tick));
+        CHECK(app_start_tune(host_tick) == APP_START_OK);
         cycles(&p, way == CANCEL_LATE ? 1600 : 500);
         CHECK(app_get_status()->tuning);
         if (way == CANCEL_EARLY || way == CANCEL_LATE)
@@ -505,7 +505,7 @@ static void frozen_run(unsigned index, void *out)
     plant_t p;
     boot_view(&p, FROZEN_VIEWS[index / (2U * (FROZEN_TIMES + 1U))], 1.0f);
     wire_len = 0;
-    CHECK(app_start_tune(host_tick));
+    CHECK(app_start_tune(host_tick) == APP_START_OK);
     for (unsigned k = 0; app_get_status()->tuning; ++k) {
         if (when < FROZEN_TIMES && k == FROZEN_AT[when])
             p.code[side] = host_adc[side ? 2 : 0];
@@ -617,7 +617,7 @@ static void a_bad_fit_saves_nothing(void)
     host_model_lost_off = 1; /* The disturbance would stop the run; the subject is the fit. */
     remember_flash();
     wire_len = 0;
-    CHECK(app_start_tune(host_tick));
+    CHECK(app_start_tune(host_tick) == APP_START_OK);
     for (unsigned k = 0; app_get_status()->tuning; ++k) {
         /* Both probes read a fifth low in every other 10 s. */
         p.gain[0] = p.gain[1] = k / 40U % 2U ? 0.8f : 1.0f;
@@ -746,7 +746,7 @@ static void a_profile_from_the_panel_ends_the_tune(void)
     plant_t p;
     boot_view(&p, 12, 1.0f);
     remember_flash();
-    CHECK(app_start_tune(host_tick));
+    CHECK(app_start_tune(host_tick) == APP_START_OK);
     cycles(&p, 400);
     app_start_profile(host_tick);
     cycles(&p, 8);
@@ -762,7 +762,7 @@ static void the_tuning_run_has_its_own_time_limit(void)
     plant_t p;
     boot_view(&p, 12, 1.0f);
     uint32_t start = host_tick;
-    CHECK(app_start_tune(start));
+    CHECK(app_start_tune(start) == APP_START_OK);
     /* The limit the start set, fed to the supervisor alone: no tuning run lasts that long by itself. */
     for (uint32_t elapsed = 250; elapsed < SUPERVISOR_TUNE_MS; elapsed += 250) {
         c.code[0] ^= 1U;

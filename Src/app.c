@@ -661,14 +661,35 @@ void app_stop_hold(uint32_t now_ms)
     serial_log_mode_update(now_ms);
 }
 
-bool app_start_tune(uint32_t now_ms)
+app_refusal_t app_sensor_refusal(void)
+{
+    if (g_app.fault_bits & FAULT_CJ_SENSOR)
+        return g_app.temps.cj_valid ? APP_START_CJ_HOT : APP_START_CJ_INVALID;
+    if (g_app.fault_bits & FAULT_LEFT_SENSOR)
+        return APP_START_LEFT_PROBE;
+    return g_app.fault_bits & FAULT_RIGHT_SENSOR ? APP_START_RIGHT_PROBE : APP_START_OK;
+}
+
+app_refusal_t app_tune_refusal(void)
 {
     const app_temps_t *temps = &g_app.temps;
 
-    /* The command has already refused a bad probe or cold junction. */
-    if (profiles_get_status()->active || control_get_status()->enabled ||
-        supervisor_stop()->cause != STOP_NONE || temps->left_c_x10 >= TUNE_START_MAX_C_X10 || temps->right_c_x10 >= TUNE_START_MAX_C_X10)
-        return false;
+    if (supervisor_stop()->cause != STOP_NONE)
+        return APP_START_STOPPED;
+    if (profiles_get_status()->active || control_get_status()->enabled || (HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin))
+        return APP_START_RUNNING;
+    app_refusal_t why = app_sensor_refusal();
+    if (why != APP_START_OK)
+        return why;
+    return temps->left_c_x10 >= TUNE_START_MAX_C_X10 || temps->right_c_x10 >= TUNE_START_MAX_C_X10
+               ? APP_START_TOO_HOT : APP_START_OK;
+}
+
+app_refusal_t app_start_tune(uint32_t now_ms)
+{
+    app_refusal_t why = app_tune_refusal();
+    if (why != APP_START_OK)
+        return why;
     tune_begin();
     control_start_tune();
     g_app.control_enabled = g_app.tuning = 1U;
@@ -676,7 +697,7 @@ bool app_start_tune(uint32_t now_ms)
     supervisor_begin_tune(now_ms, TUNE_TARGET_C_X10);
     refresh_display_values();
     serial_log_mode_update(now_ms);
-    return true;
+    return APP_START_OK;
 }
 
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10)
