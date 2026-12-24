@@ -349,6 +349,9 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
       {
         btn->last_repeat_ms = now_ms;
         btn->repeats = 0U;
+        /* A new press ends a finish beep of a chosen length. A key that was down before it started is not one. */
+        if (buzzer_finish && now_ms - btn->last_change_ms <= now_ms - buzzer_start)
+          Buzzer_Play(0U, 0U);
         return true;
       }
 

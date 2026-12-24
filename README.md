@@ -50,8 +50,9 @@ firmware; see NOTICE and LICENSE.
   the raw readings and the EEPROM test, and FACTORY RESET asks first. GRAPH TEMP scale stretches the graphs'
   temperature axis. The graph time scale (serial setting 8) is still stored, but the screen no longer lists it.
 - FINISH BEEP is the sound at the end of a profile or a timed bake. DEFAULT is three short beeps. A length from
-  0.1 to 25.0 s gives one beep that long, and OFF gives none. A stop's alarm replaces a long beep and a new run
-  ends it. Tune ends, saves and alarms sound the same whatever it says.
+  0.1 to 25.0 s gives one beep that long, and OFF gives none. A new press of any of the three keys ends a long beep,
+  and the press does its usual work. A stop's alarm replaces it and a new run ends it. A key does not cut short
+  DEFAULT's beeps, a tune's end or an alarm. Tune ends, saves and alarms sound the same whatever it says.
 - AUTO TUNE fits the heater model to your oven, about 8 minutes of heating and cooling and then the fit. It needs
   both sides under 40 C and says why when it cannot start. The cursor starts on BACK; move to START and press OK.
   STOP TUNE ends it with nothing saved. While it fits the heat is off and you may leave the page; the fit goes on
