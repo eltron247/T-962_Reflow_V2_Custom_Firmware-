@@ -1,7 +1,9 @@
 # T-962 V2 reflow oven firmware (fork)
 
-**Not ready to flash.** Nothing in this fork has ever run on an oven or on any STM32 board. It has been built and
-tested only on a computer, with the hardware simulated. There are no flashing instructions on purpose.
+**Not ready to flash.** This fork has run on one T-962 V2 only. On 2026-12-24 each built-in profile ran there start to
+end with no stop (firmware 6367d72); no solder paste was qualified and no board temperature measured. What changed
+after that firmware has run only on a computer, with the hardware simulated. There are no flashing instructions on
+purpose.
 
 **No firmware can switch off a heater that is physically stuck on** (a shorted triac or output driver). The firmware
 can only notice and tell you to unplug the oven. Never leave a running oven unattended.
@@ -77,7 +79,8 @@ firmware; see NOTICE and LICENSE.
   ones, with no further question. Single values are set over serial (`model`).
 - SELECT PROFILE graphs one profile at a time. UP/DOWN goes through the built-ins and all eight custom slots;
   looking at a profile selects nothing. OK chooses a built-in. On a custom slot OK offers USE, EDIT and BACK.
-  The choice is saved and restored at the next power-on. UNTESTED marks a built-in here and on MAIN MENU.
+  The choice is saved and restored at the next power-on. UNTESTED marks a built-in that has not run on an oven, here
+  and on MAIN MENU; none of the five now in the list is marked.
   A column at the right of this screen and of the running screen shows what the buttons do.
 - EDIT shows the profile on the running screen's frame with the selected point marked, and that point's number,
   temperature and time in the top row (a step's own time; a curve point's place along the curve). The column has
@@ -244,9 +247,10 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 
 ## What does not work yet, or is not known
 
-- **All built-in profiles are marked UNTESTED on the screen and await qualification.** Their peak setpoints
-  are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
-  run, and only attended.
+- **No built-in profile is qualified for solder.** Each counts as tested, and is not marked UNTESTED, because it ran
+  start to end with no stop on one T-962 V2 on 2026-12-24: no solder paste was qualified and no board temperature
+  measured. Their peak setpoints are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37
+  profile (205 C) is meant to be run, and only attended.
 - **Run the tuning before running any profile:** SETUP > AUTO TUNE (or the serial command `tune`), from a cold oven,
   and check that it shows SAVED (serial replies `# tune saved`). The built-in heater model constants come from one heated run and may not
   fit your oven. With them, some simulated ovens stop a built-in profile with NO RISE although nothing is wrong. With

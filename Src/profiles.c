@@ -20,7 +20,7 @@ typedef struct
     profile_t profile;
     int16_t melting_c_x10;
     uint8_t stored_code;
-    bool tested; /* False marks it UNTESTED on the screen. README.md and docs/PROFILES.md say all are: they follow. */
+    bool tested; /* It has run start to end with no stop on an oven (docs/PROFILES.md). False marks it UNTESTED. */
 } builtin_t;
 
 /* The setpoints are at the air sensors and stop at 215 C. docs/PROFILES.md has the source of every number. A straight
@@ -31,31 +31,31 @@ static const builtin_t g_builtins[PROFILE_BUILTIN_COUNT] =
     {
         .profile = {.name = "SN63PB37", .kind = PROFILE_STEPS, .count = 4U,
                     .values = {1300, 90, 1600, 80, 2050, 45, 1700, 40}},
-        .melting_c_x10 = 1830, .stored_code = 0U, .tested = false,
+        .melting_c_x10 = 1830, .stored_code = 0U, .tested = true,
     },
     [PROFILE_BUILTIN_SN63PB37_RAMP] =
     {
         .profile = {.name = "SN63PB37 RAMP", .kind = PROFILE_STEPS, .count = 3U,
                     .values = {1000, 75, 2050, 105, 1700, 40}},
-        .melting_c_x10 = 1830, .stored_code = 13U, .tested = false,
+        .melting_c_x10 = 1830, .stored_code = 13U, .tested = true,
     },
     [PROFILE_BUILTIN_SAC305] =
     {
         .profile = {.name = "SAC305", .kind = PROFILE_STEPS, .count = 4U,
                     .values = {1500, 100, 1700, 80, 2150, 45, 1800, 40}},
-        .melting_c_x10 = 2170, .stored_code = 2U, .tested = false,
+        .melting_c_x10 = 2170, .stored_code = 2U, .tested = true,
     },
     [PROFILE_BUILTIN_LOWTEMP] =
     {
         .profile = {.name = "LOWTEMP SNBI", .kind = PROFILE_STEPS, .count = 5U,
                     .values = {900, 90, 1300, 90, 1380, 30, 1650, 30, 1380, 30}},
-        .melting_c_x10 = 1380, .stored_code = 3U, .tested = false,
+        .melting_c_x10 = 1380, .stored_code = 3U, .tested = true,
     },
     [PROFILE_BUILTIN_SAC305_RAMP] =
     {
         .profile = {.name = "SAC305 RAMP", .kind = PROFILE_STEPS, .count = 3U,
                     .values = {1000, 75, 2150, 115, 1800, 40}},
-        .melting_c_x10 = 2170, .stored_code = 14U, .tested = false,
+        .melting_c_x10 = 2170, .stored_code = 14U, .tested = true,
     },
 };
 

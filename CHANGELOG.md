@@ -4,8 +4,11 @@
 - Model predictive heat control replaces the on/off heater rule and its duty window.
 - Stops added for frozen probe readings and for readings that no longer answer to the heater.
 - While the unpulsed fan cools and both sides fall, and for 10 s after it stops with no heat since, sides more than
-  60 C apart are an alert (SIDES APART, serial `# sides apart`) with the heater off, not the DISAGREE stop. A probe whose raw reading
-  stands still for 15 s during the alert stops the run.
+  60 C apart are an alert (SIDES APART, serial `# sides apart`) with the heater off, not the DISAGREE stop. A probe
+  whose raw reading stands still for 15 s during the alert stops the run.
+- The five built-in profiles are no longer marked UNTESTED: each ran start to end with no stop on one T-962 V2 on
+  2026-12-24. No solder paste is qualified and no board temperature was measured.
+- SETUP's gain and offset rows show that probe's temperature below the list as TEMP.
 - Heater model constants stored with the settings; `model` serial command; `tools/fit_heat_model.py`.
 - Profiles that start cold preheat the elements first (at most 30 s) before their clock starts.
 - `tune` serial command: a run that measures the oven and saves its heater model constants.

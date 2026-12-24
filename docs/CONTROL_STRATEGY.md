@@ -228,7 +228,8 @@ runs for the unbroken minute that its "not heating" rule needs:
 `make test` drives the whole application on simulated ovens: 40 sets of lags and losses that all explain the
 measured run, of which 26 are plausible (element lag at least 20 s, probe lag 1 to 16 s), with the right side
 heating 1.15 to 1.4 times as fast as the left and the line voltage 19% low to 15% high in power. These are
-simulations; the new control has not run on the oven.
+simulations: none of the figures here was measured on an oven. On one oven the five built-ins have since run start to
+end with no stop (docs/PROFILES.md).
 
 Holds of 15 minutes, built-in constants, against the on/off control it replaces (runs that did not stop):
 

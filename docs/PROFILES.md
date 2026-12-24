@@ -1,7 +1,25 @@
 # Built-in reflow profiles
 
-**All five are UNTESTED.** None has run on an oven. They have run only on simulated ovens (the last part of this
-file). The README says which one is meant to be run before qualification.
+**All five are tested, which means exactly this:** each ran start to end with no stop on one T-962 V2 on 2026-12-24
+(firmware 6367d72). No solder paste was qualified and no board temperature was measured. The README says which one is
+meant to be run before qualification.
+
+| Profile | PROFILE FAN | Highest average shown | Peak setpoint |
+| --- | --- | --- | --- |
+| LOWTEMP SNBI | 100 % | 160 C | 165 C |
+| SN63PB37 | 33 % | 198 C | 205 C |
+| SN63PB37 RAMP | 33 % | 196 C | 205 C |
+| SAC305 | 33 % | 208 C | 215 C |
+| SAC305 RAMP | 33 % | 207 C | 215 C |
+
+On SAC305 the hotter side reached 216 C, under the 217 C at which SAC305 melts.
+
+On this oven PROFILE FAN 100 % cooled the left side much faster than the right: in LOWTEMP SNBI's fall the sides came
+46 C apart by the display, 57 C uncorrected, against the 60 C limit. A gap over 60 C is an alert and not a stop when
+it opens while the unpulsed fan cools both falling sides, or within 10 s after it stops with no heat asked for since:
+the screen shows SIDES APART and the run goes on with the heater off until the sides are within 60 C again. It still
+stops if a side stops cooling under the fan, if the gap stops closing once the fan is off, or if a raw reading stays
+unchanged for 15 s; the README has the conditions.
 
 ## What the numbers mean
 

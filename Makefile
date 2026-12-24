@@ -54,6 +54,8 @@ build-freeze/%.o: %.s
 	$(CROSS)gcc $(CPU) -c $< -o $@
 HOST_LDFLAGS = -Wl,--wrap=heat_model_lost -Wl,--wrap=control_preheated
 build/host/test_freeze_check: private HOST_TEST_FLAGS = -DFREEZE_CHECK
+# Says which built-ins are untested, to see the mark drawn: none is now.
+build/host/test_settings: private HOST_LDFLAGS += -Wl,--wrap=profiles_marked_untested
 # Includes ui.c, to see which screen and cursor is up.
 build/host/test_heat_starts: private HOST_SOURCES := $(filter-out Src/ui.c,$(HOST_SOURCES))
 build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)

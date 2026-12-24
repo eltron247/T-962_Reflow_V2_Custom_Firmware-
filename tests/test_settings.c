@@ -1124,12 +1124,22 @@ static void builtin_feedback(void)
     CHECK(host_eeprom_writes == 0);
 }
 
+/* Every built-in has run on an oven, so the mark is drawn only when a test says one has not. A custom profile never
+ * takes it: the real function answers for those. */
+static bool mark_builtins;
+bool __real_profiles_marked_untested(unsigned id);
+bool __wrap_profiles_marked_untested(unsigned id);
+bool __wrap_profiles_marked_untested(unsigned id)
+{
+    return (mark_builtins && id < PROFILE_BUILTIN_COUNT) || __real_profiles_marked_untested(id);
+}
+
 static void builtin_preview_label(void)
 {
     static const uint8_t glyph_r[] = {0x7F,0x09,0x19,0x29,0x46,0};
 
     /* Which built-ins have been run on an oven, in list order. The change that marks one tested says so here too. */
-    static const bool tested[] = {false, false, false, false, false};
+    static const bool tested[] = {true, true, true, true, true};
     _Static_assert(sizeof tested == PROFILE_BUILTIN_COUNT * sizeof tested[0], "one entry for each built-in");
 
     boot_app();
@@ -1138,8 +1148,8 @@ static void builtin_preview_label(void)
         tap(UP_Pin);
 
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
-        bool untested = !tested[id];
-        CHECK(profiles_marked_untested(id) == untested);
+        CHECK(__real_profiles_marked_untested(id) == !tested[id]);
+        bool untested = mark_builtins || !tested[id];
         CHECK(small_text(14, 9, "UNTESTED", false) == untested); /* Inside the graph, before it is chosen. */
         if (id == PROFILE_BUILTIN_SAC305_RAMP) /* The R of RAMP: the preview shows the whole name. */
             CHECK_BYTES(&host_lcd[0][42], glyph_r, sizeof glyph_r);
@@ -2570,7 +2580,10 @@ int main(void)
     failed |= test_case("eight named slots, working step edits, limits and factory reset", custom_slot_edits);
     failed |= test_case("profile flash refusals keep the custom edit in RAM until reboot", profile_save_refusals);
     failed |= test_case("built-in selection feedback and guarded RUN", builtin_feedback);
-    failed |= test_case("UNTESTED marks the built-ins not yet tested on SELECT PROFILE and MAIN MENU, and no custom", builtin_preview_label);
+    failed |= test_case("no built-in that has run on an oven is marked UNTESTED", builtin_preview_label);
+    mark_builtins = true;
+    failed |= test_case("UNTESTED marks a built-in not yet run on SELECT PROFILE and MAIN MENU, and no custom", builtin_preview_label);
+    mark_builtins = false;
     failed |= test_case("SELECT PROFILE and its USE, EDIT and BACK boxes keep the chosen slot and heat idle", custom_buttons);
     failed |= test_case("built-in and custom selection survive reboot and a failed save holds for the session", remembered_profiles);
     failed |= test_case("out-of-range remembered profile boots to SAC305", invalid_remembered_profile);
