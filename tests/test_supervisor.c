@@ -447,6 +447,7 @@ static void cooling_with_dead_heater(void)
 
 static void stuck_after_over_temperature(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(2750, 2750);
     app_init();
     start(profile_mode);
@@ -474,6 +475,7 @@ static void stuck_after_over_temperature(void)
 
 static void acknowledge(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(2750, 2750);
     app_init();
     start(false);

@@ -271,7 +271,7 @@ typedef struct
     uint8_t cause[2][4];
     float hottest, error;
     unsigned length, fit_cycles;
-    uint8_t tune_cause, saved, saved_without_model_lost;
+    uint8_t saved;
 } tuned_t;
 
 static void hold_run(plant_t *p, unsigned view, float mains, unsigned hold, float *over, uint8_t *cause)
@@ -303,20 +303,8 @@ static void tuned_run(unsigned index, void *out)
     remember_flash();
     wire_len = 0;
     result->length = tuning_run(&p);
-    result->tune_cause = supervisor_stop()->cause;
+    CHECK(supervisor_stop()->cause == STOP_NONE);
     result->hottest = p.hottest;
-    if (result->tune_cause != STOP_NONE) {
-        cycles(&p, 8);
-        CHECK(!tune_fitting() && flash_unchanged());
-        /* The same oven again without the model-lost rule, to show that it is what stopped the run. */
-        host_model_lost_off = 1;
-        boot_view(&p, view, mains);
-        tuning_run(&p);
-        CHECK(supervisor_stop()->cause == STOP_NONE);
-        finish_fit(&p);
-        result->saved_without_model_lost = !built_in_model();
-        return;
-    }
     result->fit_cycles = finish_fit(&p);
     CHECK(strstr(wire, "# tune old model element 25.000000 probe 10.482000 rate 2.457700 loss 0.001500 "
                        "convected 0.500000\n"));
@@ -335,42 +323,32 @@ static void tuned_run(unsigned index, void *out)
 static void tuning_every_oven(void)
 {
     tuned_t *all = run_parallel(TUNED_OVENS, sizeof *all, tuned_run);
-    unsigned saved = 0, done = 0, lost_runs = 0, recovered = 0, longest = 0, fit = 0;
+    unsigned saved = 0, longest = 0, fit = 0;
     float hottest = 0, errors[TUNED_OVENS];
     for (unsigned i = 0; i < TUNED_OVENS; ++i) {
         hottest = all[i].hottest > hottest ? all[i].hottest : hottest;
         longest = all[i].length > longest ? all[i].length : longest;
-        if (all[i].tune_cause != STOP_NONE) {
-            CHECK(all[i].tune_cause == STOP_NO_RISE);
-            ++lost_runs;
-            recovered += all[i].saved_without_model_lost;
-            continue;
-        }
         saved += all[i].saved;
         fit = all[i].fit_cycles > fit ? all[i].fit_cycles : fit;
-        errors[done++] = all[i].error;
+        errors[i] = all[i].error;
     }
-    float middle = median(errors, done);
-    printf("  tuning runs: %u, stopped by model-lost %u (%u of those save without that rule), completed %u,\n"
-           "  constants saved %u, fit error median %.2f worst %.2f C, hottest true side %.0f C,\n"
-           "  longest run %.0f s, longest fit %.0f s\n", TUNED_OVENS, lost_runs, recovered, done, saved, middle,
-           errors[done - 1U], hottest, longest * 0.25, fit * 0.25);
-    /* The built-in constants stop a minority of ovens falsely until their own are measured, and a tuning run
-     * is not exempt; the count is printed. Every completed run saves. */
-    CHECK(lost_runs * 4U < TUNED_OVENS && recovered == lost_runs && saved == done);
+    float middle = median(errors, TUNED_OVENS);
+    printf("  tuning runs: %u, constants saved %u, fit error median %.2f worst %.2f C, hottest true side %.0f C,\n"
+           "  longest run %.0f s, longest fit %.0f s\n", TUNED_OVENS, saved, middle, errors[TUNED_OVENS - 1U],
+           hottest, longest * 0.25, fit * 0.25);
+    /* No run stops, and every run saves. */
+    CHECK(saved == TUNED_OVENS);
     /* The fit is spread over many control cycles. */
     CHECK(fit > 100);
 
     printf("  hold  constants  overshoot median/worst   stopped, of %u: model lost, above target, disagree, other\n",
-           done);
+           TUNED_OVENS);
     for (unsigned hold = 0; hold < 4; ++hold) {
         float worst[2];
         for (unsigned set = DEFAULTS; set <= TUNED; ++set) {
             float over[TUNED_OVENS];
             unsigned stops = 0, lost = 0, above = 0, apart = 0, clean = 0;
             for (unsigned i = 0; i < TUNED_OVENS; ++i) {
-                if (all[i].tune_cause != STOP_NONE)
-                    continue;
                 if (all[i].cause[set][hold] == STOP_NONE)
                     over[clean++] = all[i].over[set][hold];
                 stops += all[i].cause[set][hold] != STOP_NONE;
@@ -389,8 +367,6 @@ static void tuning_every_oven(void)
         CHECK(worst[TUNED] <= worst[DEFAULTS]);
         unsigned cured = 0, added = 0;
         for (unsigned i = 0; i < TUNED_OVENS; ++i) {
-            if (all[i].tune_cause != STOP_NONE)
-                continue;
             cured += all[i].cause[DEFAULTS][hold] != STOP_NONE && all[i].cause[TUNED][hold] == STOP_NONE;
             added += all[i].cause[DEFAULTS][hold] == STOP_NONE && all[i].cause[TUNED][hold] != STOP_NONE;
         }
@@ -455,7 +431,6 @@ static void an_unfinished_run_saves_nothing(void)
         wire_len = 0;
         CHECK(app_start_tune(host_tick));
         cycles(&p, way == CANCEL_LATE ? 1600 : 500);
-        if (!app_get_status()->tuning) fprintf(stderr, "DBG way %u stop %u\n", way, supervisor_stop()->cause);
         CHECK(app_get_status()->tuning);
         if (way == CANCEL_EARLY || way == CANCEL_LATE)
             app_toggle_heat_force(host_tick); /* The OK button's action. */
@@ -561,6 +536,9 @@ static void the_fit_stays_out_of_the_way(void)
 {
     plant_t p;
     boot_view(&p, 12, 1.0f);
+    /* A hold started on a warm oven can be judged lost with nothing wrong (docs/CONTROL_STRATEGY.md, "What this
+     * leaves open"); this one is. The subject is the fit. */
+    host_model_lost_off = 1;
     tuning_run(&p);
     CHECK(tune_fitting());
     cycles(&p, 20);

@@ -221,6 +221,9 @@ Some simulated ovens stop with `NO_RISE` although nothing is wrong. With the bui
 15% of holds at 100, 150 and 200 C; with the oven's own constants 3 of 234 holds at 200 C and none below, so
 measure them.
 
+A hold started on an oven still warm from the last one stops this way far more often; see "What this leaves
+open".
+
 The fan was a second cause, now removed. The model learned drift against its own strong fan loss, and a fan weaker
 than that stopped most runs after the target was lowered, with either kind of constants. Lowering 150 to 100 C on
 234 oven runs, the number that stopped only because of the fan:
@@ -242,20 +245,17 @@ get there.
 `make test` also runs it on 26 ovens whose two sides differ (the right probe sees the elements), at 90%, 100% and
 110% of rated line voltage.
 
-- 68 of 78 runs completed and saved their constants; fit error median 0.64 C, worst 1.93 C. The longest run was
+- All 78 runs completed and saved their constants; fit error median 0.64 C, worst 1.93 C. The longest run was
   474 s, the longest fit 212 s, and no side passed 155 C.
-- **10 of 78 stopped with `NO_RISE`** before the end, although nothing was wrong: the built-in constants they were
-  still running on are too far off for the model-lost rule. Such an oven can still be given constants from the
-  stopped run's log with `tools/fit_heat_model.py` and `model`; after that, 7 of the 10 completed a tuning run.
 
-Holds on the 68 tuned ovens, before and after:
+Holds on the tuned ovens, before and after:
 
 | Hold | Worst overshoot, built in | tuned | Runs stopped, built in | tuned |
 | --- | --- | --- | --- | --- |
 | 75 C | 7.6 C | 3.6 C | 0 | 0 |
-| 100 C | 6.8 C | 3.1 C | 5 (model lost) | 0 |
-| 150 C | 5.1 C | 1.4 C | 10 (6 model lost, 4 sides apart) | 6 (hot side over target) |
-| 200 C | 2.2 C | 1.8 C | 26 (7 hot side, 19 sides apart) | 27 (5 hot side, 22 sides apart) |
+| 100 C | 6.8 C | 3.7 C | 5 (model lost) | 0 |
+| 150 C | 5.1 C | 2.9 C | 11 (7 model lost, 4 sides apart) | 6 (hot side over target) |
+| 200 C | 2.2 C | 1.8 C | 30 (1 model lost, 7 hot side, 22 sides apart) | 30 (7 hot side, 23 sides apart) |
 
 Tuning cannot change how far apart an oven's sides are. At 200 C one oven that held before tuning stopped after it.
 
@@ -263,10 +263,10 @@ With probes reading less than the oven's real rise, the hottest true temperature
 
 | Left / right read, share of the rise | Hottest | Runs completed of 78 |
 | --- | --- | --- |
-| 1 / 1 | 155 C | 68 |
-| 0.7 / 1, 0.5 / 1, 0 / 1 | 153, 128, 89 C | 51, 38, 1 |
-| 1 / 0.7, 1 / 0.5, 1 / 0 | 187, 206, 106 C | 73, 75, 0 |
-| 0.7 / 0.7 | 188 C | 75 |
+| 1 / 1 | 155 C | 78 |
+| 0.7 / 1, 0.5 / 1, 0 / 1 | 153, 128, 89 C | 56, 38, 1 |
+| 1 / 0.7, 1 / 0.5, 1 / 0 | 187, 206, 106 C | 78, 77, 0 |
+| 0.7 / 0.7 | 188 C | 78 |
 | 0.5 / 0.5 | 245 C | 77 |
 
 No stop can see two probes that both read low, and the run then heats the oven further than it believes.
@@ -280,6 +280,19 @@ No stop can see two probes that both read low, and the run then heats the oven f
   depends on the constants. With the built-in ones, a freeze 2 C under a 150 C target at 19% less than rated
   power let one simulated chamber reach 311 C. After the target is lowered or raised it is much worse: one
   simulated chamber reached 432 C (200 C lowered to 150, built-in constants).
+- **A hold started soon after the last one can stop with `NO_RISE`** although nothing is wrong. The model does
+  not learn drift between runs, so its elements and chamber are off when the next run begins, and settling that
+  reads as heat going missing. Simulated 150 C holds, stopped and restarted, share of runs that stop:
+
+  | Restart | Constants | 10 s after | 30 s | 90 s | 180 s |
+  | --- | --- | --- | --- | --- | --- |
+  | at 150 C | built in | 29 to 56% | 3 to 19% | 3% | 2 to 4% |
+  | at 150 C | own | 0 to 5% | 0 to 11% | 0 to 5% | 0 |
+  | at 100 C | built in | 19 to 46% | 19 to 37% | 0 | 0 |
+  | at 100 C | own | 0 | 0 | 0 | 0 |
+
+  The ranges are over fan losses of 0.008, 0.010 and 0.022 /s. This has been so since the model-based control
+  came in. Waiting a few minutes before the next start avoids most of it. It is not yet fixed.
 - The `NO_RISE` threshold is set for unmeasured constants. It can be tightened once the loss is known.
 - The model takes every cycle to be 250 ms. The real one is a few milliseconds longer; the drift absorbs that.
 - The model has no thermal mass in the walls or the board. It learns their effect as drift.
