@@ -166,6 +166,8 @@ typedef struct
 #define UI_BAKE_REPEAT_MINUTES 10
 #define UI_FAST_AFTER_REPEATS  10U /* A key held this long changes a SETUP value in larger steps. */
 #define UI_SETUP_ROWS          5U
+#define UI_EDIT_MAX_C_X10      2600 /* The editor's scale is fixed, so that a changed point moves, not the scale. */
+#define UI_FIELD_HEIGHT        9U
 #define BUZZER_SHORT_MS 70U
 #define BUZZER_FINISHED_MS 300U
 #define BUZZER_GAP_MS 90U
@@ -266,6 +268,7 @@ static void FormatDiagTripleLine(char *dst, char prefix, uint16_t a, uint16_t b,
 static void FormatDiagTempDualLine(char *dst, char left_prefix, int16_t left_x10, char right_prefix, int16_t right_x10, uint8_t units_f);
 static void FormatStorageStatusLine(char *dst);
 static void UI_Render(void);
+static void UI_DrawEditor(void);
 static void UI_DrawArrowBox(uint8_t y, bool up);
 static void UI_ShowMainMenu(ui_menu_item_t item);
 static void UI_ShowSelect(void);
@@ -1070,74 +1073,6 @@ static uint16_t UI_EditorValue(void)
   return g_ui.editor_field == UI_EDITOR_TEMP ? step.target_c_x10 : step.duration_ms / 1000U;
 }
 
-static void UI_DrawEditor(void)
-{
-  const profile_t *profile = profiles_get_profile();
-  bool curve = profile->kind == PROFILE_CURVE;
-  uint8_t point = profiles_get_edit_step();
-  uint32_t total_ms = profiles_get_total_duration_ms(profile);
-  uint32_t elapsed_ms = 0U;
-  uint8_t x = 2U;
-  uint8_t y = UI_GraphY(curve ? profile->values[0] * 10U : PROFILE_AMBIENT_C_X10,
-                        0, 2600, 2U, 45U);
-  uint8_t marker_x = x;
-  uint8_t marker_y = y;
-
-  for (uint8_t i = 0; i < profiles_segment_count(profile); ++i)
-  {
-    profile_step_t step = profiles_segment(profile, i);
-    elapsed_ms += step.duration_ms;
-    uint8_t next_x = 2U + elapsed_ms * 123U / total_ms;
-    uint8_t next_y = UI_GraphY(step.target_c_x10, 0, 2600, 2U, 45U);
-    LCD_BufferDrawLine(g_ui.lcd_back, x, y, next_x, next_y);
-    x = next_x;
-    y = next_y;
-    if (point == i + (curve ? 1U : 0U))
-    {
-      marker_x = x;
-      marker_y = y;
-    }
-  }
-
-  for (int dy = -2; dy <= 2; ++dy)
-    for (int dx = -2; dx <= 2; ++dx)
-      LCD_BufferSetPixel(g_ui.lcd_back, marker_x + dx, marker_y + dy);
-
-  char line[20];
-  const char *label = line;
-  switch (g_ui.editor_field)
-  {
-    case UI_EDITOR_POINT:
-      snprintf(line, sizeof line, "POINT %u/%u", (unsigned)(point + !curve),
-               (unsigned)(profile->count - curve));
-      break;
-    case UI_EDITOR_TEMP:
-    {
-      uint16_t temp = UI_EditorValue() * (curve ? 10U : 1U);
-      bool fahrenheit = settings_get()->display_units_f;
-      if (fahrenheit)
-        temp = temps_c_to_f_x10(temp);
-      snprintf(line, sizeof line, "TEMP %u.%u%c", temp / 10U, temp % 10U, fahrenheit ? 'F' : 'C');
-      break;
-    }
-    case UI_EDITOR_TIME:
-      snprintf(line, sizeof line, "TIME %uS", (unsigned)UI_EditorValue());
-      break;
-    case UI_EDITOR_ADD:
-      label = profile->count == PROFILE_MAX_STEPS ? "ADD (MAX 8)" : "ADD";
-      break;
-    case UI_EDITOR_DELETE:
-      label = profile->count == 1U ? "DELETE (MIN 1)" : "DELETE";
-      break;
-    default:
-      label = "BACK";
-      break;
-  }
-  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, label);
-  if (g_ui.edit_mode == UI_EDIT_PROFILE)
-    LCD_BufferInvertPage(g_ui.lcd_back, 6U);
-}
-
 static void UI_RenderStop(const supervisor_stop_t *stop)
 {
   static const char *const causes[] = {
@@ -1579,6 +1514,105 @@ static void UI_DrawResetPage(void)
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, "RESTORE DEFAULTS?");
   UI_DrawBox(22U, 15U, g_ui.dialog_item == (uint8_t)UI_DIALOG_ACT, "RESET", NULL);
   UI_DrawBox(40U, 15U, g_ui.dialog_item == (uint8_t)UI_DIALOG_BACK, "BACK", NULL);
+}
+
+/* A field's box in the editor's side column. The entered one shows the two arrows in place of its name. */
+static void UI_DrawFieldBox(ui_editor_field_t field, const char *top)
+{
+  uint8_t y = (uint8_t)(UI_FIELD_HEIGHT * field);
+  bool selected = g_ui.editor_field == field;
+  if (!selected || g_ui.edit_mode != UI_EDIT_PROFILE)
+  {
+    UI_DrawBox(y, UI_FIELD_HEIGHT, selected, top, NULL);
+    return;
+  }
+  LCD_Fill(UI_FILL_X, y, 127U, (uint8_t)(y + UI_FIELD_HEIGHT - 1U));
+  for (uint8_t row = 0U; row < 3U; ++row)
+    for (uint8_t x = (uint8_t)(2U - row); x <= 2U + row; ++x)
+    {
+      LCD_BufferClearPixel(g_ui.lcd_back, (uint8_t)(111U + x), (uint8_t)(y + 3U + row));
+      LCD_BufferClearPixel(g_ui.lcd_back, (uint8_t)(120U + x), (uint8_t)(y + 5U - row));
+    }
+}
+
+/* The top row's next part, inverted while it is being changed. Returns where the one after it starts. */
+static uint8_t UI_DrawEditorPart(uint8_t x, const char *text, bool entered)
+{
+  uint8_t width = (uint8_t)(6U * strlen(text) - 1U);
+  LCD_BufferWriteString(g_ui.lcd_back, x, 0U, text);
+  if (entered)
+    for (uint8_t column = x == 0U ? 0U : (uint8_t)(x - 1U); column <= x + width; ++column)
+      g_ui.lcd_back[0][column] = (uint8_t)~g_ui.lcd_back[0][column];
+  return (uint8_t)(x + width + 7U);
+}
+
+/* The profile on the run screen's frame with the selected point marked, the point in the top row and the six
+ * fields in the side column. */
+static void UI_DrawEditor(void)
+{
+  const profile_t *profile = profiles_get_profile();
+  bool curve = profile->kind == PROFILE_CURVE;
+  bool fahrenheit = settings_get()->display_units_f;
+  uint8_t point = profiles_get_edit_step();
+  uint32_t total_ms = profiles_get_total_duration_ms(profile);
+  int16_t first_c_x10 = curve ? (int16_t)(profile->values[0] * 10U) : PROFILE_AMBIENT_C_X10;
+  UI_DrawGraphFrame(0, UI_EDIT_MAX_C_X10, total_ms, fahrenheit);
+
+  uint8_t x = UI_PLOT_LEFT;
+  uint8_t y = UI_PlotY(first_c_x10, 0, UI_EDIT_MAX_C_X10);
+  uint8_t marker_x = x;
+  uint8_t marker_y = y;
+  uint32_t end_ms = 0U;
+  int16_t point_c_x10 = first_c_x10;
+  uint32_t point_s = 0U;
+  uint8_t segments = profiles_segment_count(profile);
+  for (uint8_t i = 0U; i < segments; ++i)
+  {
+    profile_step_t segment = profiles_segment(profile, i);
+    end_ms += segment.duration_ms;
+    uint8_t next_x = UI_PlotX(end_ms, total_ms);
+    uint8_t next_y = UI_PlotY(segment.target_c_x10, 0, UI_EDIT_MAX_C_X10);
+    UI_LivePlotLine(x, y, next_x, next_y, false);
+    x = next_x;
+    y = next_y;
+    if (point == i + (curve ? 1U : 0U))
+    {
+      marker_x = x;
+      marker_y = y;
+      point_c_x10 = segment.target_c_x10;
+      /* A step's own time; a curve point's place along the curve. */
+      point_s = (curve ? end_ms : segment.duration_ms) / 1000U;
+    }
+  }
+  /* The marker stays out of the top row and clear of the side column. */
+  LCD_Fill((uint8_t)(marker_x - 2U), (uint8_t)(marker_y < 10U ? 8U : marker_y - 2U),
+           (uint8_t)(marker_x > UI_FILL_X - 3U ? UI_FILL_X - 1U : marker_x + 2U), (uint8_t)(marker_y + 2U));
+
+  if (g_ui.editor_field == UI_EDITOR_ADD && profile->count == PROFILE_MAX_STEPS)
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "MAX 8 STEPS");
+  else if (g_ui.editor_field == UI_EDITOR_DELETE && profile->count == 1U)
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "MIN 1 STEP");
+  else
+  {
+    bool entered = g_ui.edit_mode == UI_EDIT_PROFILE;
+    char part[10];
+    snprintf(part, sizeof part, "%u/%u", (unsigned)(point + !curve), (unsigned)(profile->count - curve));
+    uint8_t at = UI_DrawEditorPart(0U, part, entered && g_ui.editor_field == UI_EDITOR_POINT);
+    UI_FormatTemp(part, sizeof part, true, fahrenheit ? temps_c_to_f_x10(point_c_x10) : point_c_x10, fahrenheit);
+    at = UI_DrawEditorPart(at, part, entered && g_ui.editor_field == UI_EDITOR_TEMP);
+    snprintf(part, sizeof part, "%uS", (unsigned)point_s);
+    (void)UI_DrawEditorPart(at, part, entered && g_ui.editor_field == UI_EDITOR_TIME);
+  }
+
+  UI_DrawFieldBox(UI_EDITOR_POINT, "POINT");
+  UI_DrawFieldBox(UI_EDITOR_TEMP, "TEMP");
+  if (!curve)
+  {
+    UI_DrawFieldBox(UI_EDITOR_TIME, "TIME");
+    UI_DrawFieldBox(UI_EDITOR_ADD, "ADD");
+    UI_DrawFieldBox(UI_EDITOR_DELETE, "DEL");
+  }
+  UI_DrawFieldBox(UI_EDITOR_BACK, "BACK");
 }
 
 static void UI_DrawMainMenu(const app_status_t *status)

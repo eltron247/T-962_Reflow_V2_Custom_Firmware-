@@ -1146,7 +1146,7 @@ static void custom_buttons(void)
         tap(OK_START_Pin);
         tap(DOWN_Pin);
         tap(OK_START_Pin); /* EDIT selects the profile and opens the graph editor. */
-        CHECK(host_lcd[6][0] == 0x7f); /* P in POINT. */
+        CHECK(side_box(0U, 8U, true) && small_text(109U, 2U, "POINT", true));
         CHECK(settings_get_last_profile_id() == id && !strcmp(profiles_get_profile()->name, name));
         tap(UP_Pin); /* Editor BACK. */
         tap(OK_START_Pin);
@@ -1352,14 +1352,40 @@ static void custom_target_limit(void)
 
 enum { POINT, TEMP, TIME, ADD, DELETE, BACK };
 
+/* A field is being changed: part of the top row is inverted. */
+static bool editor_entered(void)
+{
+    for (unsigned x = 0; x < 108U; ++x)
+        if (lcd_pixel(x, 7U))
+            return true;
+    return false;
+}
+
+/* The six boxes (three for a curve): this one selected, and showing the two arrows instead of its name when
+ * entered. */
 static void editor_row(unsigned field, bool entered)
 {
-    static const uint8_t initials[] = {0x7f, 0x01, 0x01, 0x7e, 0x7f, 0x7f};
-    static const uint8_t second[] = {0x3e, 0x7f, 0x00, 0x7f, 0x7f, 0x7e};
-    uint8_t mask = entered ? 0xff : 0;
-    CHECK((host_lcd[6][0] ^ mask) == initials[field]);
-    CHECK((host_lcd[6][6] ^ mask) == second[field]);
-    CHECK(host_lcd[6][127] == mask);
+    static const char *const names[] = {"POINT", "TEMP", "TIME", "ADD", "DEL", "BACK"};
+    static const unsigned left[] = {109, 111, 111, 113, 113, 111};
+    bool curve = profiles_get_profile()->kind == PROFILE_CURVE;
+    for (unsigned box = POINT; box <= BACK; ++box) {
+        unsigned y = 9U * box;
+        if (curve && (box == TIME || box == ADD || box == DELETE)) {
+            for (unsigned row = y; row < y + 9U; ++row)
+                for (unsigned x = 108U; x < 128U; ++x)
+                    CHECK(!lcd_pixel(x, row));
+            continue;
+        }
+        bool selected = box == field;
+        CHECK(side_box(y, y + 8U, selected));
+        if (selected && entered)
+            CHECK(!lcd_pixel(113U, y + 3U) && !lcd_pixel(111U, y + 5U) && /* Up, */
+                  !lcd_pixel(122U, y + 5U) && !lcd_pixel(120U, y + 3U) && /* and down. */
+                  lcd_pixel(111U, y + 3U) && lcd_pixel(120U, y + 5U));
+        else
+            CHECK(small_text(left[box], y + 2U, names[box], selected));
+    }
+    CHECK(editor_entered() == entered);
     idle_heat();
 }
 
@@ -1441,7 +1467,7 @@ static void editor_button_matrix(void)
                     CHECK(profiles_get_profile()->count == expected);
                     CHECK(host_flash_erases == allowed);
                     if (!allowed)
-                        CHECK(host_lcd[6][(fields[next] == ADD ? 4 : 7) * 6 + 1] == 0x1c); /* '(' */
+                        CHECK(lcd_text(0, 0, fields[next] == ADD ? "MAX 8 STEPS" : "MIN 1 STEP", false));
                 }
                 idle_heat();
             }
@@ -1659,23 +1685,20 @@ static void editor_curve_limits(void)
     CHECK(host_flash_erases == 0);
 }
 
-static bool editor_pixel(unsigned x, unsigned y)
-{
-    return (host_lcd[y / 8][x] & (1U << (y % 8))) != 0;
-}
-
+/* A 5 by 5 block on the point, cut where the side column begins. */
 static void editor_marker(unsigned x, unsigned y)
 {
-    for (int dx = -2; dx <= 2; ++dx)
-        for (int dy = -2; dy <= 2; ++dy)
-            CHECK(editor_pixel(x + dx, y + dy));
+    for (unsigned col = x - 2U; col <= x + 2U && col < 108U; ++col)
+        for (unsigned row = y - 2U; row <= y + 2U; ++row)
+            CHECK(lcd_pixel(col, row));
 }
 
 static void editor_curve_pixels(void)
 {
     editor_fixture(true, 48);
     editor_open();
-    editor_marker(2, 29);
+    editor_marker(13, 38); /* 100 C at the start. */
+    CHECK(lcd_text(0, 0, "0/47 100.0C 0S", false));
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     tap(UP_Pin);
@@ -1683,8 +1706,9 @@ static void editor_curve_pixels(void)
     for (unsigned i = 0; i < 29; ++i)
         tap(UP_Pin);
     CHECK(profiles_get_profile()->values[0] == 130);
-    editor_marker(2, 24);
-    CHECK(!editor_pixel(0, 29));
+    editor_marker(13, 32);
+    CHECK(!lcd_pixel(14, 40));
+    CHECK(lcd_text(0, 30U, "130.0C", true) && lcd_text(0, 0, "0/47", false));
     CHECK(host_flash_erases == 0);
     tap(OK_START_Pin);
     editor_cycle_power();
@@ -1692,7 +1716,8 @@ static void editor_curve_pixels(void)
     for (unsigned i = 0; i < 48; ++i)
         tap(UP_Pin);
     CHECK(profiles_get_edit_step() == 47);
-    editor_marker(125, 21);
+    editor_marker(106, 29);
+    CHECK(lcd_text(0, 0, "47/47", true) && lcd_text(0, 36U, "150.0C", false) && lcd_text(0, 78U, "470S", false));
     tap(OK_START_Pin);
     tap(DOWN_Pin);
     tap(OK_START_Pin);
@@ -1708,19 +1733,22 @@ static void editor_step_pixels(void)
 {
     editor_fixture(false, 3);
     editor_open();
-    editor_marker(43, 29);
-    CHECK(editor_pixel(22, 35)); /* First ramp, away from the marker. */
+    editor_marker(44, 38);
+    CHECK(lcd_pixel(22, 47)); /* First ramp, away from the marker. */
+    CHECK(lcd_text(0, 0, "1/3 100.0C 30S", false));
     settings_set_display_units_f(true);
     tap(DOWN_Pin);
     editor_row(TEMP, false);
-    CHECK(host_lcd[6][10 * 6 + 4] == 0x01); /* F in TEMP 212.0F */
+    CHECK(lcd_text(0, 0, "1/3 212.0F 30S", false));
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     tap(UP_Pin);
     CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 35000U);
-    editor_marker(47, 29);
-    CHECK(!editor_pixel(22, 35) && editor_pixel(22, 36));
-    CHECK(!editor_pixel(41, 27));
+    editor_marker(47, 38);
+    CHECK(!lcd_pixel(22, 47) && lcd_pixel(22, 48));
+    CHECK(!lcd_pixel(42, 36));
+    CHECK(lcd_text(0, 6U * 11U, "35S", true)); /* Being changed. */
+    CHECK(lcd_text(0, 0, "1/3", false) && lcd_text(0, 24, "212.0F", false));
     CHECK(host_flash_erases == 0);
 }
 
@@ -1738,7 +1766,7 @@ static void editor_navigation_lock(void)
         if (run) {
             CHECK(run_pause("PAUSE", true));
         } else {
-            CHECK(host_lcd[6][0] != (uint8_t)~0x7f); /* No entered POINT field. */
+            CHECK(!editor_entered()); /* The entered POINT field did not stay. */
         }
         tap(DOWN_Pin);
         tap(OK_START_Pin);
@@ -2288,7 +2316,6 @@ static void small_flash_shows_not_saved(void)
 
 /* SETUP's value rows: what each reads, its step, the larger step of a held key, its limits and how the limits
  * show in each unit. Temperature differences convert without the 32 degrees. */
-static int set_units(void) { return settings_get()->display_units_f; }
 static int set_duty(void) { return settings_get()->profile_fan_duty_percent; }
 static int set_case(void) { return settings_get()->case_fan_cj_setpoint_c_x10; }
 static int set_left_gain(void) { return settings_get()->left_gain_x1000; }
@@ -2427,7 +2454,7 @@ static void setup_shows_the_probe_being_calibrated(void)
     button(DOWN_Pin, false);
     for (unsigned i = 0; i < 100; ++i)
         step();
-    char temp[24], expect[24];
+    char temp[24], expect[40];
     int shown = app_get_status()->temps.left_display_x10;
     CHECK(shown < 200);
     snprintf(temp, sizeof temp, "%d.%dC", shown / 10, shown % 10);
