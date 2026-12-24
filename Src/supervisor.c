@@ -24,9 +24,13 @@
 #define FALL_SIDE_MS 20000U      /* For each side: the right went 8 s without a new low. */
 #define FALL_AVERAGE_MS 8000U    /* The average: 3 s in the fall, 4.9 s when the fan came back after 8 s off. */
 #define GAP_CLOSE_MS 30000U      /* Without the fan the gap must go on closing. No log shows how fast it does. */
-/* A side whose raw code stays put is not falling. The longest a printed reading over 60 C stood in the logged
- * cooldowns with the fan on: left 3.9 s, right 7 s. */
+/* A side whose raw code stays put is not falling. The longest a printed reading stood in the logged cooldowns with
+ * the fan on: over 60 C, left 3.9 s and right 7 s. The cold side under a wide gap can be below that, where one stood
+ * 11 s at 48 C and one 14 s at 41 C. */
 #define FALL_STILL_MS SUPERVISOR_STILL_HEAT_MS
+/* The probes lag the fan: a gap may first pass 60 C this long after a fan that was cooling has stopped. The logged
+ * fall's gap widened by 10 C in the 8 s after it. A requirement time. */
+#define FAN_LAG_MS 10000U
 
 _Static_assert(MAX_PROFILE_MS >= PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U,
                "supervisor duration must cover all steps");
@@ -55,8 +59,10 @@ typedef struct {
     uint32_t at;
 } fall_t;
 static fall_t side_fall[2], average_fall, gap_fall;
-static int16_t side_lowest[2];
+static int16_t side_lowest[2], side_from[2]; /* The sides' lowest since the fan came on, and where they were then. */
 static bool fan_fall, fan_saw_close, gap_closing, excused;
+static bool fan_lag; /* The fan's last cycle had both sides down and falling, within the limit; no heat since. */
+static uint32_t fan_stopped;
 static uint16_t side_code[2];
 static uint32_t side_code_since[2];
 
@@ -110,7 +116,7 @@ bool supervisor_init(uint32_t now)
     run_active = profile_run = run_paused = false;
     still = (supervisor_still_t){0};
     still_restart = true;
-    fan_fall = excused = false;
+    fan_fall = excused = fan_lag = false;
     side_code_since[0] = side_code_since[1] = now;
     last_cycle = off_start = run_start = now;
 
@@ -154,7 +160,7 @@ static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit
     disagreement = 0;
     still = (supervisor_still_t){0};
     still_restart = true;
-    fan_fall = excused = false;
+    fan_fall = excused = fan_lag = false;
     for (unsigned i = 0; i < 2; ++i)
         ceiling[i] = last.calibrated[i] > target ? last.calibrated[i] : target;
 }
@@ -203,7 +209,7 @@ void supervisor_end_run(void)
 {
     run_active = false;
     run_paused = false;
-    excused = false;
+    excused = fan_lag = false;
 }
 
 /* Both probes stuck at once look exactly like a steady oven, and heating a steady oven that is not steady
@@ -247,15 +253,27 @@ static bool still_falls(fall_t *fall, uint32_t now, int value, uint32_t limit_ms
     return now - fall->at <= limit_ms;
 }
 
+static void excuse(void)
+{
+    if (!excused)
+        serial_log_sides_apart();
+    excused = true;
+}
+
 /* For a cycle of a run: whether sides more than 60 C apart are the fan's cooling, and so no stop. Excused from
  * the first such cycle, the gap stays excused, fan on or off, until it has been within the limit for three
  * cycles, so that a flicker at the limit neither lets the heat on nor stops a gap that is closing. It can only
- * begin under a steady fan that has seen the sides within the limit: a gap that was there before is a fault. */
+ * begin under a steady fan that has seen the sides within the limit, or within FAN_LAG_MS after one stops that had
+ * both sides falling within the limit, no heat asked for since: a gap that was there before is a fault. */
 static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t average)
 {
     bool fan = c->fan_steady && !c->heat_request;
-    if (!fan)
+    if (!fan) {
+        if (fan_fall)
+            fan_stopped = now; /* The first cycle without it. */
         fan_fall = false;
+    }
+    fan_lag &= !heat_on && !c->heat_request;
     if (!c->cj_valid || !c->valid[0] || !c->valid[1])
         return false;
     bool apart = sides_disagree(c);
@@ -267,7 +285,7 @@ static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t avera
             average_fall = (fall_t){average, now};
             for (unsigned i = 0; i < 2; ++i) {
                 side_fall[i] = (fall_t){c->calibrated[i], now};
-                side_lowest[i] = c->calibrated[i];
+                side_lowest[i] = side_from[i] = c->calibrated[i];
             }
         }
         if (!still_falls(&average_fall, now, average, FALL_AVERAGE_MS))
@@ -280,6 +298,9 @@ static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t avera
                 falling = false;
         }
         fan_saw_close |= !apart;
+        /* The window needs a fall that was seen: a fan's first cycle only counts as falling. */
+        fan_lag = falling && !apart && side_from[0] - side_lowest[0] >= FALL_STEP_C_X10 &&
+                  side_from[1] - side_lowest[1] >= FALL_STEP_C_X10;
     }
     if (!apart) {
         if (excused && ++closed >= 3U)
@@ -293,6 +314,11 @@ static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t avera
     if (uncalibrated > gap)
         gap = uncalibrated;
     if (!fan) {
+        if (!excused && fan_lag && now - fan_stopped <= FAN_LAG_MS) {
+            excuse();
+            gap_fall = (fall_t){(int16_t)gap, now};
+            gap_closing = false;
+        }
         /* The probes lag the fan, so the gap may still widen after it stops. Closing counts from its widest, and
          * from the first new low on only lower ones count, so the excuse cannot go on for ever. */
         if (!gap_closing && gap > gap_fall.mark)
@@ -302,9 +328,7 @@ static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t avera
     }
     if (!falling || !(excused || fan_saw_close))
         return false;
-    if (!excused)
-        serial_log_sides_apart();
-    excused = true;
+    excuse();
     gap_fall = (fall_t){(int16_t)gap, now}; /* The fan widens it: closing counts from when the fan stops. */
     gap_closing = false;
     return true;
@@ -407,7 +431,7 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
             latch(STOP_DISAGREE, SIDE_BOTH);
     } else {
         disagreement = 0;
-        fan_fall = excused = false;
+        fan_fall = excused = fan_lag = false;
     }
 
     if (run_active) {

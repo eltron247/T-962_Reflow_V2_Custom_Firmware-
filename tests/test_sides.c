@@ -237,11 +237,12 @@ static void begins_only_under_the_fan(void)
     cool(1);
     left = right - 610.0;
     CHECK(!feed(true) && supervisor_sides_apart() && supervisor_stop()->cause == STOP_NONE);
-    /* A gap opening with no fan, after the fan stopped too. */
+    /* A gap opening with no fan, long after the fan stopped. */
     start_run();
     cool(15);
     CHECK(!apart());
-    feed(false);
+    for (unsigned i = 0; i < 41; ++i)
+        CHECK(!step_with(false, false, false) && !apart());
     CHECK(until_disagree(false, -10.0, -1.0) <= 12U && !supervisor_sides_apart());
     /* A pulsed fan is asked for but not steady. */
     start_run();
@@ -258,6 +259,131 @@ static void begins_only_under_the_fan(void)
     for (unsigned i = 0; i < 3; ++i)
         step_with(true, true, true);
     CHECK(supervisor_stop()->cause == STOP_DISAGREE);
+}
+
+/* The fan cools to 57 C apart, both sides falling, and stops. Then this many cycles with no fan and no heat asked
+ * for, and the gap passes 60 C on the next. */
+static void gap_after_the_fan(unsigned quiet)
+{
+    start_run();
+    cool(19);
+    left = right - 570.0;
+    CHECK(!feed(true) && !apart() && !supervisor_sides_apart());
+    for (unsigned i = 0; i < quiet; ++i)
+        CHECK(!step_with(false, false, false));
+    left -= 40.0;
+    CHECK(!step_with(false, false, false) && apart());
+}
+
+/* The gap passes 60 C in a cycle that asks for no heat, which would end the window on its own, and no window is
+ * open: the stop, on the third such cycle. */
+static void passes_with_no_window(double drop)
+{
+    left -= drop;
+    CHECK(!step_with(false, false, false) && apart() && !supervisor_sides_apart());
+    CHECK(until_disagree(false, 0.0, 0.0) == 2U && !supervisor_sides_apart());
+}
+
+/* The probes lag the fan: for 10 s, 40 cycles, after a fan that was cooling stops, a gap may still pass 60 C. */
+static void begins_just_after_the_fan(void)
+{
+    for (unsigned quiet = 0; quiet <= 40U; quiet += 20U) {
+        gap_after_the_fan(quiet);
+        CHECK(supervisor_sides_apart() && supervisor_stop()->cause == STOP_NONE);
+        /* The same closing rules: 30 s with no new low stops, and there is no heat meanwhile. */
+        CHECK(until_disagree(false, 0.0, 0.0) == 120U + 3U);
+    }
+    gap_after_the_fan(41);
+    CHECK(!supervisor_sides_apart());
+    CHECK(until_disagree(false, 0.0, 0.0) == 2U);
+    /* A code that stands still from 10 cycles into the window, the gap passing 60 C 10 cycles later: 60 cycles
+     * after the code's last change, so 49 after that one, with no heat although it is asked for. */
+    for (unsigned side = 0; side < 2; ++side) {
+        start_run();
+        cool(19);
+        left = right - 570.0;
+        CHECK(!feed(true) && !apart());
+        for (unsigned i = 0; i < 10; ++i)
+            CHECK(!step_with(false, false, false));
+        frozen[side] = true;
+        for (unsigned i = 0; i < 10; ++i)
+            CHECK(!step_with(false, false, false) && !apart());
+        left -= 40.0;
+        CHECK(!step_with(false, false, false) && supervisor_sides_apart() && supervisor_stop()->cause == STOP_NONE);
+        CHECK(until_disagree(false, 0.0, 0.0) == 60U - 11U);
+    }
+    /* A fan that has run for one cycle, or has taken only one side down, has not seen the sides falling. */
+    start_run();
+    left = right - 570.0;
+    CHECK(!feed(true) && !apart());
+    passes_with_no_window(40.0);
+    for (unsigned side = 0; side < 2; ++side) {
+        start_run();
+        left = right - 570.0;
+        CHECK(!feed(true));
+        for (unsigned i = 0; i < 2; ++i) {
+            *(side ? &right : &left) -= 6.0;
+            CHECK(!feed(true) && !apart() && !supervisor_sides_apart());
+        }
+        CHECK(!step_with(false, false, false));
+        passes_with_no_window(60.0);
+    }
+
+    /* A fan that was not falling: the right had risen 6 C. */
+    start_run();
+    cool(19);
+    right += 60.0;
+    left = right - 570.0;
+    CHECK(!feed(true) && !apart());
+    passes_with_no_window(40.0);
+    /* A pulsed fan. */
+    start_run();
+    left = right - 570.0;
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(!step_with(true, false, false) && !apart());
+    CHECK(!step_with(false, false, false));
+    passes_with_no_window(40.0);
+    /* Heat given since the fan stopped: the gap is no longer the fan's. */
+    start_run();
+    cool(19);
+    left = right - 570.0;
+    CHECK(!feed(true) && !apart());
+    CHECK(feed(false));
+    left -= 40.0;
+    while (supervisor_stop()->cause == STOP_NONE)
+        step_with(false, false, true);
+    CHECK(supervisor_stop()->cause == STOP_DISAGREE && !supervisor_sides_apart() && !heating_pin());
+    /* A run's end and the next run do not remember it. */
+    start_run();
+    cool(19);
+    left = right - 570.0;
+    CHECK(!feed(true) && !apart());
+    supervisor_end_run();
+    supervisor_begin_run(now, c.target, 0);
+    passes_with_no_window(40.0);
+}
+
+/* The logged fall at 215 C with the fan as the profile had it, off from run time 277.5 on: the gap passes 60 C a
+ * second later. */
+static void logged_fall_with_its_fan(void)
+{
+    cycle_reset();
+    offset = 112;
+    left = scaled(LOGGED[0][0]);
+    right = scaled(LOGGED[0][1]);
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    CHECK(feed(false));
+    for (unsigned i = 0; i < 11; ++i)
+        replay_second(LOGGED, i, true);
+    CHECK(!apart() && !supervisor_sides_apart());
+    for (unsigned i = 11; i + 1 < sizeof LOGGED / sizeof LOGGED[0]; ++i)
+        for (unsigned k = 1; k <= 4; ++k) { /* A falling tail asks for no heat. */
+            left = scaled(LOGGED[i][0] + (LOGGED[i + 1][0] - LOGGED[i][0]) * k / 4.0);
+            right = scaled(LOGGED[i][1] + (LOGGED[i + 1][1] - LOGGED[i][1]) * k / 4.0);
+            CHECK(!step_with(false, false, false));
+        }
+    CHECK(apart() && supervisor_sides_apart() && supervisor_stop()->cause == STOP_NONE);
 }
 
 static void uncalibrated_pair(void)
@@ -438,13 +564,13 @@ static void frozen_probe_ends_the_alert(void)
         for (unsigned i = 0; i < 100; ++i)
             CHECK(feed(false) && supervisor_stop()->cause == STOP_NONE); /* Nor is it a rule without an alert. */
         unsigned count = 0;
-        while (supervisor_stop()->cause == STOP_NONE) {
-            CHECK(++count < 100U);
+        while (!supervisor_sides_apart()) {
+            CHECK(++count < 100U && supervisor_stop()->cause == STOP_NONE);
             left -= 10.0;
             right -= 1.0;
             CHECK(!feed(true));
         }
-        CHECK(supervisor_stop()->cause == STOP_DISAGREE && apart() && supervisor_sides_apart());
+        CHECK(supervisor_stop()->cause == STOP_DISAGREE && apart()); /* In the cycle that raised it. */
     }
 }
 
@@ -473,6 +599,8 @@ static view_t fanned;
 static plant_t oven;
 /* A second fit, to the SN63PB37 fall (1.65 C rms over 49 s): the fan opens much less. */
 static bool sn63_fit;
+/* The right input reading 15 % more of its rise: on the second fit the gap then passes 60 C just after the fan. */
+static bool hot_right;
 
 #define RIGHT_HIGH 77U /* This oven's right probe reads 11.2 C high; its calibration offset takes that out. */
 
@@ -517,6 +645,8 @@ static bool readings_apart(void)
 static bool long_tail;
 /* A fall to 60 C in 10 s, which leaves the oven far above the aim and the fan asked for. */
 static bool plunge;
+/* SAC305 with its fall carried on down to 60 C, so that the run goes on well after its fan first stops. */
+static bool deep_fall;
 
 static void start_profile(unsigned duty)
 {
@@ -528,6 +658,7 @@ static void start_profile(unsigned duty)
     fanned.fan_loss = sn63_fit ? 0.00582f : 0.01269f;
     plant_reset(&oven, &OVENS[23], 1.0f, 1.0f);
     oven.view = &fanned;
+    oven.gain[1] = hot_right ? 1.15f : 1.0f;
     plant_sample(&oven);
     host_adc[2] += RIGHT_HIGH;
     app_init();
@@ -538,6 +669,11 @@ static void start_profile(unsigned duty)
     if (long_tail) {
         static const profile_t profile = {.name = "LONG TAIL", .kind = PROFILE_STEPS, .count = 5U,
                                           .values = {1500, 100, 1700, 80, 2150, 45, 1800, 40, 1800, 180}};
+        CHECK(profiles_replace_slot(0, &profile) != STORAGE_SAVE_FAILED);
+        profiles_select_slot(0);
+    } else if (deep_fall) {
+        static const profile_t profile = {.name = "DEEP FALL", .kind = PROFILE_STEPS, .count = 5U,
+                                          .values = {1500, 100, 1700, 80, 2150, 45, 1800, 40, 600, 150}};
         CHECK(profiles_replace_slot(0, &profile) != STORAGE_SAVE_FAILED);
         profiles_select_slot(0);
     } else if (plunge) {
@@ -742,6 +878,47 @@ static void hold_fall(void)
     CHECK(!supervisor_sides_apart() && !lcd_text(7, 0, "SIDES APART", false));
 }
 
+/* A code that stands still from the fan's stop on, in a profile whose alert comes from the window. The right
+ * frozen, the gap passes 60 C, and 15 s later the run stops. The left frozen, it stays too close for an alert and
+ * the profile finishes. Neither gets heat after the freeze. */
+static void frozen_in_the_window(void)
+{
+    sn63_fit = hot_right = deep_fall = true;
+    start_profile(100);
+    bool was = false;
+    unsigned after = 0, heated = 0, alert_at = 0, fanned_after = 0;
+    for (unsigned k = 0; profiles_get_status()->active; ++k) {
+        CHECK(k < 4000U);
+        const app_temps_t *t = &app_get_status()->temps;
+        if (fault == SOUND && was && !fan_pin() &&
+            t->right_uncalibrated_c_x10 - t->left_uncalibrated_c_x10 >= 570) {
+            CHECK(!supervisor_sides_apart());
+            fault = DEAD;
+            held = (uint16_t)host_adc[fault_side * 2U];
+        }
+        was = fan_pin() && profiles_get_status()->current_step >= 3U;
+        oven_cycle();
+        if (fault != SOUND) {
+            ++after;
+            heated += heating_pin();
+            fanned_after += fan_pin();
+            if (!alert_at && supervisor_sides_apart()) {
+                alert_at = after;
+                CHECK(!fanned_after); /* From the window: the fan has not run since. */
+            }
+        }
+    }
+    stop_cause_t cause = supervisor_stop()->cause;
+    printf("  %-5s frozen as the fan stops: %s after %.2f s, alert after %.2f s, heat on %.2f s\n",
+           fault_side ? "right" : "left", cause == STOP_DISAGREE ? "DISAGREE" : "completed", after / 4.0,
+           alert_at / 4.0, heated / 4.0);
+    CHECK(after > 0U && !heated);
+    if (fault_side)
+        CHECK(alert_at && cause == STOP_DISAGREE && after <= 61U);
+    else
+        CHECK(!alert_at && cause == STOP_NONE && profiles_get_status()->completed);
+}
+
 /* One probe goes wrong at one of four moments of the same profile. Whatever it then reads, the run ends with the
  * heater off; an excused gap gets no heat, and any other gets at most the two samples before the third stops. */
 typedef enum { BEFORE_FAN, UNDER_FAN, EXCUSED, AFTER_FAN, MOMENTS } moment_t;
@@ -805,6 +982,8 @@ int main(void)
     failed |= test_case("the logged fall at 215 C is an alert, not a stop", logged_fall);
     failed |= test_case("a side that stops or rises ends the exception", falling_limits);
     failed |= test_case("only a gap that opens under the steady fan is excused", begins_only_under_the_fan);
+    failed |= test_case("a gap may still pass 60 C within 10 s of a cooling fan", begins_just_after_the_fan);
+    failed |= test_case("the logged fall with its own fan timing is an alert", logged_fall_with_its_fan);
     failed |= test_case("the raw pair counts too", uncalibrated_pair);
     failed |= test_case("no heat before the gap closes", gap_closes_after_the_fan);
     failed |= test_case("without the fan the gap must go on closing", closing_rules);
@@ -826,6 +1005,11 @@ int main(void)
     }
     failed |= test_case("a manual hold's fan fall shows the alert", hold_fall);
     failed |= test_case("a profile that heats again after the fall finishes", profile_fall_long);
+    fault = SOUND;
+    fault_side = 0;
+    failed |= test_case("the left probe frozen inside the window", frozen_in_the_window);
+    fault_side = 1;
+    failed |= test_case("the right probe frozen inside the window", frozen_in_the_window);
     for (unsigned tail = 0; tail < 2; ++tail) {
         long_tail = tail != 0U;
         printf("  one probe going wrong, %s:\n", long_tail ? "SAC305 and a hold at 180 C" : "SAC305");

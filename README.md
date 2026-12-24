@@ -26,13 +26,15 @@ firmware; see NOTICE and LICENSE.
 - The fan blows on the left probe, so a fast cool-down can take the sides more than 60 C apart with both probes
   right. That is an alert instead of a stop only when the gap opens while the fan runs unpulsed (a manual hold, a
   tune, or a profile at PROFILE FAN 100) and both sides are falling: neither has climbed 6 C above its lowest since
-  the fan came on, each has lost another 1 C within 20 s, and their average within 8 s. The run screen shows SIDES
+  the fan came on, each has lost another 1 C within 20 s, and their average within 8 s. The probes lag the fan, so
+  the same holds for a gap that opens within 10 s after such a fan stops, if it was falling so with both sides at
+  least 1 C down and within 60 C, and no heat has been asked for since. The run screen shows SIDES
   APART, the serial log says `# sides apart`, nothing beeps and the run goes on with the heater off until the sides
   have been within 60 C for three samples. With the fan off meanwhile, the gap may first widen, but has to be
   closing by 1 C at least every 30 s; a side that stops falling or rises under the fan, or a gap that stops closing, stops
   the run as before. So does, during the alert only, a side whose raw reading has not changed for 15 seconds.
-  A gap that was there before the fan came on, one that opens with the fan off or pulsed (also just after it
-  stopped), and every other stop are as before.
+  A gap that was there before the fan came on, one that opens with the fan pulsed or more than 10 s after it
+  stopped, and every other stop are as before.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
   oven starts idle and shows why.
 - The oven keeps warming after the heater goes off, so the heater follows a thermal model of the oven, corrected by
