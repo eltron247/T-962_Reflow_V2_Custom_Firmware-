@@ -1,5 +1,6 @@
 #include "app.h"
 #include "control.h"
+#include "heat_model.h"
 #include "main.h"
 #include "profiles.h"
 #include "sensors.h"
@@ -8,7 +9,8 @@
 #include "temps.h"
 #include "test.h"
 
-/* Stored heat: heat is decided on the average predicted HEAT_LEAD_MS ahead. Time here is the simulated tick. */
+/* Stored heat: the model-based controller eases off while the elements still hold what will carry the oven to
+ * its target. Time here is the simulated tick. */
 
 static bool heat(void) { return (GPIOC->ODR & HEAT_CTRL_Pin) != 0U; }
 static bool fan(void) { return (GPIOC->ODR & FAN_CTRL_Pin) != 0U; }
@@ -51,8 +53,6 @@ static void advance(uint32_t ms)
     const control_status_t *control = control_get_status();
     CHECK(!heat() || !fan());
     CHECK(!control->heat_request || !control->fan_request);
-    /* The prediction is never below the average, so heat means the average is below the target. */
-    CHECK(!control->heat_request || control->control_temp_c_x10 < control->target_c_x10);
 }
 
 static void cycle(void) { advance(250); }
@@ -101,9 +101,8 @@ static void measured_readings(uint32_t ms)
              measured[i - 1U].right + (measured[i].right - measured[i - 1U].right) * into / (to - from));
 }
 
-static uint32_t replay_period_ms;
-
-/* Open loop: the rows are what the oven did with heat on until 48 s, so only the first cut means anything. */
+/* Open loop: the rows are what the oven did with heat on until 48 s, when the old firmware cut it at 75 C and the
+ * average still climbed to 91.5 C. The controller must have let go far earlier. */
 static void replay_measured_run(void)
 {
     cj_adc = 0;
@@ -115,28 +114,26 @@ static void replay_measured_run(void)
     app_init();
     start_hold(750);
     uint32_t start = host_tick;
-    bool was_on = false;
-    int off_average = 0;
-    uint32_t off_ms = 0;
-    for (uint32_t ms = replay_period_ms; ms <= 59100U; ms += replay_period_ms) {
+    int eased_average = 0, last_heat_average = 0;
+    for (uint32_t ms = 250; ms <= 59100U; ms += 250) {
         measured_readings(ms);
         advance(start + ms - host_tick);
         CHECK(supervisor_stop()->cause == STOP_NONE);
-        if (off_ms)
-            CHECK(!heat()); /* It stays off while the oven is still climbing. */
-        else if (was_on && !heat()) {
-            off_ms = ms;
-            off_average = average();
-        }
-        was_on = heat();
+        if (!eased_average && control_get_status()->heat_duty_percent < 100)
+            eased_average = average();
+        else if (!eased_average)
+            CHECK(heat());
+        if (heat())
+            last_heat_average = average();
     }
-    printf("  replay, %u ms cycles: heat off at %u.%u s, average %d.%d C\n", (unsigned)replay_period_ms,
-           (unsigned)(off_ms / 1000U), (unsigned)(off_ms / 100U % 10U), off_average / 10, off_average % 10);
-    CHECK(off_ms != 0 && off_average >= 590 && off_average <= 640);
+    printf("  replay: eased off with the average at %d.%d C, last heat at %d.%d C\n", eased_average / 10,
+           eased_average % 10, last_heat_average / 10, last_heat_average % 10);
+    CHECK(eased_average >= 300 && eased_average <= 450);
+    CHECK(last_heat_average <= 500);
 }
 
-/* One ADC count of noise on both probes together, held for 1 to 24 cycles each way (the rise window is 16),
- * at every level from 2 C below the target to above it. Heat may go off once; it must not come back. */
+/* One ADC count of noise on both probes together, held for 1 to 24 cycles each way, at every level from 2 C below
+ * the target to above it. The heater is modulated, so it switches, but never for less than a second. */
 static void steady_noise(bool profile)
 {
     const uint16_t at_target = probe(1000);
@@ -157,20 +154,22 @@ static void steady_noise(bool profile)
                 app_init();
                 start_hold(target);
             }
-            unsigned starts = 0;
+            unsigned changed = 0;
             bool was_on = false;
             for (unsigned i = 0; i < 200; ++i) {
                 uint16_t raw = (uint16_t)(low + (i / half & 1U));
                 counts(raw, raw);
                 cycle();
-                starts += heat() && !was_on;
+                if (i > 0 && heat() != was_on) {
+                    if (changed && i - changed < 4)
+                        fprintf(stderr, "level %d counts, half period %u: a %u-cycle period\n", level, half,
+                                i - changed);
+                    CHECK(!changed || i - changed >= 4);
+                    changed = i;
+                }
                 was_on = heat();
                 CHECK(supervisor_stop()->cause == STOP_NONE);
             }
-            if (starts > 1)
-                fprintf(stderr, "level %d counts, half period %u: heat started %u times\n",
-                        level, half, starts);
-            CHECK(starts <= 1);
         }
     }
 }
@@ -178,147 +177,21 @@ static void steady_noise(bool profile)
 static void steady_noise_hold(void) { steady_noise(false); }
 static void steady_noise_profile(void) { steady_noise(true); }
 
-/* A 2 C/s climb into a 100 C hold. Returns once the prediction has switched heat off. */
-static int climb_until_heat_off(void)
-{
-    int temp = 500;
-    readings(temp, temp);
-    app_init();
-    start_hold(1000);
-    cycle();
-    CHECK(heat());
-    while (heat()) {
-        temp += 5;
-        CHECK(temp < 1000);
-        readings(temp, temp);
-        cycle();
-    }
-    /* 2 C/s for 8 s is 16 C. */
-    CHECK(average() > 800 && average() < 870);
-    return temp;
-}
-
 static void fan_uses_plain_average(void)
 {
-    int temp = climb_until_heat_off();
-    const int fan_on = 1000 + 2 * settings_get()->control_deadband_c_x10;
-    CHECK(fan_on >= 1020);
-    /* The prediction passes the fan threshold up to 16 C before the average does. */
-    while (temp < fan_on - 10) {
-        temp += 5;
-        readings(temp, temp);
-        cycle();
-        CHECK(!fan() && !heat());
-    }
-    for (; temp < fan_on + 20; temp += 5) {
-        readings(temp, temp);
-        cycle();
-    }
-    CHECK(fan() && !heat());
-}
-
-static void restart_has_no_history(void)
-{
-    int temp = climb_until_heat_off();
-    app_toggle_heat_force(host_tick);
-    app_toggle_heat_force(host_tick);
-    readings(temp + 5, temp + 5);
-    cycle();
-    CHECK(heat()); /* The first sample of a run is taken as it is. */
-}
-
-static unsigned bad_channel;
-
-static void invalid_reading_clears_history(void)
-{
-    int temp = climb_until_heat_off();
-    host_adc_fail[bad_channel] = 1;
-    temp += 5;
-    readings(temp, temp);
-    cycle();
-    CHECK(!heat() && supervisor_stop()->cause == STOP_NONE);
-    host_adc_fail[bad_channel] = 0;
-    temp += 5;
-    readings(temp, temp);
-    cycle();
-    CHECK(heat());
-}
-
-static void resume_has_no_history(void)
-{
-    static const profile_step_t ramp = {2150, 600000U}; /* About 0.28 C/s from 50 C. */
-    int temp = 400;
-    readings(500, 500);
-    app_init();
-    custom_steps(&ramp, 1);
-    app_toggle_profile(host_tick);
-    readings(temp, temp);
-    cycle();
-    CHECK(heat());
-    while (heat()) {
-        temp += 5;
-        CHECK(temp < 600);
-        readings(temp, temp);
-        cycle();
-    }
-    CHECK(control_get_status()->target_c_x10 - average() > 10);
-    app_toggle_profile_pause(host_tick);
-    CHECK(profiles_get_status()->paused && !heat());
-    cycle();
-    app_toggle_profile_pause(host_tick);
-    CHECK(!profiles_get_status()->paused);
-    temp += 5;
-    readings(temp, temp);
-    cycle();
-    CHECK(heat());
-}
-
-/* A falling oven counts as level, so a falling average at or over a lowered target gets no heat. */
-static void falling_is_not_a_negative_rise(void)
-{
-    int temp = 960;
-    readings(temp, temp);
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
+    readings(1000, 1000);
     app_init();
     start_hold(1000);
-    for (unsigned i = 0; i < 40; ++i) {
-        temp -= i & 1U;
-        readings(temp, temp);
-        cycle();
-    }
-    CHECK(heat());
-    app_adjust_hold_target_c_x10((int16_t)(temp - 10 - control_hold_target()));
-    temp -= 1;
-    readings(temp, temp);
     cycle();
-    CHECK(!heat());
-}
-
-/* The curve stays 3 C ahead of an oven climbing with it at 1 C/s to a 215 C peak at 65 s. */
-static void peak_cuts_heat_early(void)
-{
-    static const profile_step_t steps[] = {{2150, 65000U}, {1800, 30000U}};
-    readings(1500, 1500);
-    app_init();
-    custom_steps(steps, 2);
-    app_toggle_profile(host_tick);
-    const profile_status_t *profile = profiles_get_status();
-    int off_average = 0;
-    bool was_on = false;
-    while (profile->elapsed_ms < 64000U) {
-        int temp = 1470 + (int)((profile->elapsed_ms + 250U) / 100U);
-        readings(temp, temp);
-        cycle();
-        CHECK(supervisor_stop()->cause == STOP_NONE && profile->active);
-        if (off_average)
-            CHECK(!heat());
-        else if (was_on && !heat())
-            off_average = average();
-        else if (profile->elapsed_ms < 50000U)
-            CHECK(heat());
-        was_on = heat();
-    }
-    printf("  peak 215.0 C: heat off with the average at %d.%d C\n", off_average / 10, off_average % 10);
-    CHECK(off_average >= 2040 && off_average <= 2100);
+    CHECK(!fan());
+    const int over = 1000 + 2 * settings_get()->control_deadband_c_x10 + 5;
+    readings(over, over);
+    cycle();
+    CHECK(fan() && !heat());
+    readings(995, 995);
+    cycle();
+    CHECK(!fan());
 }
 
 /* A shorted probe reads as the cold junction. The other side climbs 2 C/s for as long as heat is on. */
@@ -345,20 +218,23 @@ static void shorted_left_probe(void)
     CHECK(right > 830 && right <= 850);
 }
 
-/* Not heating: a dead heater must still give an unbroken 60 s of heat, so the stop can see it. */
+/* Not heating: near its target the heater is modulated, so no unbroken 60 s of heat comes. The model sees
+ * instead that the heat it gave never showed, and stops the run. */
 static void dead_heater(bool cooling)
 {
     const uint16_t level = (uint16_t)(probe(1000) - 10); /* About 1.5 C under the target. */
     counts(level, level);
     app_init();
     start_hold(1000);
-    for (unsigned i = 0; i < 240; ++i) {
+    unsigned heated = 0;
+    /* The bound only ends a test whose stop never comes; all of it is simulated time. */
+    for (unsigned i = 0; i < 4000 && supervisor_stop()->cause == STOP_NONE; ++i) {
         uint16_t raw = (uint16_t)(cooling ? level - i / 8U : level + (i / 16U & 1U));
         counts(raw, raw);
         cycle();
-        CHECK(heat() && supervisor_stop()->cause == STOP_NONE);
+        heated += heat();
     }
-    cycle();
+    CHECK(heated > 0);
     CHECK(supervisor_stop()->cause == STOP_NO_RISE && !heat() && fan());
 }
 
@@ -369,30 +245,10 @@ int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0); /* Forked cases must not repeat buffered lines. */
     int failed = 0;
-    static const uint32_t periods[] = {250U, 500U, 1000U};
-    for (unsigned i = 0; i < sizeof periods / sizeof periods[0]; ++i) {
-        char name[96];
-        replay_period_ms = periods[i];
-        snprintf(name, sizeof name, "measured 75 C run, %u ms cycles: heat off near 61 C",
-                 (unsigned)periods[i]);
-        failed |= test_case(name, replay_measured_run);
-    }
+    failed |= test_case("measured 75 C run: the heater lets go long before the target", replay_measured_run);
     failed |= test_case("one count of noise at a hold target does not chatter", steady_noise_hold);
     failed |= test_case("one count of noise on a flat profile does not chatter", steady_noise_profile);
-    failed |= test_case("a profile cuts heat before its peak", peak_cuts_heat_early);
     failed |= test_case("the fan rules use the plain average", fan_uses_plain_average);
-    failed |= test_case("a restarted hold starts without a rise rate", restart_has_no_history);
-    static const struct { unsigned channel; const char *name; } bad[] = {
-        {0, "an invalid left reading clears the rise rate"},
-        {2, "an invalid right reading clears the rise rate"},
-        {6, "an invalid cold junction clears the rise rate"},
-    };
-    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
-        bad_channel = bad[i].channel;
-        failed |= test_case(bad[i].name, invalid_reading_clears_history);
-    }
-    failed |= test_case("a resumed profile starts without a rise rate", resume_has_no_history);
-    failed |= test_case("a falling oven counts as level", falling_is_not_a_negative_rise);
     failed |= test_case("a shorted left probe stops while the right climbs", shorted_left_probe);
     failed |= test_case("noisy dead heater still stops as not heating", dead_heater_noisy);
     failed |= test_case("cooling dead heater still stops as not heating", dead_heater_cooling);

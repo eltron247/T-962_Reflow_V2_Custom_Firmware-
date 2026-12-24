@@ -16,6 +16,7 @@ static void readings(int left, int right)
     host_adc[0] = probe(left);
     host_adc[2] = probe(right);
     host_adc[6] = 1992;
+    host_adc_flicker = 1;
 }
 
 static void step(void)
@@ -70,6 +71,9 @@ static int disconnected_run(int profile)
 
 static void disconnected_probe(void)
 {
+    /* The disconnected side halves the average's rise, which the model also reads as a fault. This case
+     * is about the sides-disagree stop. */
+    host_model_lost_off = 1;
     int hold_safe = disconnected_run(0);
     int profile_safe = disconnected_run(1);
     if (!hold_safe || !profile_safe)

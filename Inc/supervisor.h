@@ -24,7 +24,20 @@ typedef struct {
     bool valid[2], cj_valid, cj_hot;
     bool heating, cannot_follow, heat_request, fan_request, control_complete;
     int16_t target;
+    uint16_t code[2]; /* The probes' raw ADC codes, before the filter. */
+    bool model_lost;  /* The readings no longer fit the heat applied. */
 } supervisor_cycle_t;
+
+/* A run stops when neither probe's raw code has changed for this long, or for this much heat. A working probe
+ * flickers by a code or so. These are requirement times: how long stuck probes may go unnoticed. */
+#define SUPERVISOR_STILL_MS 90000U
+#define SUPERVISOR_STILL_HEAT_MS 15000U
+
+/* The margins of that rule in the current or last run: the longest both codes stayed unchanged, and the most
+ * heater-on time in any one such stretch. */
+typedef struct {
+    uint32_t longest_ms, most_heat_ms;
+} supervisor_still_t;
 
 bool supervisor_init(uint32_t now);
 uint32_t supervisor_reset_flags(void);
@@ -39,6 +52,7 @@ typedef enum { FLASH_RESERVED, FLASH_LATE, FLASH_REFUSED } flash_reservation_t;
 flash_reservation_t supervisor_flash_status(uint32_t now, uint32_t worst_case_ms);
 bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms);
 const supervisor_stop_t *supervisor_stop(void);
+const supervisor_still_t *supervisor_still(void);
 bool supervisor_acknowledge(void);
 void safety_early_heat_off(void);
 void safety_crash(stop_cause_t reason);

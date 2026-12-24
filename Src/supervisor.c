@@ -34,6 +34,10 @@ static int16_t profile_peak_target;
 static int16_t ceiling[2], low[2], heat_average;
 static unsigned bad[2], bad_cj, disagreement;
 static bool low_valid[2], watchdog_started, heat_on;
+static uint16_t still_code[2];
+static uint32_t still_since, still_heat_ms;
+static bool still_restart;
+static supervisor_still_t still;
 
 void safety_early_heat_off(void)
 {
@@ -83,6 +87,8 @@ bool supervisor_init(uint32_t now)
     disagreement = 0;
     heat_on = false;
     run_active = profile_run = run_paused = false;
+    still = (supervisor_still_t){0};
+    still_restart = true;
     last_cycle = off_start = run_start = now;
 
     if ((reset & RCC_CSR_SFTRSTF) && (record & ~0xffU) == CRASH_MAGIC &&
@@ -123,6 +129,8 @@ static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit
     run_start = now;
     run_limit_ms = limit_ms;
     disagreement = 0;
+    still = (supervisor_still_t){0};
+    still_restart = true;
     for (unsigned i = 0; i < 2; ++i)
         ceiling[i] = last.calibrated[i] > target ? last.calibrated[i] : target;
 }
@@ -156,6 +164,7 @@ void supervisor_set_profile_paused(uint32_t now, bool paused)
     else
     {
         paused_ms += now - pause_start;
+        still_restart = true;
         if (paused_ms > MAX_PROFILE_PAUSE_MS)
             latch(STOP_TIME, SIDE_BOTH);
     }
@@ -166,6 +175,28 @@ void supervisor_end_run(void)
 {
     run_active = false;
     run_paused = false;
+}
+
+/* Both probes stuck at once look exactly like a steady oven, and heating a steady oven that is not steady
+ * overheats it. Independent of the model and of every stored constant. */
+static void watch_codes(uint32_t now, uint32_t interval, const uint16_t code[2])
+{
+    if (still_restart || code[0] != still_code[0] || code[1] != still_code[1]) {
+        still_restart = false;
+        still_code[0] = code[0];
+        still_code[1] = code[1];
+        still_since = now;
+        still_heat_ms = 0U;
+        return;
+    }
+    if (heat_on) /* What the last step enabled, which is what the interval since then had. */
+        still_heat_ms += interval;
+    if (now - still_since > still.longest_ms)
+        still.longest_ms = now - still_since;
+    if (still_heat_ms > still.most_heat_ms)
+        still.most_heat_ms = still_heat_ms;
+    if (now - still_since >= SUPERVISOR_STILL_MS || still_heat_ms >= SUPERVISOR_STILL_HEAT_MS)
+        latch(STOP_PROBE, SIDE_BOTH);
 }
 
 static bool sides_disagree(const supervisor_cycle_t *c)
@@ -200,7 +231,8 @@ static bool cause_clear(const supervisor_cycle_t *c)
 
 bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
 {
-    bool timely = now - last_cycle <= 1000U;
+    uint32_t interval = now - last_cycle;
+    bool timely = interval <= 1000U;
     last_cycle = now;
     last = *c;
     bool readable = c->cj_valid && c->valid[0] && c->valid[1];
@@ -264,6 +296,12 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
         uint32_t total_pause_ms = paused_ms + (run_paused ? now - pause_start : 0U);
         if (profile_run && c->cannot_follow)
             latch(STOP_CANNOT_FOLLOW, SIDE_BOTH);
+        /* Pulsed heat never runs long enough unbroken for the 60 s rule above to see readings that stopped
+         * following the oven. */
+        if (c->model_lost)
+            latch(STOP_NO_RISE, SIDE_BOTH);
+        if (!run_paused)
+            watch_codes(now, interval, c->code);
         if (total_pause_ms > MAX_PROFILE_PAUSE_MS || now - run_start - total_pause_ms >= run_limit_ms)
             latch(STOP_TIME, SIDE_BOTH);
     }
@@ -331,6 +369,7 @@ bool supervisor_reserve_flash_time(uint32_t now, uint32_t worst_case_ms)
 }
 
 const supervisor_stop_t *supervisor_stop(void) { return &stop; }
+const supervisor_still_t *supervisor_still(void) { return &still; }
 uint32_t supervisor_reset_flags(void) { return reset_flags; }
 
 bool supervisor_acknowledge(void)

@@ -1,7 +1,9 @@
 #ifndef SETTINGS_H
 #define SETTINGS_H
 
+#include <stdbool.h>
 #include <stdint.h>
+#include "heat_model.h"
 #include "storage.h"
 
 #define SETTINGS_VERSION 0x000AU
@@ -48,6 +50,14 @@ uint8_t settings_get_graph_temp_scale_extra_percent(void);
 uint8_t settings_get_graph_time_scale_extra_percent(void);
 uint8_t settings_get_last_profile_id(void);
 void settings_set_last_profile_id(uint8_t id);
+
+/* The heat model's five constants in millionths, in heat_constants_t order. They are kept beside
+ * settings_data_t rather than in it, so that records written before they existed still load unchanged. */
+const uint32_t *settings_get_heat_model(void);
+const uint32_t *settings_default_heat_model(void);
+bool settings_heat_model_valid(const uint32_t millionths[HEAT_CONSTANTS]);
+/* All five or none: false leaves them as they were. */
+bool settings_set_heat_model(const uint32_t millionths[HEAT_CONSTANTS]);
 
 typedef storage_save_result_t settings_save_result_t;
 #define SETTINGS_SAVE_FAILED STORAGE_SAVE_FAILED

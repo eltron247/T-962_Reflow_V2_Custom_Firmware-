@@ -2,6 +2,7 @@
 #include "app.h"
 #include "control.h"
 #include "faults.h"
+#include "heat_model.h"
 #include "serial_log.h"
 #include "ui.h"
 #include <stdio.h>
@@ -32,6 +33,7 @@ static const char *const help[] = {
     "# import profile <slot> t,t,...\n",
     "# import steps <slot> t/s,t/s,...\n",
     "# name profile <slot> <text>\n",
+    "# model [default | <element s> <probe s> <rate C/s> <loss /s> <convected>]\n",
     "# backup\n",
     "# eeprom dump\n",
     NULL,
@@ -82,11 +84,12 @@ static union {
 } snapshot;
 static enum { NO_DATA, ONE_LINE, PROFILES, SETTINGS, DUMP, EXPORT, BACKUP, EEPROM } reply;
 static unsigned next_line, export_slot;
-typedef enum { WRITE_NONE, WRITE_SELECT, WRITE_SETTING, WRITE_SLOT } write_kind_t;
+typedef enum { WRITE_NONE, WRITE_SELECT, WRITE_SETTING, WRITE_SLOT, WRITE_MODEL } write_kind_t;
 static write_kind_t write_kind;
 static bool write_name;
 static unsigned write_id, write_attempts;
 static int16_t write_value;
+static uint32_t write_model[HEAT_CONSTANTS];
 
 #define WRITE_ATTEMPTS 32U
 static bool prepared;
@@ -165,6 +168,54 @@ void commands_apply_stop(void)
     }
 }
 
+/* A millionth count as a decimal. */
+static void millionths(char out[16], uint32_t value)
+{
+    snprintf(out, 16, "%lu.%06lu", (unsigned long)(value / 1000000U), (unsigned long)(value % 1000000U));
+}
+
+static void format_model(void)
+{
+    const uint32_t *model = settings_get_heat_model();
+    char value[HEAT_CONSTANTS][16];
+
+    for (unsigned i = 0U; i < HEAT_CONSTANTS; ++i)
+        millionths(value[i], model[i]);
+    snprintf(line, sizeof line, "# model element %s probe %s rate %s loss %s convected %s %s\n",
+             value[0], value[1], value[2], value[3], value[4],
+             memcmp(model, settings_default_heat_model(), HEAT_CONSTANTS * sizeof *model) ? "stored" : "default");
+}
+
+/* Five decimals with up to six places each, one space apart. */
+static bool parse_model(const char *p, uint32_t out[HEAT_CONSTANTS])
+{
+    for (unsigned i = 0U; i < HEAT_CONSTANTS; ++i) {
+        if (i && *p++ != ' ')
+            return false;
+        if (*p < '0' || *p > '9')
+            return false;
+        uint32_t whole = 0U, part = 0U, place = 1000000U;
+        do {
+            whole = whole * 10U + (uint32_t)(*p++ - '0');
+            if (whole > 1000U)
+                return false;
+        } while (*p >= '0' && *p <= '9');
+        if (*p == '.') {
+            ++p;
+            if (*p < '0' || *p > '9')
+                return false;
+            do {
+                if (place == 1U)
+                    return false;
+                place /= 10U;
+                part += (uint32_t)(*p++ - '0') * place;
+            } while (*p >= '0' && *p <= '9');
+        }
+        out[i] = whole * 1000000U + part;
+    }
+    return *p == '\0' && settings_heat_model_valid(out);
+}
+
 static void format_values(void)
 {
     const app_status_t *app = app_get_status();
@@ -182,11 +233,19 @@ static void format_values(void)
     reading(cj, temps->cj_valid, temps->cj_c_x10);
     fixed(set, profile->active ? profile->current_target_c_x10 :
                bake ? control_hold_target() : 0, 1U);
+    const supervisor_still_t *still = supervisor_still();
+    int drift = (int)(heat_model_state()->drift * 100.0f); /* Hundredths of a degree per second. */
+    unsigned drift_size = (unsigned)(drift < 0 ? -drift : drift);
     snprintf(line, sizeof line,
-             "# left %s right %s actual %s cold junction %s set %s heat %u fan %u mode %s stop %s%s%s\n",
+             "# left %s right %s actual %s cold junction %s set %s heat %u fan %u power %u drift %s%u.%02u "
+             "unchanged %lu.%lu heated %lu.%lu mode %s stop %s%s%s\n",
              left, right, actual, cj, set,
              HEAT_CTRL_GPIO_Port->ODR & HEAT_CTRL_Pin ? 255U : 0U,
              FAN_CTRL_GPIO_Port->ODR & FAN_CTRL_Pin ? 255U : 0U,
+             control_get_status()->heat_duty_percent,
+             drift < 0 ? "-" : "", drift_size / 100U, drift_size % 100U,
+             (unsigned long)(still->longest_ms / 1000U), (unsigned long)(still->longest_ms / 100U % 10U),
+             (unsigned long)(still->most_heat_ms / 1000U), (unsigned long)(still->most_heat_ms / 100U % 10U),
              profile->active ? "REFLOW" : bake ? "BAKE" : "STANDBY",
              stop_cause_name(stop->cause), stop->cause ? " " : "",
              stop->cause ? stop_side_name(stop->side) : "");
@@ -499,6 +558,21 @@ static storage_save_result_t save_change(void)
         return result;
     }
 
+    if (write_kind == WRITE_MODEL) {
+        uint32_t previous[HEAT_CONSTANTS];
+        memcpy(previous, settings_get_heat_model(), sizeof previous);
+        (void)settings_set_heat_model(write_model); /* Range checked when the line was read. */
+        storage_save_result_t result = settings_save();
+        if (result == STORAGE_SAVE_FAILED) {
+            (void)settings_set_heat_model(previous);
+        } else {
+            format_model();
+            reply = ONE_LINE;
+            prepared = true;
+        }
+        return result;
+    }
+
     settings_data_t old = *settings_get();
     if (write_kind == WRITE_SELECT)
         settings_set_last_profile_id(write_id);
@@ -641,6 +715,18 @@ static void dispatch(void)
         format_values();
         reply = ONE_LINE;
         prepared = true;
+    } else if (!strcmp(line, "model")) {
+        format_model();
+        reply = ONE_LINE;
+        prepared = true;
+    } else if (!strcmp(line, "model default")) {
+        memcpy(write_model, settings_default_heat_model(), sizeof write_model);
+        prepare_write(WRITE_MODEL, 0U);
+    } else if (!strncmp(line, "model ", 6U)) {
+        if (parse_model(line + 6U, write_model))
+            prepare_write(WRITE_MODEL, 0U);
+        else
+            reply_end = "# error: invalid model\n";
     } else if (!strcmp(line, "quiet")) {
         strcpy(line, serial_log_toggle_quiet() ? "# quiet on\n" : "# quiet off\n");
         reply = ONE_LINE;

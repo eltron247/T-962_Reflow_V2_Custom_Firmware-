@@ -183,6 +183,11 @@ _Static_assert(PROFILE_FLASH_BODY_SIZE + sizeof(uint16_t) <= SETTINGS_PAGE_SIZE,
 _Static_assert(SETTINGS_FLASH_BODY_SIZE <= MAX_FLASH_BODY_SIZE, "settings record too large");
 _Static_assert(FLASH_CHARGE_MS(SETTINGS_FLASH_BODY_SIZE) == 42U, "settings charge changed");
 _Static_assert(FLASH_CHARGE_MS(PROFILE_FLASH_BODY_SIZE) == 74U, "profile charge changed");
+/* A stored heat model adds 12 halfwords, under 1 ms. */
+_Static_assert(FLASH_CHARGE_MS(SETTINGS_FLASH_BODY_SIZE + SETTINGS_FLASH_TAIL_SIZE) == 43U,
+               "settings charge with its extension changed");
+_Static_assert(SETTINGS_FLASH_BODY_SIZE + sizeof(uint16_t) + SETTINGS_FLASH_TAIL_SIZE <= SETTINGS_PAGE_SIZE,
+               "settings extension too large");
 
 static uint8_t g_record_body[MAX_FLASH_BODY_SIZE];
 static bool serial_save, serial_save_late;
@@ -201,6 +206,11 @@ static uint32_t flash_body_size(uint32_t address)
         default:
             return 0U;
     }
+}
+
+static uint32_t flash_tail_size(uint32_t address)
+{
+    return address == SETTINGS_SLOT_A_ADDR || address == SETTINGS_SLOT_B_ADDR ? SETTINGS_FLASH_TAIL_SIZE : 0U;
 }
 
 static bool flash_allowed(void)
@@ -226,7 +236,8 @@ bool storage_serial_save_begin(uint32_t deadline, bool profile_record)
     serial_save_deadline = deadline;
     serial_save_late = false;
     serial_save = true;
-    uint32_t charge = FLASH_CHARGE_MS(profile_record ? PROFILE_FLASH_BODY_SIZE : SETTINGS_FLASH_BODY_SIZE);
+    uint32_t charge = FLASH_CHARGE_MS(profile_record ? PROFILE_FLASH_BODY_SIZE :
+                                      SETTINGS_FLASH_BODY_SIZE + SETTINGS_FLASH_TAIL_SIZE);
     return flash_allowed() && serial_flash_ready(HAL_GetTick(), charge);
 }
 
@@ -236,16 +247,31 @@ bool storage_serial_save_end(void)
     return serial_save_late;
 }
 
-int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
-                             uint16_t valid_mark)
+static bool program_halfwords(uint32_t address, const uint8_t *bytes, uint32_t len)
+{
+    for (uint32_t i = 0; i < len; i += 2U)
+    {
+        uint16_t halfword = (uint16_t)bytes[i] | ((uint16_t)bytes[i + 1U] << 8);
+        bool rx_enabled = serial_rx_before_flash();
+        HAL_StatusTypeDef status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + i, halfword);
+        serial_rx_after_flash(rx_enabled);
+        if (status != HAL_OK)
+            return false;
+    }
+    return true;
+}
+
+static int write_page(uint32_t address, const void *body, uint32_t len, const uint8_t *tail,
+                      uint32_t tail_len, uint16_t valid_mark)
 {
     int result = -1;
-    if (len == 0U || len != flash_body_size(address) ||
+    if (len == 0U || len != flash_body_size(address) || (tail_len && tail_len != flash_tail_size(address)) ||
         body == NULL || valid_mark == UINT16_MAX || !flash_allowed())
         goto lock;
+    uint32_t tail_address = address + len + sizeof(uint16_t);
 
     /* DS5319 (STM32F103x8/xB): 40 ms max erase plus 70 us per halfword,
-     * including the commit mark. Round up: settings 42 ms, profiles 74 ms.
+     * including the commit mark. Round up: settings 42 ms (43 with a stored heat model), profiles 74 ms.
      * IWDG minimum is 64 x (1249 + 1) / 60000 Hz = 1.333 s. The supervisor
      * caps elapsed time plus reserved stalls at 500 ms since the last feed,
      * leaving room for the 250 ms control cadence and sensing within the
@@ -254,7 +280,7 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
      * The writer never feeds the IWDG.
      */
     uint32_t now = HAL_GetTick();
-    uint32_t charge = FLASH_CHARGE_MS(len);
+    uint32_t charge = FLASH_CHARGE_MS(len + tail_len);
     if ((serial_save && !serial_flash_ready(now, charge)) ||
         !supervisor_reserve_flash_time(now, charge))
         goto lock;
@@ -283,19 +309,12 @@ int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
     if (status != HAL_OK || page_error != UINT32_MAX)
         goto finished;
 
-    const uint8_t *bytes = body;
-    for (uint32_t i = 0; i < len; i += 2U)
-    {
-        uint16_t halfword = (uint16_t)bytes[i] | ((uint16_t)bytes[i + 1U] << 8);
-        rx_enabled = serial_rx_before_flash();
-        status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address + i, halfword);
-        serial_rx_after_flash(rx_enabled);
-        if (status != HAL_OK)
-            goto finished;
-    }
+    if (!program_halfwords(address, body, len) || !program_halfwords(tail_address, tail, tail_len))
+        goto finished;
 
     const uint8_t *flash = STORAGE_FLASH_ADDRESS(address);
-    if (memcmp(flash, body, len) != 0 || flash[len] != 0xFFU || flash[len + 1U] != 0xFFU)
+    if (memcmp(flash, body, len) != 0 || flash[len] != 0xFFU || flash[len + 1U] != 0xFFU ||
+        (tail_len && memcmp(STORAGE_FLASH_ADDRESS(tail_address), tail, tail_len) != 0))
         goto finished;
 
     /* The verified commit mark decides which record the loader will use. */
@@ -323,6 +342,12 @@ lock:
     if (HAL_FLASH_Lock() != HAL_OK)
         result = -1;
     return result;
+}
+
+int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
+                             uint16_t valid_mark)
+{
+    return write_page(address, body, len, NULL, 0U, valid_mark);
 }
 
 static uint32_t record_crc(const uint8_t *bytes, uint32_t len)
@@ -402,11 +427,46 @@ bool storage_load_record(uint32_t slot_a, uint32_t version, void *data,
     return true;
 }
 
+/* The extension after this record, or NULL when the page holds none with a good CRC. */
+static const uint8_t *record_extension(const uint8_t *record, uint32_t len, uint32_t extension_len)
+{
+    const uint8_t *extension = record + len + sizeof(uint16_t);
+    uint32_t crc;
+    memcpy(&crc, extension + extension_len, sizeof(crc));
+    return crc == record_crc(extension, extension_len) ? extension : NULL;
+}
+
+bool storage_load_extension(uint32_t slot_a, uint32_t version, void *extension, uint32_t len)
+{
+    uint32_t slot_b = second_slot(slot_a);
+    if (slot_b == 0U || len + sizeof(uint32_t) != flash_tail_size(slot_a))
+        return false;
+
+    uint32_t record_len = flash_body_size(slot_a);
+    uint32_t target, sequence;
+    const uint8_t *record = newest_record(slot_a, slot_b, record_len, version, NULL, &target, &sequence);
+    const uint8_t *stored = record ? record_extension(record, record_len, len) : NULL;
+    if (stored == NULL)
+        return false;
+
+    memcpy(extension, stored, len);
+    return true;
+}
+
 storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
                                           const void *data, storage_record_check_t check)
 {
+    return storage_save_record_with_extension(slot_a, version, data, NULL, 0U, check);
+}
+
+storage_save_result_t storage_save_record_with_extension(uint32_t slot_a, uint32_t version, const void *data,
+                                                         const void *extension, uint32_t extension_len,
+                                                         storage_record_check_t check)
+{
     uint32_t slot_b = second_slot(slot_a);
-    if (slot_b == 0U || (check != NULL && !check(data)))
+    uint32_t tail_size = flash_tail_size(slot_a);
+    if (slot_b == 0U || (check != NULL && !check(data)) ||
+        (extension_len && extension_len + sizeof(uint32_t) != tail_size))
         return STORAGE_SAVE_FAILED;
 
     uint32_t len = flash_body_size(slot_a);
@@ -414,7 +474,11 @@ storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
     uint32_t target, sequence;
     const uint8_t *record = newest_record(slot_a, slot_b, len, version, check, &target, &sequence);
     if (record != NULL && memcmp(data, record + RECORD_HEADER_SIZE, payload_len) == 0)
-        return STORAGE_SAVE_UNCHANGED;
+    {
+        const uint8_t *stored = tail_size ? record_extension(record, len, tail_size - sizeof(uint32_t)) : NULL;
+        if (extension_len ? stored != NULL && memcmp(stored, extension, extension_len) == 0 : stored == NULL)
+            return STORAGE_SAVE_UNCHANGED;
+    }
 
     uint8_t *body = g_record_body;
     uint32_t header[] = {version, sequence};
@@ -423,6 +487,13 @@ storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
     uint32_t crc_offset = len - sizeof(uint32_t);
     uint32_t crc = record_crc(body, crc_offset);
     memcpy(body + crc_offset, &crc, sizeof(crc));
-    return storage_write_flash_page(target, body, len, RECORD_VALID_MARK) == 0
+    uint8_t tail[SETTINGS_FLASH_TAIL_SIZE];
+    if (extension_len)
+    {
+        memcpy(tail, extension, extension_len);
+        crc = record_crc(tail, extension_len);
+        memcpy(tail + extension_len, &crc, sizeof(crc));
+    }
+    return write_page(target, body, len, tail, extension_len ? tail_size : 0U, RECORD_VALID_MARK) == 0
            ? STORAGE_SAVE_WRITTEN : STORAGE_SAVE_FAILED;
 }

@@ -1,4 +1,5 @@
 #include "app.h"
+#include "control.h"
 #include "main.h"
 #include "profiles.h"
 #include "sensors.h"
@@ -20,6 +21,7 @@ static void readings(int left, int right)
     host_adc[0] = probe(left);
     host_adc[2] = probe(right);
     host_adc[6] = 1992;
+    host_adc_flicker = 1;
 }
 
 static void step(uint32_t ms)
@@ -91,6 +93,7 @@ static bool profile_mode;
 
 static void stop_case(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     const typeof(stops[0]) *spec = &stops[stop_index];
     readings(spec->initial, spec->initial);
     app_init();
@@ -422,6 +425,7 @@ static void rise_after_dip(void)
         int temperature = seconds <= 20 ? 1000 - 5 * (int)seconds :
                           900 + 3 * ((int)seconds - 20);
         c.calibrated[0] = c.calibrated[1] = temperature;
+        c.code[0] = seconds & 1U; /* Working probes flicker. */
         CHECK(supervisor_step(seconds * 1000, &c));
     }
     CHECK(supervisor_stop()->cause == STOP_NONE);
@@ -435,6 +439,7 @@ static void cooling_with_dead_heater(void)
     supervisor_begin_run(0, c.target, 0);
     for (uint32_t seconds = 1; seconds <= 61; ++seconds) {
         c.calibrated[0] = c.calibrated[1] = 1000 - seconds;
+        c.code[0] = seconds & 1U;
         CHECK(supervisor_step(seconds * 1000, &c) == (seconds < 61));
     }
     CHECK(supervisor_stop()->cause == STOP_NO_RISE);
@@ -512,6 +517,7 @@ static void acknowledge(void)
 
 static void normal_hold(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(250, 250);
     app_init();
     start(false);
@@ -579,12 +585,14 @@ static void bake_exact_end(void)
     sensors_filter_reset();
     cycles(1);
     uint32_t start = host_tick;
-    CHECK(!status->bake_warming_up && status->bake_remaining_s == 60 && heat());
+    /* 1.3 C under the target the heater is modulated, so this cycle may be an off one: check the planned power. */
+    CHECK(!status->bake_warming_up && status->bake_remaining_s == 60 && control_get_status()->heat_duty_percent > 0);
     CHECK(host_lcd[6][0] == 0x7f && host_lcd[6][6] == 0x7f); /* LEFT */
     CHECK_BYTES(&host_lcd[6][9 * 6], digit_one, sizeof digit_one); /* 00:01:00 */
 
     settings_set_bake_minutes(720);
-    readings(785, 785);
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
+    readings(850, 850);
     cycles(12);
     CHECK(status->temps.oven_avg_c_x10 > 770 && !heat());
     CHECK(!status->bake_warming_up && status->bake_remaining_s == 57);
@@ -595,6 +603,7 @@ static void bake_exact_end(void)
     tap(DOWN_Pin);
     CHECK(host_lcd[4][127] == 0xff && status->control_enabled); /* STOP HOLD */
     step(before_buttons + 250U - host_tick);
+    readings(250, 250); /* A jump far under the target, to have the heater fully on up to the deadline. */
     while (host_tick + 250U < start + 60000U && status->control_enabled)
         cycles(1);
     CHECK(host_tick == start + 59750U && status->bake_remaining_s == 1 && heat());
@@ -621,6 +630,12 @@ static void active_hold_buttons(void)
             app_toggle_heat_force(host_tick);
             cycles(1);
             const app_status_t *status = app_get_status();
+            if (state == 2) {
+                /* In the band the heater is modulated. Cool the oven so it is surely on when the key lands. */
+                host_model_lost_off = 1;
+                readings(250, 250);
+                cycles(8);
+            }
             CHECK(heat() && host_lcd[4][127] == 0xff);
             CHECK(status->bake_warming_up == (state == 1));
             CHECK((status->bake_remaining_s != 0U) == (state == 2));
@@ -721,7 +736,7 @@ static void bake_twelve_hours(void)
 static void supervisor_bake_limit(void)
 {
     static const uint32_t durations[] = {0, 43200000U, UINT32_MAX};
-    const supervisor_cycle_t c = {
+    supervisor_cycle_t c = {
         .valid = {true, true}, .cj_valid = true, .heating = true,
         .target = 750, .control_complete = true,
     };
@@ -731,6 +746,7 @@ static void supervisor_bake_limit(void)
         supervisor_init(start);
         supervisor_begin_run(start, c.target, durations[i]);
         for (uint32_t elapsed = 1000U; elapsed < limit; elapsed += 1000U) {
+            c.code[0] = elapsed / 1000U & 1U; /* Working probes flicker. */
             supervisor_step(start + elapsed, &c);
             CHECK(supervisor_stop()->cause == STOP_NONE);
             if (elapsed == 2000U)

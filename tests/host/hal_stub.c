@@ -268,7 +268,27 @@ HAL_StatusTypeDef HAL_ADC_PollForConversion(ADC_HandleTypeDef *adc, uint32_t tim
     ++host_adc_polls;
     return host_adc_fail[adc->channel] ? HAL_ERROR : HAL_OK;
 }
-uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *adc) { return host_adc[adc->channel]; }
+int host_adc_flicker;
+int host_model_lost_off;
+bool __real_heat_model_lost(void);
+bool __wrap_heat_model_lost(void) { return !host_model_lost_off && __real_heat_model_lost(); }
+uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *adc)
+{
+    static uint32_t held = UINT32_MAX;
+    static int phase;
+    uint32_t code = host_adc[adc->channel];
+
+    if (!host_adc_flicker || adc->channel != ADC_CHANNEL_0 || code >= 4094U)
+        return code;
+    if (code != held) {
+        /* A new reading is exact, so a filter that starts on it starts where the test put it. */
+        held = code;
+        phase = 0;
+        return code;
+    }
+    phase ^= 1;
+    return phase ? code + 1U : code ? code - 1U : code;
+}
 HAL_StatusTypeDef HAL_I2C_IsDeviceReady(I2C_HandleTypeDef *i2c, uint16_t addr, uint32_t tries, uint32_t timeout)
 {
     return addr == (0x50U << 1) ? HAL_OK : HAL_ERROR;

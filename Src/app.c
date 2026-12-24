@@ -17,7 +17,6 @@
 #define APP_SERIAL_FLASH_START_MS 80U
 #define APP_BAKE_BAND_C_X10 20
 #define APP_SUMMARY_PEAK_BAND_C_X10 20
-#define APP_HEAT_PWM_WINDOW_MS 2000U
 #define APP_PROFILE_FAN_PULSE_PERIOD_MS 3000U
 #define APP_TARGET_MIN_C_X10      300
 #define APP_TARGET_MAX_C_X10     2600
@@ -239,27 +238,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
     }
     else
     {
-        if (control->heat_request != 0U)
-        {
-            if (control->heat_duty_percent >= 100U)
-            {
-                heat_on = 1U;
-            }
-            else if (control->heat_duty_percent > 0U)
-            {
-                uint32_t window_pos_ms = now_ms % APP_HEAT_PWM_WINDOW_MS;
-                uint32_t on_time_ms = ((uint32_t)control->heat_duty_percent * APP_HEAT_PWM_WINDOW_MS) / 100U;
-
-                if (on_time_ms == 0U)
-                {
-                    on_time_ms = 1U;
-                }
-                if (window_pos_ms < on_time_ms)
-                {
-                    heat_on = 1U;
-                }
-            }
-        }
+        heat_on = control->heat_request;
         fan_on = control->fan_request;
 
         if (fan_on != 0U)
@@ -307,6 +286,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
     cycle->heat_request = heat_on;
     cycle->fan_request = fan_on;
     g_app.heat_output_on = supervisor_step(now_ms, cycle);
+    control_outputs_applied(g_app.heat_output_on != 0U, (FAN_CTRL_GPIO_Port->ODR & FAN_CTRL_Pin) != 0U);
     g_app.fault_bits = faults_display_bits(cycle, supervisor_stop()->cause);
     g_app.fault_critical = supervisor_stop()->cause != STOP_NONE;
     if (g_app.fault_critical)
@@ -443,6 +423,7 @@ static void app_update_temperature_snapshot(void)
         .cj_valid = cj_sample.valid,
         .cj_hot = raw_cj > 700 || g_app.temps.cj_c_x10 > 700,
         .calibrated = {g_app.temps.left_c_x10, g_app.temps.right_c_x10},
+        .code = {left_sample.raw, right_sample.raw},
     };
     g_app.temps.left_uncalibrated_c_x10 =
         temps_probe_mv_to_temp_c_x10_raw(left_sample.filtered_mv, g_app.temps.cj_c_x10);
@@ -507,15 +488,16 @@ static void app_update_temperature_snapshot(void)
     }
 
     bool bake_finished = app_update_bake(now_ms, cycle.cj_valid && !cycle.cj_hot);
-    control_update(now_ms,
-                   g_app.temps.left_c_x10,
+    control_update(g_app.temps.left_c_x10,
                    g_app.temps.right_c_x10,
+                   g_app.temps.cj_c_x10,
                    g_app.fault_bits,
                    g_app.fault_critical, profile);
     {
         const control_status_t *control = control_get_status();
         cycle.heating = profile->active || control->enabled;
         cycle.cannot_follow = profile->cannot_follow;
+        cycle.model_lost = control->model_lost;
         cycle.control_complete = true;
         cycle.target = control->target_c_x10;
         g_app.control_enabled = control->enabled;

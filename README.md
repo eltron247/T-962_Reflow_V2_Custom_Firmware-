@@ -16,16 +16,18 @@ firmware; see NOTICE and LICENSE.
   fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
   sides read more than 60 C apart for three samples in a row; a sensor or the cold junction fails; the oven cannot
-  follow the profile; or a run lasts too long.
+  follow the profile; or a run lasts too long. A run also stops when neither probe's raw reading changes at all for
+  90 seconds or through 15 seconds of heat (PROBE), and when the readings stop answering to the heat given
+  (NO RISE).
   At the last highest point, a profile stops with CANNOT FOLLOW if the oven average is more than 40 C below the
   peak. If both probes are unavailable at that point, heat stays off and the profile waits for a valid reading
   before it can complete. Persistent probe failure displays SENSOR FAULT and logs `# stop PROBE`.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
   oven starts idle and shows why.
-- The oven keeps warming after the heater goes off, so heat is decided on the average predicted 8 seconds ahead:
-  the average plus 8 times its rise per second over the last 4 seconds, where falling counts as level. Heat goes off
-  when the prediction reaches the target and comes back when it is more than 1 C below. The fan and the safety stops
-  use the measured temperatures, not the prediction. The figures come from one heated run and are not tuned.
+- The oven keeps warming after the heater goes off, so the heater follows a thermal model of the oven, corrected by
+  the probes, that looks 40 seconds ahead and pulses the heater in periods of at least one second. The fan and the
+  safety stops use the measured temperatures, not the model. The model's constants were fitted to one heated run;
+  `tools/fit_heat_model.py` refits them from serial logs. See docs/CONTROL_STRATEGY.md.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
 - CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
@@ -40,8 +42,9 @@ firmware; see NOTICE and LICENSE.
   The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The serial Set column
-  shows the current curve temperature. While rising, the heater aims 8 seconds ahead, the same moment the
-  predicted average is for, limited to the last highest point. Heat cuts off there and stays off through the end.
+  shows the current curve temperature. The heater plans along the coming curve, never past the last highest point,
+  and the safety supervisor and the screen use the curve 8 seconds ahead. Heat cuts off at that point and stays off
+  through the end.
   The fan uses the profile duty setting on flat or falling segments when more than 3 C above the curve, and runs
   until the average returns to the curve.
 - The live run graph shows the measured oven average as a solid line and the heater aim and remaining profile
@@ -76,8 +79,9 @@ firmware; see NOTICE and LICENSE.
 
 - `about` reports the firmware version and build commit. Local changes add `-dirty`. Builds without Git
   metadata and host tests report `unknown`.
-- `values` shows the latest readings and setpoint in Celsius, the heat and fan output pins, the mode,
-  and any latched stop. Unavailable readings are marked `invalid`. The average requires both probes
+- `values` shows the latest readings and setpoint in Celsius, the heat and fan output pins, the planned heater
+  power, the model's drift in C/s, the longest time and most heat through which neither raw reading changed in the
+  current or last run, the mode, and any latched stop. Unavailable readings are marked `invalid`. The average requires both probes
   and a valid cold junction. `list settings` shows the current settings with their ranges.
 - `list profiles` shows built-ins at IDs 0–4 and custom slots 1–8 at IDs 5–12. `dump profile <id>`
   shows the stored steps or points. `export profile <id>` emits one `import profile` line with 48
@@ -108,6 +112,8 @@ firmware; see NOTICE and LICENSE.
   the writer's CPU work, polling, and the deferred LCD update. A diff redraw uses at most
   1,056 LCD transfers across the 16 half-pages. The cycle counter accounts for SysTick
   interrupts coalesced during flash busy. These timings still need board measurement.
+- `model` lists the heater model's five constants. `model <element s> <probe s> <rate> <loss> <convected>`
+  replaces them all at once, and `model default` restores the built-in ones. See docs/CONTROL_STRATEGY.md.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 
@@ -181,12 +187,14 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   connector's voltage and isolation before connecting anything to it.
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
   timing, the serial port, the sensors and calibration.
-- The files under docs/ describe the original firmware and have not been updated. Where they differ, this file and the
-  code are right.
+- The model-based heat control has only run in simulation.
+- The files under docs/, except CONTROL_STRATEGY.md, describe the original firmware and have not been updated. Where
+  they differ, this file and the code are right.
 
 ## Build and test
 
 You need GNU make, a host gcc and an Arm GNU toolchain (13.2 was used). The host tests also use Python 3.
+The fit tool and its test also need numpy and scipy.
 The serial end-to-end test connects the real host-compiled firmware to the PC tool through a pseudo-terminal
 and is skipped when pyserial is unavailable.
 Point CROSS at the toolchain's prefix:

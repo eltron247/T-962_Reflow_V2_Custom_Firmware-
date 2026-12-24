@@ -178,6 +178,7 @@ static void boot(uint32_t flags, bool stalled)
     host_adc[0] = 0;
     host_adc[2] = 2;
     host_adc[6] = 3119;
+    host_adc_flicker = 1;
     host_adc_fail[2] = 0;
     RCC->CSR = flags;
     host_usart_stall(stalled);
@@ -482,7 +483,9 @@ static const char help_reply[] =
     "# select profile <id>\n# reflow\n# bake <C> [seconds]\n# stop\n# quiet\n"
     "# setting <id> <value>\n# dump profile <id>\n# export profile <id>\n"
     "# import profile <slot> t,t,...\n# import steps <slot> t/s,t/s,...\n"
-    "# name profile <slot> <text>\n# backup\n# eeprom dump\n# ok\n";
+    "# name profile <slot> <text>\n"
+    "# model [default | <element s> <probe s> <rate C/s> <loss /s> <convected>]\n"
+    "# backup\n# eeprom dump\n# ok\n";
 
 static void rx(uint8_t byte, uint32_t sr)
 {
@@ -895,7 +898,7 @@ static void diagnostics(void)
     passes(50);
     CHECK(!strcmp(wire,
         "# T-962 V2 firmware v1.0 RC commit unknown\n# ok\n"
-        "# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 0.0 heat 0 fan 0 mode STANDBY stop none\n# ok\n"
+        "# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 0.0 heat 0 fan 0 power 0 drift 0.00 unchanged 0.0 heated 0.0 mode STANDBY stop none\n# ok\n"
         "# 0 SN63PB37\n# 1 SN60PB40\n# 2 SAC305\n# 3 LOWTEMP\n# 4 NC191AX50\n"
         "# 5 CUSTOM 1\n# 6 CUSTOM 2\n# 7 CUSTOM 3\n# 8 CUSTOM 4\n"
         "# 9 CUSTOM 5\n# 10 CUSTOM 6\n# 11 CUSTOM 7\n# 12 CUSTOM 8\n# ok\n"
@@ -928,7 +931,8 @@ static void live_values(void)
     drain();
     clear_wire();
     send("values\n");
-    expect_reply("# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 75.0 heat 255 fan 0 mode BAKE stop none\n# ok\n");
+    expect_reply("# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 75.0 heat 255 fan 0 "
+                 "power 100 drift 0.00 unchanged 0.0 heated 0.0 mode BAKE stop none\n# ok\n");
 
     app_toggle_heat_force(250);
     app_toggle_profile(250);
@@ -937,13 +941,14 @@ static void live_values(void)
     clear_wire();
     send("values\n");
     passes(4);
-    char expected[60];
+    char expected[80];
     const profile_status_t *profile = profiles_get_status();
     CHECK(profile->current_target_c_x10 > 0 && profile->current_target_c_x10 != profile->aim_c_x10);
-    snprintf(expected, sizeof expected, "set %d.%d heat %d fan %d mode REFLOW stop none\n# ok\n",
+    snprintf(expected, sizeof expected, "set %d.%d heat %d fan %d power %u drift ",
              profile->current_target_c_x10 / 10, profile->current_target_c_x10 % 10,
-             output(HEAT_CTRL_Pin), output(FAN_CTRL_Pin));
+             output(HEAT_CTRL_Pin), output(FAN_CTRL_Pin), control_get_status()->heat_duty_percent);
     CHECK(strstr(wire, expected));
+    CHECK(strstr(wire, " unchanged 0.0 heated 0.0 mode REFLOW stop none\n# ok\n"));
     clear_wire();
 
     host_adc_fail[2] = 1;
@@ -961,7 +966,8 @@ static void live_values(void)
     CHECK(strstr(wire, "# stop PROBE RIGHT\n"));
     clear_wire();
     send("values\n");
-    expect_reply("# left -0.5 right invalid actual invalid cold junction -0.5 set 0.0 heat 0 fan 255 mode STANDBY stop PROBE RIGHT\n# ok\n");
+    expect_reply("# left -0.5 right invalid actual invalid cold junction -0.5 set 0.0 heat 0 fan 255 "
+                 "power 0 drift 0.00 unchanged 0.0 heated 0.0 mode STANDBY stop PROBE RIGHT\n# ok\n");
     host_adc_fail[2] = 0;
     host_adc_fail[6] = 1;
     task_at(1750);
@@ -1864,6 +1870,7 @@ static void oven_temperature(int target)
     uint16_t adc = (uint16_t)(((target - 250) * 1000 / 1814 * 4095 + 3299) / 3300);
     host_adc[0] = host_adc[2] = adc;
     host_adc[6] = 1992;
+    host_adc_flicker = 1;
     sensors_filter_reset();
 }
 
@@ -1926,6 +1933,71 @@ static void serial_start_guards(void)
     CHECK(supervisor_stop()->cause == STOP_OVERTEMP && supervisor_stop()->ready);
 }
 
+/* "# ... unchanged 4.5 heated 3.0 ..." as tenths of a second. */
+static unsigned tenths_after(const char *name)
+{
+    const char *at = strstr(wire, name);
+    unsigned whole = 0, tenth = 0;
+    CHECK(at && sscanf(at + strlen(name), "%u.%u", &whole, &tenth) == 2);
+    return whole * 10U + tenth;
+}
+
+static void model_commands(void)
+{
+    static const char built_in[] = "# model element 25.000000 probe 10.482000 rate 2.457700 loss 0.001500 "
+                                   "convected 0.500000 default\n# ok\n";
+    static const char stored[] = "# model element 31.000000 probe 6.500000 rate 2.100000 loss 0.003200 "
+                                 "convected 0.250000 stored\n# ok\n";
+    static const char *const invalid[] = {
+        "model 31 6.5 2.1 0.0032", "model 31 6.5 2.1 0.0032 0.25 1", "model 31  6.5 2.1 0.0032 0.25",
+        "model 11.9 6.5 2.1 0.0032 0.25", "model 31 40.1 2.1 0.0032 0.25", "model 31 6.5 1.4 0.0032 0.25",
+        "model 31 6.5 2.1 0.016 0.25", "model 31 6.5 2.1 0.0032 0.61", "model 31 6.5 2.1 0.0032 .25",
+        "model 31 6.5 2.1 0.0032000 0.25", "model -31 6.5 2.1 0.0032 0.25", "model 31. 6.5 2.1 0.0032 0.25",
+        "model 4294967327 6.5 2.1 0.0032 0.25", "model 31 6.5 2.1 0.0032 nan",
+    };
+    ready();
+    command("model\n", built_in);
+    command("model 31 6.5 2.1 0.0032 0.25\n", stored);
+    command("model\n", stored);
+
+    unsigned writes = host_flash_programs, erases = host_flash_erases;
+    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        send(invalid[i]);
+        command("\n", "# error: invalid model\n");
+    }
+    command("model\n", stored);
+    CHECK(host_flash_programs == writes && host_flash_erases == erases);
+    settings_init(); /* As after a reboot. */
+    command("model\n", stored);
+
+    /* Refused during a run, and the run keeps what it had. */
+    oven_temperature(1000);
+    serial_cycles(1);
+    host_adc_flicker = 0; /* Stuck codes, to see what the values line reports of them. */
+    host_model_lost_off = 1; /* A stuck reading is also what the model stops for. */
+    run_command("bake 150\n", "# bake 150 C no timer\n# ok\n");
+    clear_wire();
+    serial_cycles(1);
+    command("model default\n", "# error: running\n");
+    command("model 25 10 2 0.001 0.5\n", "# error: running\n");
+    command("model\n", stored);
+    serial_cycles(20);
+    send("values\n");
+    passes(4);
+    /* At least the 20 cycles just run, and heat in them. */
+    CHECK(tenths_after(" unchanged ") >= 50 && tenths_after(" heated ") > 0);
+    CHECK(tenths_after(" heated ") <= tenths_after(" unchanged "));
+    CHECK(strstr(wire, " mode BAKE stop none"));
+    clear_wire();
+    run_command("stop\n", "# ok\n");
+    clear_wire();
+    CHECK(host_flash_programs == writes && host_flash_erases == erases);
+
+    command("model default\n", built_in);
+    settings_init();
+    command("model\n", built_in);
+}
+
 static void serial_bake_target(void)
 {
     ready();
@@ -1944,7 +2016,7 @@ static void serial_bake_target(void)
     CHECK(control_get_status()->target_c_x10 == 1500 && output(HEAT_CTRL_Pin));
     send("values\n");
     passes(4);
-    CHECK(strstr(wire, "set 150.0 heat 255 fan 0 mode BAKE"));
+    CHECK(strstr(wire, "set 150.0 heat 255 fan 0 power 100 drift ") && strstr(wire, " mode BAKE stop none"));
     clear_wire();
     task_at(host_tick + 750U);
     drain();
@@ -1952,16 +2024,17 @@ static void serial_bake_target(void)
     clear_wire();
     CHECK(app_get_status()->bake_warming_up && !app_get_status()->bake_remaining_s);
 
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     oven_temperature(1470);
     serial_cycles(1);
     CHECK(app_get_status()->bake_warming_up);
-    oven_temperature(1530); /* Above the band, then fall into it: a falling oven gets heat at once. */
-    serial_cycles(20); /* Longer than the rise rate window, so the jump up here is forgotten. */
+    oven_temperature(1600); /* Above the band, then fall into it. */
+    serial_cycles(20);
     CHECK(app_get_status()->bake_warming_up && !output(HEAT_CTRL_Pin));
     oven_temperature(1485);
     serial_cycles(1);
     CHECK(!app_get_status()->bake_warming_up && app_get_status()->bake_remaining_s == 3U);
-    CHECK(output(HEAT_CTRL_Pin));
+    oven_temperature(1000); /* Far under the target, so the heater is surely on when the count runs out. */
     serial_cycles(11);
     CHECK(app_get_status()->bake_remaining_s == 1U && output(HEAT_CTRL_Pin));
     GPIOB->IDR &= ~OK_START_Pin; /* A press intended for STOP HOLD at countdown expiry. */
@@ -1999,6 +2072,7 @@ static void serial_bake_target(void)
 
 static void serial_bake_limits(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     for (unsigned timed = 0; timed <= 1; ++timed) {
         ready();
         command("setting 1 2\n", "# 1 bake minutes 2\n# ok\n");
@@ -2584,7 +2658,9 @@ static void serial_held_key_transitions(void)
             }
             serial_tap(OK_START_Pin);
             serial_cycles(1);
-            CHECK(output(HEAT_CTRL_Pin));
+            /* A run has started. Whether this cycle heats depends on what the model holds from the run before:
+             * with its elements hot it expects to coast. */
+            CHECK(control_get_status()->enabled);
             GPIOB->IDR &= ~stuck_keys[key];
             serial_tap(OK_START_Pin);
             CHECK(!output(HEAT_CTRL_Pin) &&
@@ -2697,6 +2773,7 @@ int main(void)
     failed |= test_case("latched STOP takes precedence over a queued serial redraw", write_stop_precedence);
     failed |= test_case("serial heat grammar, first line, idle, sensors and latched stop", serial_start_guards);
     failed |= test_case("serial bake target, countdown and override cleanup", serial_bake_target);
+    failed |= test_case("model: list, set all five or none, default, refused during a run", model_commands);
     failed |= test_case("serial bake supervisor deadlines with and without seconds", serial_bake_limits);
     failed |= test_case("serial bake cut, CAN, stale, error and unplug", serial_bake_damaged);
     failed |= test_case("serial stop bypasses backup and pending save; fences older starts", serial_stop_backpressure);

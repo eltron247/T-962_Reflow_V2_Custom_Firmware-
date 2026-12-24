@@ -1,70 +1,72 @@
 #include "control.h"
 #include "faults.h"
+#include "heat_model.h"
 #include "settings.h"
+#include <string.h>
 
 #define CONTROL_DEFAULT_TARGET_C_X10       750
 #define CONTROL_DEFAULT_DEADBAND_C_X10      50
 #define CONTROL_DEFAULT_COOL_MARGIN_C_X10  100
-#define CONTROL_HEAT_RAMP_FULL_C_X10      200
-#define CONTROL_HEAT_RAMP_MIN_DUTY_PCT     20
-#define CONTROL_HEAT_HYSTERESIS_C_X10      10
-/* The rise is measured over this long, so one ADC count of noise moves the prediction by less than the
- * hysteresis. A shorter history counts as at least the minimum span, so noise cannot look like a steep rise. */
-#define CONTROL_RATE_WINDOW_MS           4000U
-#define CONTROL_RATE_MIN_SPAN_MS         2000U
-#define CONTROL_HISTORY_SAMPLES            20U /* More than the window holds at one sample per 250 ms. */
+#define CONTROL_PLAN_CYCLES                  4U /* Plan once a second. */
 
 static control_status_t g_control;
-static struct
-{
-    uint32_t ms;
-    int16_t c_x10;
-} g_history[CONTROL_HISTORY_SAMPLES];
-static uint8_t g_history_next, g_history_count;
-static uint8_t g_heat, g_profile_fan;
+static uint8_t g_profile_fan;
 static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
 static int16_t g_hold_override_c_x10;
 
-/* The average HEAT_LEAD_MS from now if it keeps rising as it has. Falling counts as level, so the result is
- * never below the average. With no history it is the average. */
-static int32_t control_predict(uint32_t now_ms, int16_t average_c_x10)
+static uint32_t g_model_constants[HEAT_CONSTANTS]; /* As loaded into the model. */
+static bool g_model_seeded;                        /* It has had one good reading to start from. */
+static bool g_heat_applied, g_fan_applied;
+static float g_power;
+static int16_t g_planned_target_c_x10;
+static uint8_t g_plan_in; /* Cycles until the next plan. */
+
+static void control_load_model(void)
 {
-    int32_t predicted = average_c_x10;
+    const uint32_t *stored = settings_get_heat_model();
 
-    /* Compare with the newest sample a whole window old, or the oldest while the history is shorter. */
-    for (uint8_t back = 1U; back <= g_history_count; ++back)
-    {
-        unsigned at = (g_history_next + CONTROL_HISTORY_SAMPLES - back) % CONTROL_HISTORY_SAMPLES;
-        uint32_t span_ms = now_ms - g_history[at].ms;
-        if (span_ms >= CONTROL_RATE_WINDOW_MS || back == g_history_count)
-        {
-            int32_t rise = average_c_x10 - g_history[at].c_x10;
-            if (span_ms < CONTROL_RATE_MIN_SPAN_MS)
-                span_ms = CONTROL_RATE_MIN_SPAN_MS;
-            if (rise > 0)
-                predicted += rise * (int32_t)HEAT_LEAD_MS / (int32_t)span_ms;
-            break;
-        }
-    }
-
-    g_history[g_history_next].ms = now_ms;
-    g_history[g_history_next].c_x10 = average_c_x10;
-    g_history_next = (uint8_t)((g_history_next + 1U) % CONTROL_HISTORY_SAMPLES);
-    if (g_history_count < CONTROL_HISTORY_SAMPLES)
-        ++g_history_count;
-    return predicted;
+    if (memcmp(g_model_constants, stored, sizeof g_model_constants) == 0)
+        return;
+    memcpy(g_model_constants, stored, sizeof g_model_constants);
+    const heat_constants_t constants = {
+        (float)stored[0] * 1e-6f, (float)stored[1] * 1e-6f, (float)stored[2] * 1e-6f,
+        (float)stored[3] * 1e-6f, (float)stored[4] * 1e-6f,
+    };
+    heat_model_configure(&constants);
 }
 
-/* Off when the prediction reaches the target. On again only more than the hysteresis below it; the
- * prediction is never below the average, so the average is then below that too. */
-static uint8_t control_heat(uint8_t on, int32_t predicted_c_x10, int16_t target_c_x10)
+/* Ends this run's planning. The model itself keeps following the oven. */
+static void control_heat_stopped(void)
 {
-    if (predicted_c_x10 >= target_c_x10)
-        return 0U;
-    if (predicted_c_x10 < target_c_x10 - CONTROL_HEAT_HYSTERESIS_C_X10)
-        return 1U;
-    return on;
+    heat_model_run(false);
+    heat_modulate_reset();
+    g_plan_in = 0U;
+    g_power = 0.0f;
+}
+
+/* Heat for this cycle of a run that may heat: a new plan when one is due, then the on/off answer. */
+static void control_heat(bool allowed, const profile_status_t *profile, int16_t cj_c_x10)
+{
+    if (g_plan_in == 0U || (!profile->active && g_control.target_c_x10 != g_planned_target_c_x10))
+    {
+        int16_t targets[HEAT_PLAN_POINTS];
+
+        for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
+            targets[i] = profile->active ? profiles_curve_ahead_c_x10((i + 1U) * HEAT_PLAN_STEP_MS)
+                                         : g_control.target_c_x10;
+        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets);
+        g_planned_target_c_x10 = g_control.target_c_x10;
+        g_plan_in = CONTROL_PLAN_CYCLES;
+    }
+    --g_plan_in;
+
+    g_control.heat_duty_percent = (uint8_t)(g_power * 100.0f + 0.5f);
+    /* The fan wins: heat and fan are never on together. */
+    if (allowed && g_control.fan_request == 0U)
+        g_control.heat_request = heat_modulate(g_power) ? 1U : 0U;
+    else
+        heat_modulate_reset();
 }
 
 void control_init(void)
@@ -80,9 +82,14 @@ void control_init(void)
     g_control.heat_request = 0U;
     g_control.fan_request = 0U;
     g_control.heat_duty_percent = 0U;
-    g_heat = g_profile_fan = 0U;
-    g_history_count = 0U;
+    g_control.model_lost = 0U;
+    g_profile_fan = 0U;
     g_fan_overshoot_latch = 0U;
+    g_model_seeded = false;
+    g_heat_applied = g_fan_applied = false;
+    memset(g_model_constants, 0xff, sizeof g_model_constants);
+    control_load_model();
+    control_heat_stopped();
     g_last_target_c_x10 = g_control.target_c_x10;
 
     if (g_control.target_c_x10 <= 0)
@@ -102,9 +109,7 @@ void control_init(void)
 void control_set_enabled(uint8_t enabled)
 {
     g_control.enabled = (enabled != 0U) ? 1U : 0U;
-    /* Every run start, resume and stop begins without a rise rate. */
-    g_history_count = 0U;
-    g_heat = 0U;
+    /* A stop, pause or restart ends the run's planning, even between two control cycles. */
     if (g_control.enabled == 0U)
     {
         if (g_hold_override_c_x10)
@@ -113,8 +118,10 @@ void control_set_enabled(uint8_t enabled)
         g_control.heat_request = 0U;
         g_control.fan_request = 0U;
         g_control.heat_duty_percent = 0U;
+        g_control.model_lost = 0U;
         g_profile_fan = 0U;
         g_fan_overshoot_latch = 0U;
+        control_heat_stopped();
     }
 }
 
@@ -130,9 +137,15 @@ int16_t control_hold_target(void)
     return g_hold_override_c_x10 ? g_hold_override_c_x10 : settings_get()->hold_target_c_x10;
 }
 
-void control_update(uint32_t now_ms,
-                    int16_t left_c_x10,
+void control_outputs_applied(bool heat_on, bool fan_on)
+{
+    g_heat_applied = heat_on;
+    g_fan_applied = fan_on;
+}
+
+void control_update(int16_t left_c_x10,
                     int16_t right_c_x10,
+                    int16_t cj_c_x10,
                     uint32_t fault_bits,
                     uint8_t fault_critical,
                     const profile_status_t *profile)
@@ -142,10 +155,6 @@ void control_update(uint32_t now_ms,
     uint8_t right_valid = ((fault_bits & FAULT_RIGHT_SENSOR) == 0U) ? 1U : 0U;
     uint8_t readable = left_valid != 0U && right_valid != 0U && (fault_bits & FAULT_CJ_SENSOR) == 0U;
     int16_t control_temp = 0;
-
-    /* A rise measured across a bad reading would mean nothing. */
-    if (readable == 0U)
-        g_history_count = 0U;
 
     g_control.target_c_x10 = control_hold_target();
     g_control.deadband_c_x10 = settings->control_deadband_c_x10;
@@ -196,12 +205,36 @@ void control_update(uint32_t now_ms,
     }
     else
     {
-        g_control.control_temp_c_x10 = 0;
-        g_heat = g_profile_fan = 0U;
-        return;
+        g_profile_fan = 0U;
     }
 
     g_control.control_temp_c_x10 = control_temp;
+
+    /* The model follows the oven on every cycle, run or no run, so that a warm restart begins from the right
+     * state. It starts from the first good reading. */
+    bool running = g_control.enabled != 0U && fault_critical == 0U && !profile->paused &&
+                   (!profile->active || profile->heat_allowed);
+    control_load_model();
+    if (!g_model_seeded && readable != 0U)
+    {
+        heat_model_reset((float)control_temp * 0.1f);
+        g_model_seeded = true;
+    }
+    if (!running)
+        control_heat_stopped();
+    if (g_model_seeded)
+    {
+        heat_model_run(running);
+        heat_model_observe(g_heat_applied, g_fan_applied, (float)cj_c_x10 * 0.1f, readable != 0U,
+                           (float)control_temp * 0.1f);
+    }
+    g_control.model_lost = running && heat_model_lost() ? 1U : 0U;
+
+    if (left_valid == 0U && right_valid == 0U)
+    {
+        heat_modulate_reset();
+        return;
+    }
 
     if ((g_control.enabled == 0U) || (fault_critical != 0U) || profile->paused)
     {
@@ -209,22 +242,18 @@ void control_update(uint32_t now_ms,
         return;
     }
 
-    /* Heat follows the prediction. The fan rules below use the plain average. */
-    int32_t predicted = readable != 0U ? control_predict(now_ms, control_temp) : control_temp;
-
     if (profile->active)
     {
         int16_t target = profile->current_target_c_x10;
-        g_heat = profile->heat_allowed ? control_heat(g_heat, predicted, profile->aim_c_x10) : 0U;
 
         if (profile->rising || control_temp <= target)
             g_profile_fan = 0U;
         else if (control_temp > target + 30)
             g_profile_fan = 1U;
 
-        g_control.heat_request = g_heat;
         g_control.fan_request = g_profile_fan;
-        g_control.heat_duty_percent = g_heat ? 100U : 0U;
+        if (running && g_model_seeded)
+            control_heat(readable != 0U, profile, cj_c_x10);
         return;
     }
 
@@ -244,14 +273,9 @@ void control_update(uint32_t now_ms,
             g_fan_overshoot_latch = 1U;
         }
 
-        g_heat = control_heat(g_heat, predicted, g_control.target_c_x10);
-        g_control.heat_request = g_heat;
-        g_control.heat_duty_percent = g_heat ? 100U : 0U;
-
         if (control_temp <= fan_off_threshold_c_x10)
         {
-            /* Coast zone and below: fan is never allowed here. Heat needs a prediction below the target,
-             * so an average in the fan range never has both.
+            /* Coast zone and below: fan is never allowed here.
              */
             g_fan_overshoot_latch = 0U;
         }
@@ -263,6 +287,9 @@ void control_update(uint32_t now_ms,
             g_control.fan_request = 1U;
         }
     }
+
+    if (running && g_model_seeded)
+        control_heat(readable != 0U, profile, cj_c_x10);
 }
 
 const control_status_t *control_get_status(void)

@@ -14,8 +14,8 @@
 #define PROFILE_MAX_STEP_SECONDS 600U
 #define PROFILE_WAIT_MAX_MS 120000U
 #define PROFILE_AMBIENT_C_X10 250
-/* Heat already in the oven keeps arriving about this long after the heater goes off. A rising curve is read
- * this far ahead, and control compares it with the average predicted for the same moment. */
+/* A rising curve's aim is read this far ahead. It is the safety supervisor's target and what the screen draws.
+ * The heat planner reads the curve itself. */
 #define HEAT_LEAD_MS 8000U
 
 typedef struct
@@ -77,6 +77,9 @@ uint8_t profiles_can_pause(uint32_t now_ms);
 void profiles_toggle_pause(uint32_t now_ms);
 void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_temp_c_x10);
 const profile_status_t *profiles_get_status(void);
+/* The running curve this long from now, held at the peak once past the peak time. A planner that saw the fall
+ * after the peak would trade height at the peak against it. */
+int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms);
 /* The current built-in or the custom slot working copy. */
 const profile_t *profiles_get_profile(void);
 /* Built-ins and the slot table, independent of selection and unsaved edits. */

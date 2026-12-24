@@ -16,6 +16,8 @@ bool storage_read_dump_chunk(uint16_t offset, uint8_t data[STORAGE_DUMP_CHUNK_BY
 #define SETTINGS_SLOT_B_ADDR 0x0800F400U
 #define SETTINGS_PAGE_SIZE   1024U
 #define SETTINGS_FLASH_BODY_SIZE 44U
+/* The optional extension after a settings record's valid mark: 20 bytes and their CRC-32. */
+#define SETTINGS_FLASH_TAIL_SIZE 24U
 #define PROFILE_SLOT_A_ADDR 0x0800F800U
 #define PROFILE_SLOT_B_ADDR 0x0800FC00U
 #define PROFILE_FLASH_BODY_SIZE 956U
@@ -53,6 +55,12 @@ bool storage_load_record(uint32_t slot_a, uint32_t version, void *data,
                          storage_record_check_t check);
 storage_save_result_t storage_save_record(uint32_t slot_a, uint32_t version,
                                           const void *data, storage_record_check_t check);
+/* A record may carry an extension with its own CRC-32 in the same page. The record's valid mark commits both.
+ * Firmware that does not know the extension reads the record as before. */
+bool storage_load_extension(uint32_t slot_a, uint32_t version, void *extension, uint32_t len);
+storage_save_result_t storage_save_record_with_extension(uint32_t slot_a, uint32_t version, const void *data,
+                                                         const void *extension, uint32_t extension_len,
+                                                         storage_record_check_t check);
 int storage_write_flash_page(uint32_t address, const void *body, uint32_t len,
                              uint16_t valid_mark);
 

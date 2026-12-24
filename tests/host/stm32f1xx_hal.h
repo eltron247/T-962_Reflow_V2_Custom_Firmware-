@@ -104,6 +104,13 @@ extern USART_TypeDef host_usart1;
 extern uint32_t host_tick;
 extern uint16_t host_adc[16];
 extern uint8_t host_adc_fail[16], host_eeprom[256];
+/* A working probe's raw code flickers. With this set, each conversion of the left probe moves one count up or
+ * down in turn, which leaves the firmware's filtered value where it was. */
+extern int host_adc_flicker;
+/* The model-lost stop compares the readings with a thermal model, so it rightly rejects a fixture whose
+ * temperatures jump or follow the heater with no lag. Such a fixture sets this; test_heat_model.c, whose ovens
+ * have lags, never does. */
+extern int host_model_lost_off;
 extern unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
 extern unsigned host_adc_polls, host_eeprom_timeout, host_eeprom_len;
 extern int host_eeprom_fail, host_eeprom_hang;

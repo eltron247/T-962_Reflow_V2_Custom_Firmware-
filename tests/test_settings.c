@@ -5,6 +5,7 @@
 #include "supervisor.h"
 #include "ui.h"
 #include "test.h"
+#include "settings_9295408.h" /* Written by gen_settings_image.sh. */
 #include <setjmp.h>
 #include <stddef.h>
 
@@ -387,6 +388,145 @@ static void flash_deadline(void)
     CHECK(supervisor_reserve_flash_time(host_tick, 500U));
     idle();
     CHECK(!supervisor_reserve_flash_time(host_tick, 501U));
+}
+
+/* A record that the previous firmware really wrote loads with every value as it was, and the built-in model. */
+static void previous_firmware_image(void)
+{
+    idle();
+    memset(host_flash, 0xFF, sizeof host_flash);
+    memcpy(page_at(SETTINGS_SLOT_A_ADDR), IMAGE_9295408, sizeof IMAGE_9295408);
+    uint8_t before[HOST_FLASH_SIZE];
+    memcpy(before, host_flash, sizeof before);
+    settings_init();
+    CHECK_BYTES(settings_get(), &IMAGE_9295408_VALUES, sizeof IMAGE_9295408_VALUES);
+    CHECK_BYTES(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t));
+    /* Nothing changed, so nothing is written: with the built-in model a record is the one it always was. */
+    CHECK(settings_save() == SETTINGS_SAVE_UNCHANGED);
+    CHECK_BYTES(host_flash, before, sizeof before);
+
+    static const uint32_t measured[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
+    CHECK(settings_set_heat_model(measured));
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    settings_init();
+    CHECK_BYTES(settings_get(), &IMAGE_9295408_VALUES, sizeof IMAGE_9295408_VALUES);
+    CHECK_BYTES(settings_get_heat_model(), measured, sizeof measured);
+}
+
+static void heat_model_record(void)
+{
+    static const uint32_t measured[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
+    static const uint32_t low[HEAT_CONSTANTS] = {12000000U, 2200000U, 1500000U, 0U, 0U};
+    static const uint32_t high[HEAT_CONSTANTS] = {45000000U, 40000000U, 5500000U, 15000U, 600000U};
+    const uint32_t *defaults = settings_default_heat_model();
+    const size_t size = HEAT_CONSTANTS * sizeof(uint32_t);
+
+    idle();
+    settings_init();
+    CHECK(settings_set_heat_model(low) && settings_set_heat_model(high));
+    for (unsigned i = 0; i < HEAT_CONSTANTS; ++i) { /* All five or none. */
+        uint32_t wrong[HEAT_CONSTANTS];
+        memcpy(wrong, measured, size);
+        wrong[i] = high[i] + 1U;
+        CHECK(!settings_set_heat_model(wrong));
+        if (low[i]) {
+            wrong[i] = low[i] - 1U;
+            CHECK(!settings_set_heat_model(wrong));
+        }
+        CHECK_BYTES(settings_get_heat_model(), high, size);
+    }
+
+    change_settings(1);
+    settings_data_t kept = *settings_get();
+    CHECK(settings_set_heat_model(measured));
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    uint32_t page = host_flash_last_erase;
+    settings_init();
+    CHECK_BYTES(settings_get_heat_model(), measured, size);
+    CHECK_BYTES(settings_get(), &kept, sizeof kept);
+
+    /* A damaged or out-of-range stored set gives the built-in model, all five; the settings stay. */
+    for (size_t at = RECORD_SIZE; at < RECORD_SIZE + SETTINGS_FLASH_TAIL_SIZE; at += 4U) {
+        page_at(page)[at] ^= 1U;
+        settings_init();
+        CHECK_BYTES(settings_get_heat_model(), defaults, size);
+        CHECK_BYTES(settings_get(), &kept, sizeof kept);
+        page_at(page)[at] ^= 1U;
+    }
+    uint32_t wrong[HEAT_CONSTANTS];
+    memcpy(wrong, measured, size);
+    wrong[3] = 15001U;
+    uint32_t crc = test_crc(wrong, size);
+    memcpy(page_at(page) + RECORD_SIZE, wrong, size);
+    memcpy(page_at(page) + RECORD_SIZE + size, &crc, sizeof crc);
+    settings_init();
+    CHECK_BYTES(settings_get_heat_model(), defaults, size);
+    CHECK_BYTES(settings_get(), &kept, sizeof kept);
+
+    /* Restoring defaults restores the model, and the record is again an ordinary one. */
+    CHECK(settings_set_heat_model(measured));
+    settings_set_defaults();
+    CHECK_BYTES(settings_get_heat_model(), defaults, size);
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    settings_init();
+    CHECK_BYTES(settings_get_heat_model(), defaults, size);
+}
+
+/* Power lost after any single erase or half-word while the model is saved leaves the complete old set or the
+ * complete new one, and touches no other record. */
+static void heat_model_power_loss(void)
+{
+    static const uint32_t sets[][HEAT_CONSTANTS] = {
+        {31000000U, 6500000U, 2100000U, 3200U, 250000U},
+        {20000000U, 12000000U, 3000000U, 900U, 100000U},
+        {40000000U, 3000000U, 4200000U, 12000U, 0U},
+    };
+    const size_t size = HEAT_CONSTANTS * sizeof(uint32_t);
+    idle();
+    settings_init();
+    change_settings(0);
+    CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+    CHECK(profiles_restore_defaults() != STORAGE_SAVE_FAILED);
+    for (unsigned generation = 0; generation < sizeof sets / sizeof sets[0]; ++generation) {
+        uint8_t before[HOST_FLASH_SIZE], after[HOST_FLASH_SIZE];
+        uint32_t old[HEAT_CONSTANTS];
+        memcpy(old, settings_get_heat_model(), size);
+        settings_data_t kept = *settings_get();
+        memcpy(before, host_flash, sizeof before);
+
+        idle();
+        CHECK(settings_set_heat_model(sets[generation]));
+        CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+        unsigned operations = host_flash_ops;
+        uint32_t target = host_flash_last_erase;
+        CHECK(operations > RECORD_SIZE / 2U + SETTINGS_FLASH_TAIL_SIZE / 2U);
+        memcpy(after, host_flash, sizeof after);
+
+        for (unsigned operation = 1; operation <= operations; ++operation) {
+            for (unsigned erase_tail = 0; erase_tail <= 1; ++erase_tail) {
+                memcpy(host_flash, before, sizeof before);
+                idle();
+                settings_init();
+                CHECK(settings_set_heat_model(sets[generation]));
+                host_flash_ops = 0;
+                host_flash_cut_erase_tail = erase_tail;
+                interrupt_save(operation, settings_save);
+                idle();
+                settings_init();
+                bool committed = memcmp(page_at(target), after + (target - HOST_FLASH_BASE),
+                                        RECORD_SIZE + SETTINGS_FLASH_TAIL_SIZE) == 0;
+                CHECK_BYTES(settings_get_heat_model(), committed ? sets[generation] : old, size);
+                CHECK_BYTES(settings_get(), &kept, sizeof kept);
+                for (unsigned page = 0; page < HOST_FLASH_SIZE / SETTINGS_PAGE_SIZE; ++page)
+                    if (HOST_FLASH_BASE + page * SETTINGS_PAGE_SIZE != target)
+                        CHECK_BYTES(host_flash + page * SETTINGS_PAGE_SIZE, before + page * SETTINGS_PAGE_SIZE,
+                                    SETTINGS_PAGE_SIZE);
+            }
+        }
+        memcpy(host_flash, after, sizeof after);
+        settings_init();
+        CHECK_BYTES(settings_get_heat_model(), sets[generation], size);
+    }
 }
 
 static void flash_save_charge(void)
@@ -2141,6 +2281,9 @@ static void idle_diagnostics_prompt(void)
 int main(void)
 {
     int failed = test_case("power cut at every save operation across both pages", power_loss);
+    failed |= test_case("a settings image written by 9295408 loads unchanged", previous_firmware_image);
+    failed |= test_case("the heater model is stored whole, range checked and defaulted", heat_model_record);
+    failed |= test_case("power loss while the model is saved leaves the old set or the new", heat_model_power_loss);
     failed |= test_case("flash selects newest, validates metadata, handles wrap and avoids wear", newest_and_no_wear);
     failed |= test_case("old settings version loads defaults without migration", previous_settings_record);
     failed |= test_case("direct flash safety and page guards", storage_guards);

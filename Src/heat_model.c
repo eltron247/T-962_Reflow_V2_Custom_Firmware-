@@ -1,0 +1,199 @@
+#include "heat_model.h"
+
+/* Fixed in the code. Fitted to the first heated run (2026-12-23); see docs/CONTROL_STRATEGY.md. */
+#define FAN_LOSS_PER_S 0.021f
+#define ELEMENT_COLD 0.27f        /* 25 C over about 1100 K. */
+#define ELEMENT_COLD_4 (ELEMENT_COLD * ELEMENT_COLD * ELEMENT_COLD * ELEMENT_COLD)
+
+#define CYCLE_S 0.25f
+#define CYCLE_FILTER 0.125f       /* sensors.c moves 1/8 of the way each cycle. */
+#define PLAN_S 2.0f
+#define PLAN_FILTER 0.6564f       /* The same filter over eight cycles: 1 - (7/8)^8. */
+
+/* Steady-state Kalman gains for one 250 ms cycle. Fitting them to each oven gained nothing, and a wrong set
+ * weakens the stops, so they are not settings. */
+#define GAIN_ELEMENT 0.005451f
+#define GAIN_CHAMBER 0.366865f
+#define GAIN_PROBE 0.132782f
+#define GAIN_READING 0.097816f
+#define GAIN_DRIFT 0.012664f
+
+/* At a steady temperature the power needed only falls, as the walls warm. A loss that keeps growing while
+ * the readings stay put means the readings are wrong. */
+#define LOST_BAND_C 5.0f
+#define LOST_DRIFT 0.35f          /* C/s of new loss inside the band. Tighten once the real loss is measured. */
+#define MOVE_STEPS 4U             /* The power being chosen lasts 8 s, then the steady power takes over. */
+#define PLAN_SKIP 2U              /* Nothing decided now shows in the reading sooner. */
+#define PROBE_POWER 0.15f
+#define MIN_SLOTS 4               /* Cycles: one second. */
+
+/* Derived from the constants when they load, not every cycle. The element's output as a share of full output
+ * is radiated * x^4 + convected * x - offset, which is 0 cold and 1 at full-power temperature. */
+static struct
+{
+    float per_element_tau, per_probe_tau;
+    float heat_rate, per_heat_rate;
+    float loss;
+    float radiated, convected, offset;
+} g_model;
+static heat_state_t g_state;
+static float g_power, g_credit;
+static float g_band_c, g_band_drift;
+static bool g_lost, g_running;
+static int8_t g_held;
+static bool g_on;
+
+static float limit(float value, float low, float high)
+{
+    /* Written so that a value that is not a number becomes the low limit. */
+    return !(value > low) ? low : value > high ? high : value;
+}
+
+void heat_model_configure(const heat_constants_t *constants)
+{
+    const float cv = constants->convected;
+    const float per_full = 1.0f / ((1.0f - ELEMENT_COLD_4) * (1.0f - cv) + cv * (1.0f - ELEMENT_COLD));
+
+    g_model.per_element_tau = 1.0f / constants->element_tau_s;
+    g_model.per_probe_tau = 1.0f / constants->probe_tau_s;
+    g_model.heat_rate = constants->heat_rate_c_s;
+    g_model.per_heat_rate = 1.0f / constants->heat_rate_c_s;
+    g_model.loss = constants->loss_per_s;
+    g_model.radiated = (1.0f - cv) * per_full;
+    g_model.convected = cv * per_full;
+    g_model.offset = (ELEMENT_COLD_4 * (1.0f - cv) + cv * ELEMENT_COLD) * per_full;
+}
+
+static void advance(heat_state_t *s, float power, float loss_c_s, float loss_per_s, float dt, float filter)
+{
+    float square = s->element * s->element;
+    float output = square * square * g_model.radiated + g_model.convected * s->element - g_model.offset;
+    float chamber = s->chamber;
+
+    s->element += dt * g_model.per_element_tau * (power - output);
+    if (s->element < ELEMENT_COLD)
+        s->element = ELEMENT_COLD;
+    s->chamber += dt * (g_model.heat_rate * output - loss_per_s * chamber + loss_c_s);
+    s->probe += dt * g_model.per_probe_tau * (chamber - s->probe);
+    s->reading += filter * (s->probe - s->reading);
+}
+
+void heat_model_reset(float reading_c)
+{
+    g_state = (heat_state_t){ELEMENT_COLD, reading_c, reading_c, reading_c, 0.0f};
+    g_power = 0.0f;
+    g_band_c = reading_c;
+    g_band_drift = 0.0f;
+    g_lost = g_running = false;
+}
+
+void heat_model_run(bool running)
+{
+    if (running != g_running)
+    {
+        /* A run's drift belongs to that run. Left in place while idle it pulls the model away from the probes
+         * until the element estimate reads hot, and the next warm start begins from that. */
+        g_state.drift = 0.0f;
+        if (running)
+        {
+            g_band_c = g_state.reading;
+            g_band_drift = 0.0f;
+            g_power = 0.0f;
+            g_lost = false;
+        }
+    }
+    g_running = running;
+}
+
+void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readable, float reading_c)
+{
+    float loss = fan_on ? g_model.loss + FAN_LOSS_PER_S : g_model.loss;
+
+    advance(&g_state, heat_on ? 1.0f : 0.0f, loss * ambient_c + g_state.drift, loss, CYCLE_S, CYCLE_FILTER);
+    if (!readable)
+        return;
+
+    float error = reading_c - g_state.reading;
+    g_state.element = limit(g_state.element + GAIN_ELEMENT * error, ELEMENT_COLD, 1.02f);
+    g_state.chamber += GAIN_CHAMBER * error;
+    g_state.probe += GAIN_PROBE * error;
+    g_state.reading += GAIN_READING * error;
+    if (!g_running)
+        return;
+    /* A drift beyond the heat rate would mean that full power could not hold the oven at all. */
+    g_state.drift = limit(g_state.drift + GAIN_DRIFT * error, -g_model.heat_rate, g_model.heat_rate);
+
+    float moved = reading_c - g_band_c;
+    if (moved > LOST_BAND_C || moved < -LOST_BAND_C)
+    {
+        g_band_c = reading_c;
+        g_band_drift = g_state.drift;
+    }
+    else if (g_state.drift > g_band_drift)
+        g_band_drift = g_state.drift;
+    else if (g_band_drift - g_state.drift > LOST_DRIFT)
+        g_lost = true;
+}
+
+float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS])
+{
+    float last = target_c_x10[HEAT_PLAN_POINTS - 1U] * 0.1f;
+    float rise = (last - target_c_x10[HEAT_PLAN_POINTS - 6U] * 0.1f) * 0.1f;
+    float given = g_model.loss * ambient_c + g_state.drift;
+    float steady = limit((g_model.loss * last - given + (rise > 0.0f ? rise : 0.0f)) * g_model.per_heat_rate,
+                         0.0f, 1.0f);
+    /* Two rollouts around the last answer give the error and its slope, then one least-squares step. */
+    float base = g_power > 0.5f ? g_power - PROBE_POWER : g_power;
+    heat_state_t low = g_state, high = g_state;
+    float slope_error = 0.0f, slope_slope = 0.0f;
+
+    for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
+    {
+        advance(&low, i < MOVE_STEPS ? base : steady, given, g_model.loss, PLAN_S, PLAN_FILTER);
+        advance(&high, i < MOVE_STEPS ? base + PROBE_POWER : steady, given, g_model.loss, PLAN_S, PLAN_FILTER);
+        if (i < PLAN_SKIP)
+            continue;
+        float error = low.reading - target_c_x10[i] * 0.1f;
+        float slope = high.reading - low.reading;
+        slope_error += slope * error;
+        slope_slope += slope * slope;
+    }
+    g_power = slope_slope > 1e-6f ? limit(base - PROBE_POWER * slope_error / slope_slope, 0.0f, 1.0f) : 0.0f;
+    return g_power;
+}
+
+bool heat_model_lost(void) { return g_lost; }
+const heat_state_t *heat_model_state(void) { return &g_state; }
+
+void heat_modulate_reset(void)
+{
+    g_credit = 0.0f;
+    g_held = MIN_SLOTS;
+    g_on = false;
+}
+
+bool heat_modulate(float power)
+{
+    bool on;
+
+    if (!(power > 0.01f) || power >= 0.99f)
+    {
+        /* Full and off wait out the minimum period too, or a new plan could cut a period short. */
+        on = g_held < MIN_SLOTS ? g_on : power >= 0.99f;
+        g_credit = 0.0f;
+    }
+    else
+    {
+        g_credit += power;
+        on = g_held < MIN_SLOTS ? g_on : g_on ? g_credit > 0.0f : g_credit >= MIN_SLOTS * (1.0f - power);
+        if (on)
+            g_credit -= 1.0f;
+        g_credit = limit(g_credit, -2.0f * MIN_SLOTS, 2.0f * MIN_SLOTS);
+    }
+    if (on != g_on)
+        g_held = 0;
+    if (g_held < MIN_SLOTS)
+        ++g_held;
+    g_on = on;
+    return on;
+}

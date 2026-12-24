@@ -284,6 +284,14 @@ static void update_setpoint(uint32_t elapsed_ms)
     }
 }
 
+int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms)
+{
+    uint32_t at_ms = g_status.elapsed_ms + ahead_ms;
+    if (at_ms > g_peak_ms)
+        at_ms = g_peak_ms;
+    return curve_point(g_selected, at_ms, g_status.start_c_x10).target_c_x10;
+}
+
 void profiles_start(uint32_t now_ms, int16_t start_c_x10)
 {
     g_status = (profile_status_t){

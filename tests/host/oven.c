@@ -48,6 +48,7 @@ int main(int argc, char **argv)
 
     host_adc[2] = 2;
     host_adc[6] = 3119;
+    host_adc_flicker = 1;
     RCC->CSR = RCC_CSR_PORRSTF;
     app_init();
     for (;;) {

@@ -12,6 +12,7 @@ static void readings(int temp)
 {
     host_adc[0] = host_adc[2] = (uint16_t)(((temp - 250) * 1000 / 1814 * 4095 + 3299) / 3300);
     host_adc[6] = 1992;
+    host_adc_flicker = 1;
 }
 
 static void advance(uint32_t ms)
@@ -51,6 +52,7 @@ static void select_steps(const profile_step_t *steps, uint8_t count)
 /* Temperature in thousandths of a degree. Each pin changes the rate for the next interval. */
 static void oven_step(int *temp, uint32_t ms, int heating_rate, int cooling_rate)
 {
+    host_model_lost_off = 1; /* This oven has no thermal lag. */
     int rate = heat() ? heating_rate : fan() ? -cooling_rate : -cooling_rate / 8;
     *temp += rate * (int)ms / 1000;
     if (*temp < 25000)
@@ -253,6 +255,7 @@ static void check_action(unsigned x, const uint8_t glyph[5], bool highlighted)
 
 static void pause_buttons(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     static const profile_step_t steps[] = {{1550, 5000}, {2150, 30000}, {1400, 60000}};
     static const uint8_t glyph_a[] = {0x7e, 0x11, 0x11, 0x11, 0x7e};
     static const uint8_t glyph_p[] = {0x7f, 0x09, 0x09, 0x09, 0x06};
@@ -470,38 +473,9 @@ static void heat_start_chords(void)
     }
 }
 
-/* Minutes apart, so the rise rate is nil and the prediction is the average. */
-static void drifted_update(int16_t temp, const profile_status_t *profile)
-{
-    host_tick += 600000U;
-    control_update(host_tick, temp, temp, 0, 0, profile);
-}
-
-static void profile_hysteresis(void)
-{
-    profile_status_t profile = {.active = 1, .rising = 1, .heat_allowed = 1, .aim_c_x10 = 1000};
-    settings_init();
-    control_init();
-    control_set_enabled(1);
-    drifted_update(990, &profile);
-    CHECK(!control_get_status()->heat_request);
-    drifted_update(989, &profile);
-    CHECK(control_get_status()->heat_request && control_get_status()->heat_duty_percent == 100);
-    profile.aim_c_x10 = 1001;
-    drifted_update(997, &profile);
-    CHECK(control_get_status()->heat_request);
-    drifted_update(1001, &profile);
-    CHECK(!control_get_status()->heat_request);
-    profile.aim_c_x10 = 1009;
-    drifted_update(1001, &profile);
-    CHECK(!control_get_status()->heat_request);
-    profile.heat_allowed = 0;
-    drifted_update(950, &profile);
-    CHECK(!control_get_status()->heat_request);
-}
-
 static void profile_fan(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(1000);
     app_init();
     int16_t start = app_get_status()->temps.oven_avg_c_x10;
@@ -547,14 +521,14 @@ static void falling_fan(void)
     settings_init();
     control_init();
     control_set_enabled(1);
-    control_update(host_tick, 1430, 1430, 0, 0, &profile);
+    control_update(1430, 1430, 250, 0, 0, &profile);
     CHECK(!control_get_status()->fan_request);
-    control_update(host_tick, 1431, 1431, 0, 0, &profile);
+    control_update(1431, 1431, 250, 0, 0, &profile);
     CHECK(control_get_status()->fan_request);
     profile.current_target_c_x10 = profile.aim_c_x10 = 1399;
-    control_update(host_tick, 1400, 1400, 0, 0, &profile);
+    control_update(1400, 1400, 250, 0, 0, &profile);
     CHECK(control_get_status()->fan_request);
-    control_update(host_tick, 1399, 1399, 0, 0, &profile);
+    control_update(1399, 1399, 250, 0, 0, &profile);
     CHECK(!control_get_status()->fan_request);
 }
 
@@ -651,6 +625,7 @@ static void end_run(run_end_t end)
 
 static uint32_t start_hold_after(run_end_t end)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(650);
     app_init();
     end_run(end);
@@ -725,6 +700,7 @@ static void stop_ack_clears_profile_edit(void)
 
 static void manual_hold(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(1000);
     app_init();
     app_adjust_hold_target_c_x10(250);
@@ -1210,6 +1186,7 @@ static void check_summary_samples(int16_t melt, uint32_t duration,
                                   const char *header, const char *other_units)
 {
     const app_run_trace_t *trace = app_get_run_trace();
+    host_adc_flicker = 0; /* Exact 0.1 C steps; far shorter than the unchanged-code limits. */
     set_average(melt - 1);
     cycles(1);
     app_toggle_profile(host_tick);
@@ -1502,6 +1479,7 @@ static void longest_steps(void)
 
 static void long_summary(void)
 {
+    host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     static const profile_step_t steps[8] = {
         {1800,600000}, {1800,600000}, {1800,600000}, {1800,600000},
         {1800,600000}, {1800,600000}, {1800,600000}, {1800,600000}
@@ -1688,7 +1666,8 @@ static void late_graph_marker(void)
     int temp = 185000;
     uint32_t start = host_tick;
     while (profiles_get_status()->active) {
-        oven_step(&temp, 250, 1000, 2200);
+        oven_step(&temp, 250, 1500, 2200); /* Fast enough that the model-based heater, which eases off
+                                              ahead of the curve, still passes 200 C well inside the run. */
         CHECK(host_tick - start <= 65000 && supervisor_stop()->cause == STOP_NONE);
     }
     const app_run_trace_t *trace = app_get_run_trace();
@@ -1797,7 +1776,6 @@ int main(void)
     failed |= test_case("LOWTEMP waits only below peak minus 60, with a 120 s budget", lowtemp_clock);
     failed |= test_case("higher peaks cap the wait limit at 150 C", high_peak_wait_limit);
     failed |= test_case("pause, resume guard, LCD actions, and abort across the wait limit", pause_buttons);
-    failed |= test_case("heater hysteresis follows a moving aim", profile_hysteresis);
     failed |= test_case("profile fan thresholds, output duty, and rising inhibit", profile_fan);
     failed |= test_case("fan hysteresis follows the falling setpoint", falling_fan);
     failed |= test_case("manual fan override does not block profile heat", forced_fan_before_profile);

@@ -16,6 +16,14 @@
 #define SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT 10U
 
 static settings_data_t g_settings;
+
+/* Element lag s, probe lag s, heat rate C/s, loss per s, convected share: see docs/CONTROL_STRATEGY.md. */
+static const uint32_t g_heat_model_default[HEAT_CONSTANTS] = {25000000U, 10482000U, 2457700U, 1500U, 500000U};
+static const uint32_t g_heat_model_min[HEAT_CONSTANTS] = {12000000U, 2200000U, 1500000U, 0U, 0U};
+static const uint32_t g_heat_model_max[HEAT_CONSTANTS] = {45000000U, 40000000U, 5500000U, 15000U, 600000U};
+static uint32_t g_heat_model[HEAT_CONSTANTS];
+_Static_assert(sizeof g_heat_model + sizeof(uint32_t) == SETTINGS_FLASH_TAIL_SIZE,
+               "settings record tail layout changed");
 _Static_assert(sizeof(settings_data_t) == 32U, "settings data layout changed");
 _Static_assert(sizeof(settings_data_t) + 3U * sizeof(uint32_t) == SETTINGS_FLASH_BODY_SIZE,
                "settings record layout changed");
@@ -23,6 +31,7 @@ _Static_assert(sizeof(settings_data_t) + 3U * sizeof(uint32_t) == SETTINGS_FLASH
 void settings_set_defaults(void)
 {
     memset(&g_settings, 0, sizeof(g_settings));
+    memcpy(g_heat_model, g_heat_model_default, sizeof g_heat_model);
     g_settings.left_gain_x1000 = 1000;
     g_settings.left_offset_c_x10 = 0;
     g_settings.right_gain_x1000 = 1000;
@@ -70,6 +79,32 @@ static void settings_load_checked(const settings_data_t *data)
 const settings_data_t *settings_get(void)
 {
     return &g_settings;
+}
+
+const uint32_t *settings_get_heat_model(void)
+{
+    return g_heat_model;
+}
+
+const uint32_t *settings_default_heat_model(void)
+{
+    return g_heat_model_default;
+}
+
+bool settings_heat_model_valid(const uint32_t millionths[HEAT_CONSTANTS])
+{
+    for (unsigned i = 0U; i < HEAT_CONSTANTS; ++i)
+        if (millionths[i] < g_heat_model_min[i] || millionths[i] > g_heat_model_max[i])
+            return false;
+    return true;
+}
+
+bool settings_set_heat_model(const uint32_t millionths[HEAT_CONSTANTS])
+{
+    if (!settings_heat_model_valid(millionths))
+        return false;
+    memcpy(g_heat_model, millionths, sizeof g_heat_model);
+    return true;
 }
 
 void settings_restore(const settings_data_t *snapshot)
@@ -199,12 +234,20 @@ void settings_set_last_profile_id(uint8_t id)
 void settings_init(void)
 {
     settings_data_t data;
+    uint32_t heat_model[HEAT_CONSTANTS];
     settings_set_defaults();
     if (storage_load_record(SETTINGS_SLOT_A_ADDR, SETTINGS_VERSION, &data, NULL))
         settings_load_checked(&data);
+    /* A missing, damaged or out-of-range set leaves the defaults. */
+    if (storage_load_extension(SETTINGS_SLOT_A_ADDR, SETTINGS_VERSION, heat_model, sizeof heat_model))
+        (void)settings_set_heat_model(heat_model);
 }
 
 settings_save_result_t settings_save(void)
 {
-    return storage_save_record(SETTINGS_SLOT_A_ADDR, SETTINGS_VERSION, &g_settings, NULL);
+    /* The defaults are not written, so their record is the one firmware without the model wrote. */
+    bool custom = memcmp(g_heat_model, g_heat_model_default, sizeof g_heat_model) != 0;
+    return storage_save_record_with_extension(SETTINGS_SLOT_A_ADDR, SETTINGS_VERSION, &g_settings,
+                                              custom ? g_heat_model : NULL,
+                                              custom ? sizeof g_heat_model : 0U, NULL);
 }

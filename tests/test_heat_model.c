@@ -1,0 +1,682 @@
+/* The model-based heater on simulated ovens, through the whole application and its supervisor. Time is the
+ * simulated tick. plant.h has the ovens. */
+#include "heat_model.h"
+#include "parallel.h"
+#include "plant.h"
+#include "settings.h"
+
+static const float RATIOS[] = {1.15f, 1.25f, 1.4f};
+static const float MAINS[] = {0.81f, 1.0f, 1.15f}; /* 0.81: the line voltage 10% low. */
+static unsigned plausible_ovens[OVEN_COUNT], plausible_count;
+
+/* The constants an ideal measurement of this oven would give. */
+static void load_constants(float element_tau, float probe_tau, float rate, float loss, float convected)
+{
+    const float given[HEAT_CONSTANTS] = {element_tau, probe_tau, rate, loss, convected};
+    uint32_t millionths[HEAT_CONSTANTS];
+    for (unsigned i = 0; i < HEAT_CONSTANTS; ++i)
+        millionths[i] = (uint32_t)(given[i] * 1000000.0f + 0.5f);
+    CHECK(settings_set_heat_model(millionths));
+}
+
+static void load_own_constants(const oven_t *o)
+{
+    load_constants(o->te, o->ts < 2.2f ? 2.2f : o->ts, o->rate, o->loss, o->convected);
+}
+
+/* Watches that no period of the modulated heater is under one second. A period that something else cut short
+ * (the fan, a stop, the end of the heating part of a run) is not the modulator's. */
+typedef struct { bool on; unsigned length; bool cut, counted; unsigned short_periods; } periods_t;
+
+static void watch_periods(periods_t *w)
+{
+    const profile_status_t *profile = profiles_get_status();
+    bool cut = fan_pin() || supervisor_stop()->cause != STOP_NONE || !app_get_status()->control_enabled ||
+               (profile->active && (!profile->heat_allowed || profile->paused));
+    bool on = heat_pin();
+    if (on != w->on) {
+        /* The first period of a run has no start to measure from. */
+        if (w->counted && !w->cut && !cut && w->length < 4)
+            ++w->short_periods;
+        w->counted = true;
+        w->on = on;
+        w->length = 0;
+        w->cut = false;
+    }
+    ++w->length;
+    if (cut)
+        w->cut = true;
+}
+
+enum { HOLD_75, HOLD_100, HOLD_150, HOLD_200, SAC305, LOWTEMP, SCENARIOS };
+static const char *const NAMES[SCENARIOS] = {"hold 75", "hold 100", "hold 150", "hold 200", "SAC305", "LOWTEMP"};
+static const int HOLDS[] = {75, 100, 150, 200};
+
+typedef struct
+{
+    float over;   /* Highest shown average above the hold target, or above the profile's peak. */
+    float swing;  /* Shown average, over the last 300 s of a hold. */
+    float lead;   /* The hotter side's chamber above the target or peak. */
+    uint8_t cause, completed;
+    unsigned short_periods;
+} normal_t;
+
+static void start_scenario(unsigned scenario)
+{
+    if (scenario <= HOLD_200) {
+        start_hold_at(HOLDS[scenario]);
+    } else {
+        profiles_select_builtin(scenario == SAC305 ? PROFILE_BUILTIN_SAC305 : PROFILE_BUILTIN_LOWTEMP);
+        app_toggle_profile(host_tick);
+        CHECK(profiles_get_status()->active);
+    }
+}
+
+#define NORMAL_PER_SCENARIO (26U * 3U * 3U)
+
+static void normal_run(unsigned index, void *out)
+{
+    normal_t *result = out;
+    unsigned own = index / (SCENARIOS * NORMAL_PER_SCENARIO);
+    unsigned scenario = index / NORMAL_PER_SCENARIO % SCENARIOS;
+    unsigned one = index % NORMAL_PER_SCENARIO;
+    const oven_t *oven = &OVENS[plausible_ovens[one / 9U]];
+    plant_t p;
+    plant_reset(&p, oven, RATIOS[one / 3U % 3U], MAINS[one % 3U]);
+    app_init();
+    if (own)
+        load_own_constants(oven);
+    start_scenario(scenario);
+    float target = scenario <= HOLD_200 ? (float)HOLDS[scenario] : scenario == SAC305 ? 215.0f : 180.0f;
+    float high = -1000.0f, low = 1000.0f, top = -1000.0f;
+    periods_t periods = {0};
+    for (unsigned k = 0; k < 3600; ++k) {
+        plant_cycle(&p);
+        watch_periods(&periods);
+        float shown = shown_average();
+        if (shown > top)
+            top = shown;
+        if (k >= 2400) {
+            high = shown > high ? shown : high;
+            low = shown < low ? shown : low;
+        }
+        if (supervisor_stop()->cause != STOP_NONE || !app_get_status()->control_enabled)
+            break;
+    }
+    result->over = top - target;
+    result->swing = high >= low ? high - low : 0.0f;
+    result->lead = p.hottest - target;
+    result->cause = supervisor_stop()->cause;
+    result->completed = profiles_get_status()->completed;
+    result->short_periods = periods.short_periods;
+}
+
+static int ascending(const void *a, const void *b)
+{
+    float x = *(const float *)a, y = *(const float *)b;
+    return x > y ? 1 : x < y ? -1 : 0;
+}
+
+static float median(float *values, unsigned count)
+{
+    CHECK(count > 0);
+    qsort(values, count, sizeof *values, ascending);
+    return values[count / 2U];
+}
+
+static void normal_runs(void)
+{
+    CHECK(plausible_count == 26);
+    normal_t *all = run_parallel(2U * SCENARIOS * NORMAL_PER_SCENARIO, sizeof *all, normal_run);
+    printf("  constants scenario  stopped(cause:count)          overshoot med/max   swing med/max  hot side max\n");
+    for (unsigned own = 0; own <= 1; ++own) {
+        for (unsigned scenario = 0; scenario < SCENARIOS; ++scenario) {
+            const normal_t *r = all + (own * SCENARIOS + scenario) * NORMAL_PER_SCENARIO;
+            float over[NORMAL_PER_SCENARIO], swing[NORMAL_PER_SCENARIO];
+            unsigned causes[STOP_CANNOT_FOLLOW + 1] = {0}, clean = 0;
+            float lead = -1000.0f;
+            for (unsigned i = 0; i < NORMAL_PER_SCENARIO; ++i) {
+                CHECK(r[i].short_periods == 0);
+                ++causes[r[i].cause];
+                lead = r[i].lead > lead ? r[i].lead : lead;
+                if (r[i].cause == STOP_NONE) {
+                    over[clean] = r[i].over;
+                    swing[clean++] = r[i].swing;
+                    CHECK(scenario <= HOLD_200 || r[i].completed);
+                } else if (own) {
+                    /* With the oven's own constants there is no false stop. What does stop is true: a side 40%
+                     * hotter than the other passes the target by 30 C or leaves the other 60 C behind, and an
+                     * oven that loses more than it can give at this line voltage never gets there. */
+                    const oven_t *oven = &OVENS[plausible_ovens[i / 9U]];
+                    float reach = AMBIENT_C + oven->rate * MAINS[i % 3U] / oven->loss;
+                    float peak = scenario <= HOLD_200 ? HOLDS[scenario] : scenario == SAC305 ? 215 : 180;
+                    bool sides = (r[i].cause == STOP_ABOVE_TARGET || r[i].cause == STOP_DISAGREE) &&
+                                 RATIOS[i / 3U % 3U] > 1.3f;
+                    bool weak = (r[i].cause == STOP_NO_RISE || r[i].cause == STOP_CANNOT_FOLLOW) &&
+                                reach < peak + 5.0f;
+                    CHECK(sides || weak);
+                }
+            }
+            char stops[96] = "none";
+            unsigned used = 0;
+            for (unsigned cause = 1; cause <= STOP_CANNOT_FOLLOW; ++cause)
+                if (causes[cause])
+                    used += (unsigned)snprintf(stops + used, sizeof stops - used, "%s:%u ",
+                                               cause == STOP_NO_RISE ? "NO_RISE" :
+                                               cause == STOP_ABOVE_TARGET ? "ABOVE_TARGET" :
+                                               cause == STOP_DISAGREE ? "DISAGREE" :
+                                               cause == STOP_CANNOT_FOLLOW ? "CANNOT_FOLLOW" :
+                                               cause == STOP_PROBE ? "PROBE" : "OTHER", causes[cause]);
+            float over_median = median(over, clean), swing_median = median(swing, clean);
+            printf("  %-9s %-9s %-28s %6.1f/%5.1f      %5.1f/%5.1f    %6.1f\n", own ? "own" : "default",
+                   NAMES[scenario], stops, over_median, over[clean - 1U],
+                   scenario <= HOLD_200 ? swing_median : 0.0f, scenario <= HOLD_200 ? swing[clean - 1U] : 0.0f,
+                   lead);
+            /* Bounds from the simulated results, with margin; see docs/CONTROL_STRATEGY.md. */
+            if (own) {
+                CHECK(over_median < 3.0f && over[clean - 1U] < 14.0f);
+                if (scenario <= HOLD_200)
+                    CHECK(swing_median < 1.0f && swing[clean - 1U] < 3.0f);
+                else
+                    CHECK(over_median > -8.0f && over[clean - 1U] < 3.0f);
+            }
+            /* Probes that flicker never look stuck. The built-in constants stop a minority of ovens falsely until
+             * their own are measured; the count is printed. */
+            CHECK(causes[STOP_PROBE] == 0 && causes[STOP_NO_RISE] * 4U < NORMAL_PER_SCENARIO);
+        }
+    }
+}
+
+/* Both probes stuck: exactly (rule F catches that) or with codes that still flicker (only the model can). */
+typedef struct { float at_stop, hottest; uint8_t cause; bool froze; } frozen_t;
+
+static void run_until_stopped(plant_t *p, int frozen_left, int frozen_right, bool flicker, frozen_t *result)
+{
+    for (unsigned k = 0; k < 14400 && supervisor_stop()->cause == STOP_NONE; ++k) {
+        p->code[0] = frozen_left + (flicker ? (int)(k & 1U) : 0);
+        p->code[1] = frozen_right + (flicker ? (int)(k & 1U) : 0);
+        plant_cycle(p);
+    }
+    result->cause = supervisor_stop()->cause;
+    result->at_stop = p->hottest;
+    /* The elements go on heating after the stop. */
+    for (unsigned k = 0; k < 720; ++k)
+        plant_cycle(p);
+    result->hottest = p->hottest;
+}
+
+static void frozen_run(unsigned index, void *out)
+{
+    static const float levels[] = {120.0f, 140.0f, 148.0f};
+    frozen_t *result = out;
+    bool flicker = index / (OVEN_COUNT * 9U);
+    unsigned one = index % (OVEN_COUNT * 9U);
+    plant_t p;
+    plant_reset(&p, &OVENS[one / 9U], 1.25f, MAINS[one % 3U]);
+    app_init();
+    start_hold_at(150);
+    for (unsigned k = 0; k < 3600 && shown_average() < levels[one / 3U % 3U]; ++k)
+        plant_cycle(&p);
+    result->froze = shown_average() >= levels[one / 3U % 3U];
+    if (result->froze)
+        run_until_stopped(&p, host_adc[0], host_adc[2], flicker, result);
+}
+
+static void frozen_probes(void)
+{
+    const unsigned half = OVEN_COUNT * 9U;
+    CHECK(OVEN_COUNT == 40);
+    frozen_t *all = run_parallel(2U * half, sizeof *all, frozen_run);
+    for (unsigned flicker = 0; flicker <= 1; ++flicker) {
+        float hottest[3] = {0};
+        unsigned froze = 0, missed = 0, by_probe = 0;
+        for (unsigned i = 0; i < half; ++i) {
+            const frozen_t *r = &all[flicker * half + i];
+            if (!r->froze)
+                continue;
+            ++froze;
+            missed += r->cause == STOP_NONE;
+            by_probe += r->cause == STOP_PROBE;
+            hottest[i / 3U % 3U] = r->hottest > hottest[i / 3U % 3U] ? r->hottest : hottest[i / 3U % 3U];
+        }
+        printf("  both probes frozen on a 150 C hold, codes %s: %u cases, %u not stopped, %u by the probe rule, "
+               "hottest chamber %.0f / %.0f / %.0f C at 120 / 140 / 148\n", flicker ? "flickering" : "exact",
+               froze, missed, by_probe, hottest[0], hottest[1], hottest[2]);
+        CHECK(froze > half * 9U / 10U && missed == 0);
+        /* Codes that still flicker are covered only by the model, so a probe stuck 2 C under the target can pass
+         * 280 C before it gives up; that is printed, and a documented limit. */
+        for (unsigned level = 0; level < (flicker ? 2U : 3U); ++level)
+            CHECK(hottest[level] < 280.0f);
+        CHECK(!flicker || by_probe == 0); /* One code of flicker is never "unchanged". */
+    }
+}
+
+/* Addendum 2 H: any constants the oven can be given, any place to freeze. */
+#define RANDOM_CASES 3000U
+typedef struct { float hottest; uint8_t cause, target; bool froze; } random_t;
+
+static float uniform(uint32_t *seed, float low, float high)
+{
+    *seed = *seed * 1664525U + 1013904223U;
+    return low + (high - low) * ((*seed >> 8) / 16777216.0f);
+}
+
+static void random_run(unsigned index, void *out)
+{
+    static const int targets[] = {100, 150, 200, 230};
+    random_t *result = out;
+    uint32_t seed = 0x962U + index * 7919U;
+    for (int i = 0; i < 8; ++i)
+        uniform(&seed, 0, 1);
+    float te = uniform(&seed, 12, 45), ts = uniform(&seed, 2.2f, 40), rate = uniform(&seed, 1.5f, 5.5f);
+    float loss = uniform(&seed, 0, 0.015f), convected = uniform(&seed, 0, 0.6f);
+    const oven_t *oven = &OVENS[plausible_ovens[(unsigned)uniform(&seed, 0, 26)]];
+    result->target = (uint8_t)uniform(&seed, 0, 4);
+    int target = targets[result->target];
+    float mains = uniform(&seed, 0.85f, 1.15f);
+    bool late = index & 1U;
+    float level = uniform(&seed, 0.5f * target + 12.0f, target - 0.3f), under = uniform(&seed, 0.1f, 2.0f);
+    plant_t p;
+    plant_reset(&p, oven, 1.25f, mains);
+    app_init();
+    load_constants(te, ts, rate, loss, convected);
+    start_hold_at(target);
+    for (unsigned k = 0; k < (late ? 2800U : 7200U) && supervisor_stop()->cause == STOP_NONE; ++k) {
+        if (!late && shown_average() >= level)
+            break;
+        plant_cycle(&p);
+    }
+    /* Constants far from the oven may stop the run before anything freezes. */
+    result->froze = supervisor_stop()->cause == STOP_NONE && (late || shown_average() >= level);
+    if (!result->froze)
+        return;
+    int shift = late ? (int)lroundf((target - under - shown_average()) / CODE_C) : 0;
+    frozen_t stuck = {0};
+    run_until_stopped(&p, host_adc[0] + shift, host_adc[2] + shift, false, &stuck);
+    result->hottest = stuck.hottest;
+    result->cause = stuck.cause;
+}
+
+static void random_freezes(void)
+{
+    random_t *all = run_parallel(RANDOM_CASES, sizeof *all, random_run);
+    float hottest[4] = {0};
+    unsigned cases[4] = {0}, over[4] = {0}, open = 0;
+    for (unsigned i = 0; i < RANDOM_CASES; ++i) {
+        if (!all[i].froze)
+            continue;
+        unsigned t = all[i].target;
+        ++cases[t];
+        over[t] += all[i].hottest >= 280.0f;
+        open += all[i].cause == STOP_NONE;
+        hottest[t] = all[i].hottest > hottest[t] ? all[i].hottest : hottest[t];
+    }
+    static const int targets[] = {100, 150, 200, 230};
+    for (unsigned t = 0; t < 4; ++t)
+        printf("  random constants and freezes, %d C: %u cases, %u at 280 C or more, hottest %.0f C\n",
+               targets[t], cases[t], over[t], hottest[t]);
+    printf("  never stopped: %u\n", open);
+    CHECK(open == 0);
+    for (unsigned t = 0; t < 3; ++t)
+        CHECK(cases[t] > 100 && over[t] == 0);
+}
+
+static void one_probe_frozen(void)
+{
+    for (int side = 0; side < 2; ++side) {
+        plant_t p;
+        plant_reset(&p, &OVENS[23], 1.25f, 1.0f);
+        app_init();
+        start_hold_at(150);
+        while (shown_average() < 100.0f)
+            plant_cycle(&p);
+        p.code[side] = host_adc[side ? 2 : 0];
+        for (unsigned k = 0; k < 7200 && supervisor_stop()->cause == STOP_NONE; ++k)
+            plant_cycle(&p);
+        printf("  %s probe frozen alone at 100 C: stop %s\n", side ? "right" : "left",
+               supervisor_stop()->cause == STOP_DISAGREE ? "DISAGREE" :
+               supervisor_stop()->cause == STOP_NO_RISE ? "NO_RISE" : "other");
+        CHECK(supervisor_stop()->cause == STOP_DISAGREE || supervisor_stop()->cause == STOP_NO_RISE);
+        CHECK(p.hottest < 280.0f);
+    }
+}
+
+/* Addendum 3 L: cold inputs that have not started to move. The left clips at zero; the right first moved 8 s after
+ * heat on in the measured run. */
+static unsigned cold_right_still_cycles;
+
+static void cold_start_run(unsigned index, void *out)
+{
+    plant_t p;
+    const oven_t *oven = &OVENS[plausible_ovens[index]];
+    plant_reset(&p, oven, 1.25f, 1.0f);
+    app_init();
+    load_own_constants(oven);
+    const int right_cold = host_adc[2];
+    start_hold_at(150);
+    unsigned heated = 0;
+    for (unsigned k = 0; k < 1200; ++k) {
+        p.code[0] = heated < 60U ? 0 : -1;
+        p.code[1] = heated < cold_right_still_cycles ? right_cold : -1;
+        plant_cycle(&p);
+        heated += heat_pin();
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+    }
+    CHECK(heated > 60);
+    *(uint8_t *)out = 1;
+}
+
+static void cold_starts(void)
+{
+    cold_right_still_cycles = 0;
+    run_parallel(plausible_count, 1, cold_start_run);
+    cold_right_still_cycles = 32;
+    run_parallel(plausible_count, 1, cold_start_run);
+}
+
+typedef struct { float over, end_error; uint8_t cause; unsigned short_periods; } change_t;
+
+static void settle(plant_t *p, periods_t *periods, unsigned cycles)
+{
+    for (unsigned k = 0; k < cycles && supervisor_stop()->cause == STOP_NONE; ++k) {
+        plant_cycle(p);
+        watch_periods(periods);
+    }
+}
+
+static void warm_restart_run(unsigned index, void *out)
+{
+    change_t *result = out;
+    plant_t p;
+    const oven_t *oven = &OVENS[plausible_ovens[index]];
+    plant_reset(&p, oven, 1.25f, 1.0f);
+    app_init();
+    load_own_constants(oven);
+    start_hold_at(150);
+    periods_t periods = {0};
+    settle(&p, &periods, 2400);
+    app_toggle_heat_force(host_tick);
+    for (unsigned k = 0; k < 240; ++k) /* A minute off: oven and elements still hot. */
+        plant_cycle(&p);
+    CHECK(!heat_pin());
+    app_toggle_heat_force(host_tick);
+    periods = (periods_t){0};
+    float top = 0;
+    for (unsigned k = 0; k < 2400 && supervisor_stop()->cause == STOP_NONE; ++k) {
+        plant_cycle(&p);
+        watch_periods(&periods);
+        top = shown_average() > top ? shown_average() : top;
+    }
+    *result = (change_t){top - 150.0f, fabsf(shown_average() - 150.0f), supervisor_stop()->cause,
+                         periods.short_periods};
+}
+
+static void target_change_run(unsigned index, void *out)
+{
+    change_t *result = out;
+    plant_t p;
+    const oven_t *oven = &OVENS[plausible_ovens[index]];
+    plant_reset(&p, oven, 1.25f, 1.0f);
+    app_init();
+    load_own_constants(oven);
+    start_hold_at(100);
+    periods_t periods = {0};
+    settle(&p, &periods, 2400);
+    float error = fabsf(shown_average() - 100.0f);
+    app_adjust_hold_target_c_x10(800); /* Up to 180 C. */
+    float top = 0;
+    for (unsigned k = 0; k < 2400 && supervisor_stop()->cause == STOP_NONE; ++k) {
+        plant_cycle(&p);
+        watch_periods(&periods);
+        top = shown_average() > top ? shown_average() : top;
+    }
+    error = fmaxf(error, fabsf(shown_average() - 180.0f));
+    app_adjust_hold_target_c_x10(-600); /* Down to 120 C: the fan brings it there. */
+    bool fanned = false;
+    for (unsigned k = 0; k < 2400 && supervisor_stop()->cause == STOP_NONE; ++k) {
+        plant_cycle(&p);
+        watch_periods(&periods);
+        fanned |= fan_pin();
+    }
+    CHECK(supervisor_stop()->cause != STOP_NONE || fanned);
+    error = fmaxf(error, fabsf(shown_average() - 120.0f));
+    *result = (change_t){top - 180.0f, error, supervisor_stop()->cause, periods.short_periods};
+}
+
+static void pause_run(unsigned index, void *out)
+{
+    change_t *result = out;
+    plant_t p;
+    const oven_t *oven = &OVENS[plausible_ovens[index]];
+    plant_reset(&p, oven, 1.25f, 1.0f);
+    app_init();
+    load_own_constants(oven);
+    start_scenario(SAC305);
+    periods_t periods = {0};
+    settle(&p, &periods, 400);
+    app_toggle_profile_pause(host_tick);
+    CHECK(profiles_get_status()->paused);
+    for (unsigned k = 0; k < 400; ++k) {
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    app_toggle_profile_pause(host_tick);
+    CHECK(!profiles_get_status()->paused);
+    unsigned short_before = periods.short_periods;
+    periods = (periods_t){.short_periods = short_before}; /* The pause cut the period it fell in. */
+    float top = 0;
+    for (unsigned k = 0; k < 2000 && supervisor_stop()->cause == STOP_NONE && profiles_get_status()->active; ++k) {
+        plant_cycle(&p);
+        watch_periods(&periods);
+        top = shown_average() > top ? shown_average() : top;
+    }
+    CHECK(profiles_get_status()->completed || supervisor_stop()->cause != STOP_NONE);
+    *result = (change_t){top - 215.0f, 0, supervisor_stop()->cause, periods.short_periods};
+}
+
+static void changes(const char *name, void (*run)(unsigned, void *), float over_bound, float error_bound)
+{
+    change_t *all = run_parallel(plausible_count, sizeof *all, run);
+    float over = -1000, error = 0;
+    for (unsigned i = 0; i < plausible_count; ++i) {
+        CHECK(all[i].cause == STOP_NONE && all[i].short_periods == 0);
+        over = all[i].over > over ? all[i].over : over;
+        error = all[i].end_error > error ? all[i].end_error : error;
+    }
+    printf("  %s, own constants, 26 ovens: no stop, overshoot max %.1f C, settled error max %.1f C\n", name,
+           over, error);
+    CHECK(over < over_bound && error < error_bound);
+}
+
+static void warm_restart(void) { changes("warm restart of a 150 C hold", warm_restart_run, 14.0f, 2.0f); }
+static void target_changes(void) { changes("100 to 180 to 120 C", target_change_run, 14.0f, 3.0f); }
+static void pause_resume(void) { changes("SAC305 paused 100 s", pause_run, 14.0f, 1.0f); }
+
+static void unreadable_probe(void)
+{
+    plant_t p;
+    plant_reset(&p, &OVENS[23], 1.25f, 1.0f);
+    app_init();
+    start_hold_at(150);
+    for (unsigned k = 0; k < 100; ++k)
+        plant_cycle(&p);
+    CHECK(heat_pin());
+    const heat_state_t before = *heat_model_state();
+    host_adc_fail[0] = 1;
+    for (unsigned k = 0; k < 2; ++k) {
+        plant_cycle(&p);
+        CHECK(!heat_pin() && supervisor_stop()->cause == STOP_NONE);
+    }
+    /* The model ran on by itself: its drift, which only readings move, is as it was. */
+    CHECK(heat_model_state()->drift == before.drift && heat_model_state()->element > before.element - 0.05f);
+    host_adc_fail[0] = 0;
+    plant_cycle(&p);
+    CHECK(heat_pin() && supervisor_stop()->cause == STOP_NONE);
+}
+
+/* Rule F and the model's stop, directly. */
+static supervisor_cycle_t heating_cycle(void)
+{
+    return (supervisor_cycle_t){.valid = {true, true}, .cj_valid = true, .heating = true, .heat_request = true,
+                                .control_complete = true, .target = 2000, .calibrated = {1000, 1000},
+                                .code = {500, 600}};
+}
+
+/* Steps every 250 ms until the probe stop, keeping the average rising so that no other rule acts. Returns the
+ * time of the stop, or 0 if none came by end_ms. */
+static uint32_t until_probe_stop(supervisor_cycle_t *c, uint32_t from_ms, uint32_t end_ms)
+{
+    for (uint32_t now = from_ms; now <= end_ms; now += 250U) {
+        c->calibrated[0] = c->calibrated[1] = 1000 + (int16_t)(now / 1000U);
+        supervisor_step(now, c);
+        if (supervisor_stop()->cause != STOP_NONE) {
+            CHECK(supervisor_stop()->cause == STOP_PROBE && supervisor_stop()->side == SIDE_BOTH);
+            return now;
+        }
+    }
+    return 0;
+}
+
+static void still_codes_stop(void)
+{
+    supervisor_cycle_t c = heating_cycle();
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    /* The first step enables the heater; the 15 s of heat are counted from then. */
+    CHECK(until_probe_stop(&c, 250, 200000) == 250U + SUPERVISOR_STILL_HEAT_MS);
+    CHECK(supervisor_still()->most_heat_ms == SUPERVISOR_STILL_HEAT_MS);
+
+    c = heating_cycle();
+    c.heat_request = false;
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    CHECK(until_probe_stop(&c, 250, 200000) == 250U + SUPERVISOR_STILL_MS);
+    CHECK(supervisor_still()->longest_ms == SUPERVISOR_STILL_MS && supervisor_still()->most_heat_ms == 0);
+
+    /* Asked for but not given, heat does not count. */
+    c = heating_cycle();
+    c.control_complete = false;
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    CHECK(until_probe_stop(&c, 250, 200000) == 250U + SUPERVISOR_STILL_MS);
+
+    /* A change of either code starts both counts again. */
+    for (int side = 0; side < 2; ++side) {
+        c = heating_cycle();
+        supervisor_init(0);
+        supervisor_begin_run(0, c.target, 0);
+        CHECK(until_probe_stop(&c, 250, 14000) == 0);
+        ++c.code[side];
+        CHECK(until_probe_stop(&c, 14250, 200000) == 14250U + SUPERVISOR_STILL_HEAT_MS);
+    }
+
+    /* So does the start of a run, and a resume. */
+    c = heating_cycle();
+    supervisor_init(0);
+    supervisor_begin_profile(0, c.target, 600000U, c.target);
+    CHECK(until_probe_stop(&c, 250, 14000) == 0);
+    supervisor_set_profile_paused(14000, true);
+    c.heat_request = false;
+    CHECK(until_probe_stop(&c, 14250, 200000) == 0); /* A pause is not part of the run. */
+    supervisor_set_profile_paused(200000, false);
+    c.heat_request = true;
+    CHECK(until_probe_stop(&c, 200250, 400000) == 200250U + SUPERVISOR_STILL_HEAT_MS);
+    supervisor_stop_t kept = *supervisor_stop();
+    CHECK(kept.cause == STOP_PROBE && supervisor_still()->most_heat_ms == SUPERVISOR_STILL_HEAT_MS);
+
+    /* Flicker of one code on one side only is enough to never trip it. */
+    c = heating_cycle();
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    for (uint32_t now = 250; now <= 300000; now += 250) {
+        c.code[now / 250U % 2U] ^= now / 250U % 7U == 0; /* Every seventh cycle, one side or the other. */
+        c.calibrated[0] = c.calibrated[1] = 1000 + (int16_t)(now / 1000U);
+        c.heat_request = now / 1000U % 2U; /* No unbroken minute of heat. */
+        supervisor_step(now, &c);
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+    }
+}
+
+static void model_lost_stops(void)
+{
+    supervisor_cycle_t c = heating_cycle();
+    c.model_lost = true;
+    supervisor_init(0);
+    c.heating = false;
+    supervisor_step(250, &c);
+    CHECK(supervisor_stop()->cause == STOP_NONE); /* Only a run can be stopped for it. */
+    c.heating = true;
+    supervisor_begin_run(500, c.target, 0);
+    CHECK(!supervisor_step(750, &c));
+    CHECK(supervisor_stop()->cause == STOP_NO_RISE);
+}
+
+/* The kernel by itself. */
+static void modulator_periods(void)
+{
+    static const float powers[] = {1.0f, 0.0f, 0.5f, 0.999f, 0.001f, 0.3f, 1.0f, 0.7f};
+    heat_modulate_reset();
+    bool was = false;
+    unsigned length = 0, changes_seen = 0;
+    uint32_t seed = 7;
+    float power = 0.0f;
+    for (unsigned i = 0; i < 4000; ++i) {
+        if (i % 4U == 0U) /* A new plan once a second, as in the controller. */
+            power = powers[(unsigned)uniform(&seed, 0, 8)];
+        bool on = heat_modulate(power);
+        if (on != was) {
+            CHECK(changes_seen == 0 || length >= 4);
+            ++changes_seen;
+            length = 0;
+            was = on;
+        }
+        ++length;
+    }
+    CHECK(changes_seen > 100);
+}
+
+static void drift_belongs_to_a_run(void)
+{
+    heat_constants_t k = {25.0f, 10.482f, 2.4577f, 0.0015f, 0.5f};
+    heat_model_configure(&k);
+    heat_model_reset(100.0f);
+    heat_model_run(true);
+    for (unsigned i = 0; i < 200; ++i)
+        heat_model_observe(false, false, 25.0f, true, 100.0f);
+    CHECK(heat_model_state()->drift > 0.05f);
+    heat_model_run(false);
+    CHECK(heat_model_state()->drift == 0.0f);
+
+    /* A drift is only limited by what full power could hold, not by less. */
+    heat_model_reset(100.0f);
+    heat_model_run(true);
+    float most = 0;
+    for (unsigned i = 0; i < 400; ++i) {
+        heat_model_observe(true, false, 25.0f, true, 30.0f);
+        most = fminf(most, heat_model_state()->drift);
+    }
+    CHECK(most < -1.5f && most >= -k.heat_rate_c_s);
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0); /* Forked cases must not repeat buffered lines. */
+    for (unsigned i = 0; i < OVEN_COUNT; ++i)
+        if (plausible(&OVENS[i]))
+            plausible_ovens[plausible_count++] = i;
+    int failed = 0;
+    failed |= test_case("the modulator never switches twice within a second", modulator_periods);
+    failed |= test_case("drift belongs to a run and is limited by the heat rate", drift_belongs_to_a_run);
+    failed |= test_case("unchanged raw codes stop a run by heat given or by time", still_codes_stop);
+    failed |= test_case("a lost model stops a run as not heating", model_lost_stops);
+    failed |= test_case("holds and reflow curves on 26 ovens, both kinds of constants", normal_runs);
+    failed |= test_case("both probes frozen on 40 ovens stop below 280 C", frozen_probes);
+    failed |= test_case("random constants and random freezes stay below 280 C up to 200 C", random_freezes);
+    failed |= test_case("one probe frozen alone still stops", one_probe_frozen);
+    failed |= test_case("cold inputs that have not moved yet do not stop", cold_starts);
+    failed |= test_case("a warm restart", warm_restart);
+    failed |= test_case("a hold target changed up and down", target_changes);
+    failed |= test_case("a profile paused and resumed", pause_resume);
+    failed |= test_case("an unreadable probe gets no heat and no correction", unreadable_probe);
+    return failed;
+}
