@@ -2309,16 +2309,6 @@ static void serial_stop_full_ring(void)
     CHECK(!control_get_status()->enabled);
 }
 
-static void hold_service_chord(void)
-{
-    serial_button(UP_Pin | DOWN_Pin, true);
-    for (unsigned i = 0; i < 5U; ++i) {
-        task_at(host_tick + 250U);
-        drain();
-    }
-    serial_button(UP_Pin | DOWN_Pin, false);
-}
-
 static void check_run_page(bool reflow)
 {
     if (reflow) {
@@ -2359,7 +2349,12 @@ static void page_setup(const char *path)
         case 'o': serial_tap(OK_START_Pin); break;
         case 'd': serial_tap(DOWN_Pin); break;
         case 'u': serial_tap(UP_Pin); break;
-        case 's': hold_service_chord(); break;
+        case 's': /* SETUP, from MAIN MENU with the cursor on SELECT PROFILE. */
+            serial_tap(UP_Pin);
+            serial_tap(UP_Pin);
+            serial_tap(OK_START_Pin);
+            CHECK(setup_selected(SET_UNITS));
+            break;
         case 'c':
             run_command("select profile 5\n", "# ok\n");
             serial_cycles(1);
@@ -2400,18 +2395,13 @@ static void serial_start_pages(void)
         {"cg", NULL}, {"cgd", NULL}, /* Actual and planned summary graphs */
         {"r", "# error: running\n"}, {"b", "# error: running\n"},
         {"f", "# error: stop OVERTEMP LEFT\n"},
-        {"s", NULL}, {"so", NULL}, /* Service and diagnostics */
-        {"sdo", NULL}, {"sdod", NULL}, {"sdodd", NULL}, {"sdoddd", NULL}, {"sdodddd", NULL},
-        {"sdodo", "# error: editing\n"}, {"sdoddo", "# error: editing\n"},
-        {"sdodddo", "# error: editing\n"}, {"sdoddddo", "# error: editing\n"},
-        {"sddo", NULL}, {"sddod", NULL}, /* Service control and fan */
-        {"sdddo", NULL}, {"sdddod", NULL}, {"sdddodd", NULL}, {"sdddoddd", NULL},
-        {"sdddodddd", NULL}, {"sdddoddddd", NULL}, {"sdddodddddd", NULL}, {"sdddoddddddd", NULL},
-        {"sdddoo", "# error: editing\n"}, {"sdddodo", "# error: editing\n"},
-        {"sdddoddo", "# error: editing\n"}, {"sdddodddo", "# error: editing\n"},
-        {"sdddoddddo", "# error: editing\n"}, {"sdddodddddo", "# error: editing\n"},
-        {"sdddoddddddo", "# error: editing\n"}, {"sdddodddddddo", "# error: editing\n"},
-        {"sddddo", NULL}, /* Factory reset confirmation */
+        {"s", NULL}, {"su", NULL}, /* SETUP, on its first and last rows */
+        {"so", "# error: editing\n"}, {"sdo", "# error: editing\n"}, /* Editing UNITS and PROFILE FAN */
+        {"sdddo", "# error: editing\n"}, {"sddddou", "# error: editing\n"}, /* A gain and an offset */
+        {"suuu", NULL}, {"suuuo", NULL}, /* DIAGNOSTICS, and its page */
+        {"suuuoo", NULL}, {"suuuod", NULL}, /* The EEPROM test run, and its BACK box */
+        {"suu", NULL}, {"suuo", NULL}, {"suuou", NULL}, {"suuoo", NULL}, /* FACTORY RESET and back */
+        {"suuuu", NULL}, {"suuuuo", NULL}, /* MANUAL FAN off and on */
     };
     const uint16_t buttons[] = {OK_START_Pin, UP_Pin, DOWN_Pin, UP_Pin | DOWN_Pin};
     for (unsigned p = 0; p < sizeof pages / sizeof pages[0]; ++p) {
@@ -2477,8 +2467,12 @@ static void serial_start_pages(void)
                 CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
                 check_stopped(mode);
                 if (*pages[p].route == 's') {
-                    hold_service_chord();
-                    CHECK(host_lcd[0][127] == 0xff); /* Diagnostics selected on service entry. */
+                    if (!mode)
+                        serial_tap(OK_START_Pin); /* BACK to MAIN MENU. */
+                    serial_tap(UP_Pin);
+                    serial_tap(UP_Pin);
+                    serial_tap(OK_START_Pin);
+                    CHECK(setup_selected(SET_UNITS)); /* SETUP opens afresh after a run. */
                 }
             }
         }

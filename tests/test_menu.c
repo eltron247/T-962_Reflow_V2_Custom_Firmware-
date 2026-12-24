@@ -329,7 +329,7 @@ static void cursor_leaves_run_after_a_latched_stop(void)
     release(DOWN_Pin);
 }
 
-static void cursor_leaves_run_after_a_hold_and_service(void)
+static void cursor_leaves_run_after_a_hold_and_setup(void)
 {
     boot();
     choose(PROFILE_BUILTIN_SAC305);
@@ -346,13 +346,20 @@ static void cursor_leaves_run_after_a_hold_and_service(void)
 
     tap(DOWN_Pin);
     CHECK(main_menu(MENU_RUN));
-    chord();
-    CHECK(lcd_text(0, 12, "DIAGNOSTICS", true));
-    chord();
+    chord(); /* UP and DOWN together open nothing. */
+    CHECK(main_menu(MENU_RUN));
+    taps(UP_Pin, 3U);
     CHECK(main_menu(MENU_SETUP));
+    tap(OK_START_Pin);
+    CHECK(setup_selected(SET_UNITS));
+    chord();
+    CHECK(setup_selected(SET_UNITS));
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* BACK. */
+    CHECK(main_menu(MENU_SETUP) && !heat());
 }
 
-enum { BY_BACK, BY_SERVICE, BY_STOP, WAYS_OUT };
+enum { BY_BACK, BY_STOP, WAYS_OUT };
 
 static void leaving_the_editor_keeps_the_selection_loaded(void)
 {
@@ -375,10 +382,6 @@ static void leaving_the_editor_keeps_the_selection_loaded(void)
             tap(UP_Pin); /* POINT, round to BACK. */
             tap(OK_START_Pin);
             CHECK(browsing() && lcd_text(0, 0, name_of(id), false));
-        } else if (way == BY_SERVICE) {
-            chord();
-            chord();
-            CHECK(main_menu(MENU_SETUP) && menu_names(id));
         } else {
             host_adc_fail[6] = 1;
             for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
@@ -416,9 +419,9 @@ int main(void)
     failed |= test_case("the cursor is on SELECT PROFILE after ABORT", cursor_leaves_run_after_abort);
     failed |= test_case("the cursor is on SELECT PROFILE after a latched stop",
                         cursor_leaves_run_after_a_latched_stop);
-    failed |= test_case("the cursor is not on RUN after a hold or the service menu",
-                        cursor_leaves_run_after_a_hold_and_service);
-    failed |= test_case("BACK, UP+DOWN and a stop leave the editor with the selection loaded",
+    failed |= test_case("the cursor is not on RUN after a hold or SETUP, and UP+DOWN opens nothing",
+                        cursor_leaves_run_after_a_hold_and_setup);
+    failed |= test_case("BACK and a stop leave the editor with the selection loaded",
                         leaving_the_editor_keeps_the_selection_loaded);
     return failed;
 }

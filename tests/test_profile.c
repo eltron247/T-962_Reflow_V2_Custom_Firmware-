@@ -374,7 +374,7 @@ static void run_action_matrix(void)
     }
 }
 
-typedef enum { CHORD_RUN, CHORD_HOLD, CHORD_RESUME, CHORD_SERVICE } chord_screen_t;
+typedef enum { CHORD_RUN, CHORD_HOLD, CHORD_RESUME } chord_screen_t;
 typedef enum { NAV_FIRST, SAME_POLL, OK_FIRST, NAV_RELEASED } chord_order_t;
 
 static void prepare_heat_chord(chord_screen_t screen, bool heat_selected)
@@ -405,18 +405,6 @@ static void prepare_heat_chord(chord_screen_t screen, bool heat_selected)
         if (!heat_selected)
             tap(DOWN_Pin); /* ABORT */
         break;
-    case CHORD_SERVICE:
-        GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
-        advance(10);
-        advance(1200);
-        GPIOB->IDR |= UP_Pin | DOWN_Pin;
-        advance(10);
-        tap(DOWN_Pin);
-        tap(DOWN_Pin); /* MANUAL OUT */
-        tap(OK_START_Pin); /* CONTROL */
-        if (!heat_selected)
-            tap(DOWN_Pin); /* FAN */
-        break;
     }
     cycles(5); /* Clear the existing OK guard. */
 }
@@ -433,11 +421,10 @@ static void check_heat_chord_blocked(chord_screen_t screen)
 
 static void heat_start_chords(void)
 {
-    for (chord_screen_t screen = CHORD_RUN; screen <= CHORD_SERVICE; ++screen) {
+    for (chord_screen_t screen = CHORD_RUN; screen <= CHORD_RESUME; ++screen) {
         for (chord_order_t order = NAV_FIRST; order <= NAV_RELEASED; ++order) {
             prepare_heat_chord(screen, order >= OK_FIRST);
-            uint16_t nav = (order == NAV_RELEASED || (screen == CHORD_SERVICE && order < OK_FIRST))
-                         ? UP_Pin : DOWN_Pin;
+            uint16_t nav = order == NAV_RELEASED ? UP_Pin : DOWN_Pin;
             if (order == NAV_FIRST) {
                 GPIOB->IDR &= ~nav;
                 advance(10);
@@ -468,7 +455,7 @@ static void heat_start_chords(void)
             else
                 CHECK(status->control_enabled);
 
-            if (screen == CHORD_HOLD || screen == CHORD_SERVICE) {
+            if (screen == CHORD_HOLD) {
                 /* STOP HOLD still acts on the first OK even with DOWN held. */
                 tap(DOWN_Pin | OK_START_Pin);
                 CHECK(!status->control_enabled && !heat());
@@ -541,29 +528,18 @@ static void falling_fan(void)
     CHECK(!control_get_status()->fan_request);
 }
 
-static void toggle_service_menu(void)
-{
-    GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
-    advance(10);
-    cycles(5);
-    GPIOB->IDR |= UP_Pin | DOWN_Pin;
-    advance(30);
-}
-
 static void forced_fan_before_profile(void)
 {
     readings(250);
     app_init();
-    toggle_service_menu();
-    tap(DOWN_Pin);
-    tap(DOWN_Pin); /* MANUAL service group. */
-    tap(OK_START_Pin); /* CONTROL. */
-    tap(DOWN_Pin); /* MANUAL FAN. */
+    open_setup(tap, SET_MANUAL_FAN);
     tap(OK_START_Pin);
     cycles(1);
     CHECK(app_get_status()->fan_forced_on && fan() && !heat());
 
-    toggle_service_menu();
+    taps(DOWN_Pin, SET_BACK - SET_MANUAL_FAN);
+    CHECK(setup_selected(SET_BACK));
+    tap(OK_START_Pin);
     CHECK(main_menu(MENU_SETUP));
     taps(DOWN_Pin, 3); /* RUN REFLOW PROFILE. */
     cycles(2);

@@ -31,11 +31,14 @@ static const uint8_t *main_glyph(char c)
         {0x63,0x14,8,0x14,0x63}, {3,4,0x78,4,3}, {0x61,0x51,0x49,0x45,0x43}
     };
     static const uint8_t blank[5], minus[5] = {8,8,8,8,8}, slash[5] = {0x20,0x10,8,4,2},
-                         colon[5] = {0,0x24,0,0x24,0};
+                         colon[5] = {0,0x24,0,0x24,0}, dot[5] = {0,0,0x60,0,0},
+                         percent[5] = {0x23,0x13,8,0x64,0x62}, plus[5] = {8,8,0x3e,8,8};
     if (c >= '0' && c <= '9')
         return digits[c - '0'];
     if (c >= 'A' && c <= 'Z')
         return letters[c - 'A'];
+    if (c == '.' || c == '%' || c == '+')
+        return c == '.' ? dot : c == '%' ? percent : plus;
     CHECK(c == ' ' || c == '-' || c == '/' || c == ':');
     return c == ' ' ? blank : c == '-' ? minus : c == '/' ? slash : colon;
 }
@@ -204,5 +207,68 @@ static inline bool bake_running(void)
             if (lcd_pixel(x, y))
                 return false;
     return lcd_text(0, 0, "BAKE/MANUAL MODE", false) && side_box(22U, 36U, true) && small_text(111U, 27U, "STOP", true);
+}
+
+/* SETUP's rows, top to bottom. */
+enum { SET_UNITS, SET_PROFILE_FAN, SET_CASE_FAN, SET_LEFT_GAIN, SET_LEFT_OFFSET, SET_RIGHT_GAIN, SET_RIGHT_OFFSET,
+       SET_DEADBAND, SET_GRAPH_TEMP, SET_GRAPH_TIME, SET_MANUAL_FAN, SET_DIAG, SET_RESET, SET_BACK, SET_COUNT };
+#define SETUP_ROWS 5U
+
+/* The text row that shows item while item is selected. */
+static inline unsigned setup_page(unsigned item)
+{
+    unsigned first = item < 2U ? 0U : item - 2U;
+    if (first > SET_COUNT - SETUP_ROWS)
+        first = SET_COUNT - SETUP_ROWS;
+    return 1U + item - first;
+}
+
+/* SETUP with this row, and only this one, inverted up to the side column. */
+static inline bool setup_selected(unsigned item)
+{
+    static const char *const labels[SET_COUNT] = {
+        "UNITS", "PROFILE FAN", "CASE FAN", "LEFT GAIN", "LEFT OFFSET", "RIGHT GAIN", "RIGHT OFFSET",
+        "FAN DEADBAND", "GRAPH TEMP", "GRAPH TIME", "MANUAL FAN", "DIAGNOSTICS", "FACTORY RESET", "BACK"
+    };
+    unsigned at = setup_page(item);
+    for (unsigned page = 1U; page <= SETUP_ROWS; ++page)
+        if (!lcd_text(page, 0U, labels[item - at + page], page == at))
+            return false;
+    return lcd_text(0U, 0U, "SETUP", false);
+}
+
+/* The value at the right end of this text row. A minus sign is three pixels wide there. */
+static inline bool setup_value(unsigned page, const char *value, bool inverted)
+{
+    unsigned negative = value[0] == '-' ? 1U : 0U;
+    const char *digits = value + negative;
+    unsigned x = 107U - (6U * (unsigned)strlen(digits) - 1U + 4U * negative);
+    uint8_t mask = inverted ? 0xffU : 0U;
+    for (unsigned col = 0U; negative && col < 4U; ++col, ++x)
+        if ((host_lcd[page][x] ^ mask) != (col < 3U ? 8U : 0U))
+            return false;
+    for (; *digits; ++digits, x += 6U) {
+        const uint8_t *glyph = main_glyph(*digits);
+        for (unsigned col = 0U; col < 5U; ++col)
+            if ((host_lcd[page][x + col] ^ mask) != glyph[col])
+                return false;
+    }
+    return true;
+}
+
+/* From MAIN MENU with the cursor on SELECT PROFILE, to SETUP with this row selected. */
+static inline void open_setup(void (*press)(uint16_t), unsigned item)
+{
+    CHECK(main_menu(MENU_SELECT));
+    press(UP_Pin);
+    press(UP_Pin); /* SETUP. */
+    press(OK_START_Pin);
+    if (item <= SET_COUNT / 2U)
+        for (unsigned i = 0U; i < item; ++i)
+            press(DOWN_Pin);
+    else
+        for (unsigned i = item; i < SET_COUNT; ++i)
+            press(UP_Pin);
+    CHECK(setup_selected(item));
 }
 #endif

@@ -175,30 +175,6 @@ static void hold_start_guard(void)
     CHECK(!app_get_status()->control_enabled && !heat());
 }
 
-static void service_manual_start_guard(void)
-{
-    readings(250, 250);
-    app_init();
-    button(UP_Pin | DOWN_Pin, true);
-    step(1200);
-    button(UP_Pin | DOWN_Pin, false);
-    tap(DOWN_Pin); /* CAL */
-    tap(DOWN_Pin); /* MANUAL */
-    tap(OK_START_Pin); /* Open MANUAL. */
-    tap(OK_START_Pin);
-    cycles(1);
-    CHECK(!app_get_status()->control_enabled && !heat());
-
-    step(1000);
-    tap(OK_START_Pin);
-    cycles(1);
-    CHECK(app_get_status()->control_enabled && heat());
-
-    ok(true); /* Stop on the debounced press, within the guard interval. */
-    CHECK(!app_get_status()->control_enabled && !heat());
-    ok(false);
-}
-
 static void profile_buttons(void)
 {
     readings(250, 250);
@@ -763,28 +739,6 @@ static void supervisor_bake_limit(void)
     }
 }
 
-static void service_bake(void)
-{
-    readings(755, 755);
-    app_init();
-    const app_status_t *status = app_get_status();
-    settings_set_bake_minutes(1);
-    button(UP_Pin | DOWN_Pin, true);
-    step(1200);
-    button(UP_Pin | DOWN_Pin, false);
-    tap(DOWN_Pin);
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Service MANUAL. */
-    step(400);
-    tap(OK_START_Pin);
-    for (unsigned i = 0; i < 240 && status->control_enabled; ++i)
-        cycles(1);
-    CHECK(status->control_enabled && status->bake_remaining_s == 1);
-    cycles(1);
-    CHECK(!status->control_enabled && !heat() && supervisor_stop()->cause == STOP_NONE);
-    CHECK(buzzer_on() && bake_selection(BAKE_BACK));
-}
-
 static void profile_finish_sound(void)
 {
     readings(1000, 1000);
@@ -936,7 +890,6 @@ int main(void)
     failed |= test_case("stuck heater overrides over-temperature in profile", stuck_after_over_temperature);
     failed |= test_case("built-in profile start guard", profile_start_guard);
     failed |= test_case("manual start guard and immediate stop", hold_start_guard);
-    failed |= test_case("service manual start guard and immediate stop", service_manual_start_guard);
     failed |= test_case("profile pause, abort, and double tap", profile_buttons);
     failed |= test_case("double tap on stop hold", hold_double_stop);
     failed |= test_case("isolated cold junction failure", cj_noise);
@@ -961,7 +914,6 @@ int main(void)
     failed |= test_case("bake waits for a valid and cool CJ with the probes in band", bake_cold_junction);
     failed |= test_case("12-hour bake completes on the supervisor deadline without a stop", bake_twelve_hours);
     failed |= test_case("supervisor alone enforces OFF and capped bake deadlines through tick wrap", supervisor_bake_limit);
-    failed |= test_case("service manual uses the same bake timer and idle page", service_bake);
     failed |= test_case("normal profile completion plays three long beeps", profile_finish_sound);
     failed |= test_case("profile abort and manual stop skip the finished sound", interrupted_runs_sound);
     failed |= test_case("warm boot, drawer rebound, fan to 50 C", cooldown);

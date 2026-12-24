@@ -955,12 +955,23 @@ static void tap(uint16_t pins)
     button(pins, false);
 }
 
-static void service_menu(void)
+/* A latched stop, as a failed cold junction makes one. */
+static void latch_stop(void)
 {
-    button(UP_Pin | DOWN_Pin, true);
-    for (unsigned i = 0; i < 130; ++i)
+    host_adc_fail[6] = 1;
+    for (unsigned i = 0; i < 100 && supervisor_stop()->cause == STOP_NONE; ++i)
         step();
-    button(UP_Pin | DOWN_Pin, false);
+    CHECK(supervisor_stop()->cause == STOP_CJ);
+}
+
+static void acknowledge_stop(void)
+{
+    host_adc_fail[6] = 0;
+    for (unsigned i = 0; i < 100 && !supervisor_stop()->ready; ++i)
+        step();
+    CHECK(supervisor_stop()->ready);
+    tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE && main_menu(MENU_SELECT));
 }
 
 static unsigned beeps(void)
@@ -1186,9 +1197,10 @@ static void remembered_profiles(void)
     boot_app();
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
     CHECK(menu_names("CUSTOM 8"));
-    service_menu();
+    open_setup(tap, SET_UNITS);
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
-    service_menu();
+    tap(UP_Pin); /* Wraps to BACK. */
+    tap(OK_START_Pin);
     CHECK(!strcmp(profiles_get_profile()->name, "CUSTOM 8"));
     CHECK(main_menu(MENU_SETUP));
     tap(DOWN_Pin);
@@ -1561,7 +1573,7 @@ static void profile_save_buttons(void)
     editor_cycle_power();
 }
 
-static void editor_service(void)
+static void editor_stop(void)
 {
     editor_fixture(false, 3);
     editor_open();
@@ -1576,15 +1588,11 @@ static void editor_service(void)
     tap(OK_START_Pin); /* TEMP re-enters. */
     tap(UP_Pin);
     CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1010);
-    service_menu();
+    latch_stop();
     CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1005);
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
-    tap(OK_START_Pin); /* DIAGNOSTICS. */
     idle_heat();
-    service_menu(); /* MAIN MENU on SETUP, with slot 1 still selected. */
-    CHECK(main_menu(MENU_SETUP));
-    tap(DOWN_Pin);
-    tap(DOWN_Pin);
+    acknowledge_stop(); /* Slot 1 is still selected. */
     editor_open();
     tap(DOWN_Pin);
     tap(OK_START_Pin);
@@ -1601,49 +1609,21 @@ static void editor_cancel_point_and_time(void)
     tap(OK_START_Pin);
     tap(UP_Pin);
     CHECK(profiles_get_edit_step() == 1);
-    service_menu();
+    latch_stop();
     CHECK(profiles_get_edit_step() == 0);
-    service_menu();
-    CHECK(main_menu(MENU_SETUP));
-    tap(DOWN_Pin);
-    tap(DOWN_Pin);
+    acknowledge_stop();
     editor_open();
     tap(DOWN_Pin);
     tap(DOWN_Pin);
     tap(OK_START_Pin);
     tap(UP_Pin);
     CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 35000);
-    button(UP_Pin | DOWN_Pin, true);
-    button(OK_START_Pin, true); /* OK during the shortcut must not save TIME. */
-    for (unsigned i = 0; i < 150 && host_lcd[0][12] != (uint8_t)~0x7f; ++i)
-        step();
-    CHECK(host_lcd[0][12] == (uint8_t)~0x7f); /* Inverted D in DIAGNOSTICS. */
-    button(OK_START_Pin, false);
-    button(UP_Pin | DOWN_Pin, false);
+    latch_stop();
+    CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 30000);
+    acknowledge_stop(); /* The acknowledging OK saves nothing. */
     CHECK(profiles_segment(profiles_get_profile(), 0).duration_ms == 30000);
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
     idle_heat();
-}
-
-static void editor_service_requires_ok_release(void)
-{
-    editor_fixture(false, 3);
-    editor_open();
-    GPIOB->IDR &= ~(UP_Pin | DOWN_Pin);
-    step();
-    for (unsigned i = 0; i < 119; ++i)
-        step();
-    GPIOB->IDR &= ~OK_START_Pin; /* First sampled as the chord opens Service. */
-    step();
-    CHECK(host_lcd[0][12] == (uint8_t)~0x7f); /* Selected DIAGNOSTICS. */
-    button(UP_Pin | DOWN_Pin, false); /* Keep OK held through debounce. */
-    CHECK(host_lcd[0][12] == (uint8_t)~0x7f);
-    button(OK_START_Pin, false);
-    tap(OK_START_Pin);
-    CHECK(host_lcd[0][127] == 0); /* Diagnostics has no inverted menu row. */
-    CHECK(!storage_diag_has_run());
-    tap(OK_START_Pin);
-    CHECK(storage_diag_has_run());
 }
 
 static void editor_reopens_at_first_point(void)
@@ -1719,7 +1699,7 @@ static void editor_curve_pixels(void)
     tap(DOWN_Pin);
     CHECK(profiles_get_profile()->values[47] == 149);
     CHECK(profiles_get_total_duration_ms(profiles_get_profile()) == 470000U);
-    service_menu(); /* Roll back the last point. */
+    latch_stop(); /* Roll back the last point. */
     CHECK(profiles_get_profile()->values[47] == 150);
     CHECK(host_flash_erases == 0);
 }
@@ -1927,32 +1907,7 @@ static void bake_edit_cancel(void)
     tap(OK_START_Pin);
     tap(UP_Pin);
     CHECK(settings_get()->bake_minutes == 1);
-    service_menu();
-    CHECK(settings_get()->bake_minutes == 0);
-
-    tap(DOWN_Pin);
-    tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Service manual. */
-    for (unsigned i = 0; i < 50; ++i)
-        step();
-    tap(OK_START_Pin);
-    CHECK(control_get_status()->enabled);
-    tap(OK_START_Pin); /* Stop and select BACK on MAN HOLD. */
-    tap(UP_Pin);
-    tap(UP_Pin);
-    tap(OK_START_Pin);
-    tap(UP_Pin);
-    CHECK(settings_get()->bake_minutes == 1);
-    service_menu();
-    CHECK(settings_get()->bake_minutes == 0);
-
-    tap(OK_START_Pin);
-    tap(UP_Pin);
-    CHECK(settings_get()->bake_minutes == 1);
-    host_adc_fail[6] = 1;
-    for (unsigned i = 0; i < 100 && supervisor_stop()->cause == STOP_NONE; ++i)
-        step();
-    CHECK(supervisor_stop()->cause == STOP_CJ);
+    latch_stop();
     CHECK(settings_get()->bake_minutes == 0);
     CHECK(host_flash_erases == 0);
     idle_heat();
@@ -2007,12 +1962,7 @@ static void stop_clears_save_feedback(void)
 
 static void enter_units_edit(void)
 {
-    service_menu();
-    for (unsigned i = 0; i < 3; ++i)
-        tap(DOWN_Pin);
-    tap(OK_START_Pin); /* Settings group. */
-    for (unsigned i = 0; i < 3; ++i)
-        tap(DOWN_Pin);
+    open_setup(tap, SET_UNITS);
     tap(OK_START_Pin); /* Edit units. */
 }
 
@@ -2051,33 +2001,20 @@ static void units_hold_saves_on_confirm(void)
     CHECK(host_flash_erases == erases + 1 && host_eeprom_writes == 0);
 }
 
-static void units_combo_restores(void)
-{
-    boot_app();
-    enter_units_edit();
-    uint8_t initial_units = app_get_status()->display_units_f;
-    tap(UP_Pin);
-    CHECK(app_get_status()->display_units_f != initial_units);
-    CHECK(settings_get()->display_units_f != initial_units);
-    service_menu();
-    CHECK(app_get_status()->display_units_f == initial_units);
-    CHECK(settings_get()->display_units_f == initial_units);
-    CHECK(host_flash_erases == 0);
-}
-
-static void manual_combo_restores(void)
+static void manual_stop_restores(void)
 {
     boot_app();
     settings_data_t initial = *settings_get();
     tap(UP_Pin);
-    tap(OK_START_Pin); /* Manual hold menu. */
-    tap(OK_START_Pin); /* Edit target. */
+    tap(OK_START_Pin); /* BAKE/MANUAL MODE. */
+    tap(OK_START_Pin); /* Edit the setpoint. */
     tap(UP_Pin);
     CHECK(settings_get()->hold_target_c_x10 == initial.hold_target_c_x10 + 5);
 
-    service_menu();
+    latch_stop();
     CHECK_BYTES(settings_get(), &initial, sizeof initial);
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
+    acknowledge_stop();
 
     settings_set_control_deadband_c_x10(initial.control_deadband_c_x10 + 5);
     CHECK(app_save_settings() == SETTINGS_SAVE_WRITTEN);
@@ -2114,7 +2051,7 @@ static void units_stop_restores(void)
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
 }
 
-static void check_service_records(const settings_data_t *settings, const profile_t *profile,
+static void check_setup_records(const settings_data_t *settings, const profile_t *profile,
                                   const uint8_t *flash)
 {
     CHECK_BYTES(settings_get(), settings, sizeof *settings);
@@ -2128,10 +2065,9 @@ static void check_service_records(const settings_data_t *settings, const profile
     CHECK(host_resets == 0 && supervisor_stop()->cause == STOP_NONE);
 }
 
-static void service_two_presses(void)
+/* Two OK presses on each row of SETUP do that row's action and nothing else: no heat, and no record changes. */
+static void setup_two_presses(void)
 {
-    enum { DIAG, CAL, MANUAL, SETTINGS, RESET, GROUPS };
-    static const unsigned pages[] = {1, 5, 2, 8, 1};
     static uint8_t flash[HOST_FLASH_SIZE];
     static profile_t slots[PROFILE_CUSTOM_SLOTS];
     editor_fixture(false, 3); /* Valid flash records with all eight slots non-default. */
@@ -2144,53 +2080,33 @@ static void service_two_presses(void)
     profiles_select_slot(0);
     memcpy(flash, host_flash, sizeof flash);
 
-    for (unsigned group = 0; group < GROUPS; ++group) {
-        for (unsigned entry = 0; entry <= pages[group]; ++entry) {
-            boot_app();
-            storage_diag_reset();
-            service_menu();
-            for (unsigned i = 0; i < group; ++i)
-                tap(DOWN_Pin);
-            if (entry) {
-                tap(OK_START_Pin);
-                for (unsigned i = 1; i < entry; ++i)
-                    tap(DOWN_Pin);
-            }
-
-            for (unsigned press = 0; press < 2; ++press) {
-                for (unsigned i = 0; i < 50; ++i)
-                    step(); /* Beyond the simulated start guard. */
-                tap(OK_START_Pin);
-
-                CHECK((control_get_status()->enabled != 0) ==
-                      (group == MANUAL && ((entry == 0 && press == 1) ||
-                                           (entry == 1 && press == 0))));
-                CHECK((app_get_status()->fan_forced_on != 0) ==
-                      (group == MANUAL && entry == 2 && press == 0));
-                CHECK(!profiles_get_status()->active);
-                CHECK((storage_diag_has_run() != 0) ==
-                      (group == DIAG && (entry != 0 || press == 1)));
-                check_service_records(&settings, &slots[0], flash);
-            }
-            if (control_get_status()->enabled)
-                app_toggle_heat_force(host_tick);
-            for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
-                profiles_select_slot(slot);
-                check_profile(&slots[slot]);
-            }
+    for (unsigned item = 0; item < SET_COUNT; ++item) {
+        boot_app();
+        storage_diag_reset();
+        open_setup(tap, item);
+        for (unsigned press = 0; press < 2; ++press) {
+            for (unsigned i = 0; i < 50; ++i)
+                step(); /* Beyond the simulated start guard. */
+            tap(OK_START_Pin);
+            CHECK(!control_get_status()->enabled && !profiles_get_status()->active);
+            CHECK((app_get_status()->fan_forced_on != 0) == (item == SET_MANUAL_FAN && press == 0));
+            CHECK((storage_diag_has_run() != 0) == (item == SET_DIAG && press == 1));
+            check_setup_records(&settings, &slots[0], flash);
+        }
+        if (item == SET_RESET)
+            CHECK(setup_selected(SET_RESET)); /* BACK is what the confirm page offers first. */
+        if (item == SET_BACK)
+            CHECK(setup_selected(SET_UNITS)); /* Out to MAIN MENU and in again. */
+        for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
+            profiles_select_slot(slot);
+            check_profile(&slots[slot]);
         }
     }
 
     boot_app();
-    service_menu();
-    uint8_t first_row[sizeof host_lcd[0]];
-    memcpy(first_row, host_lcd[0], sizeof first_row);
-    for (unsigned i = 0; i < GROUPS; ++i)
-        tap(DOWN_Pin);
-    CHECK_BYTES(host_lcd[0], first_row, sizeof first_row);
-    tap(UP_Pin);
-    tap(OK_START_Pin); /* Factory Reset with BACK selected. */
-    tap(UP_Pin); /* Explicitly select RESET ALL. */
+    open_setup(tap, SET_RESET);
+    tap(OK_START_Pin); /* FACTORY RESET with BACK selected. */
+    tap(UP_Pin);       /* Explicitly select RESET. */
     tap(OK_START_Pin);
     CHECK(host_resets == 1);
     boot_app();
@@ -2204,10 +2120,10 @@ static void service_two_presses(void)
 
 static void reset_through_buttons(settings_save_result_t result)
 {
-    service_menu();
-    tap(UP_Pin); /* Wrap to Factory Reset. */
+    boot_app(); /* Whatever page the last call left, start from MAIN MENU. */
+    open_setup(tap, SET_RESET);
     tap(OK_START_Pin);
-    tap(UP_Pin); /* Select Reset All. */
+    tap(UP_Pin); /* Select RESET. */
     unsigned resets = host_resets;
     button(OK_START_Pin, true);
     CHECK(host_resets == resets + 1);
@@ -2370,21 +2286,172 @@ static void small_flash_shows_not_saved(void)
     CHECK(host_flash_erases == 0 && host_flash_programs == 0);
 }
 
+/* SETUP's value rows: what each reads, its step, the larger step of a held key, its limits and how the limits
+ * show in each unit. Temperature differences convert without the 32 degrees. */
+static int set_units(void) { return settings_get()->display_units_f; }
+static int set_duty(void) { return settings_get()->profile_fan_duty_percent; }
+static int set_case(void) { return settings_get()->case_fan_cj_setpoint_c_x10; }
+static int set_left_gain(void) { return settings_get()->left_gain_x1000; }
+static int set_left_offset(void) { return settings_get()->left_offset_c_x10; }
+static int set_right_gain(void) { return settings_get()->right_gain_x1000; }
+static int set_right_offset(void) { return settings_get()->right_offset_c_x10; }
+static int set_deadband(void) { return settings_get()->control_deadband_c_x10; }
+static int set_graph_temp(void) { return settings_get_graph_temp_scale_extra_percent(); }
+static int set_graph_time(void) { return settings_get_graph_time_scale_extra_percent(); }
+
+typedef struct {
+    unsigned item;
+    int (*read)(void);
+    int step, fast, min, max;
+    const char *shown[2][2]; /* C then F; at the lower limit, then the upper. */
+} setup_value_t;
+
+static const setup_value_t setup_values[] = {
+    {SET_PROFILE_FAN, set_duty, 1, 5, 0, 100, {{"0%", "100%"}, {"0%", "100%"}}},
+    {SET_CASE_FAN, set_case, 5, 4, 200, 700, {{"20.0C", "70.0C"}, {"68.0F", "158.0F"}}},
+    {SET_LEFT_GAIN, set_left_gain, 1, 10, 800, 1200, {{"0.800", "1.200"}, {"0.800", "1.200"}}},
+    {SET_LEFT_OFFSET, set_left_offset, 1, 10, -200, 200, {{"-20.0C", "20.0C"}, {"-36.0F", "36.0F"}}},
+    {SET_RIGHT_GAIN, set_right_gain, 1, 10, 800, 1200, {{"0.800", "1.200"}, {"0.800", "1.200"}}},
+    {SET_RIGHT_OFFSET, set_right_offset, 1, 10, -200, 200, {{"-20.0C", "20.0C"}, {"-36.0F", "36.0F"}}},
+    {SET_DEADBAND, set_deadband, 5, 4, 5, 300, {{"0.5C", "30.0C"}, {"0.9F", "54.0F"}}},
+    {SET_GRAPH_TEMP, set_graph_temp, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
+    {SET_GRAPH_TIME, set_graph_time, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
+};
+
+/* Holds the key until the value reaches limit. Every change is the step or, later, the larger step (the last may be
+ * cut short by the limit), and both are seen when the range allows. */
+static void hold_to(const setup_value_t *value, uint16_t pin, int limit)
+{
+    int direction = limit > value->read() ? 1 : -1;
+    int distance = (limit - value->read()) * direction;
+    int last = value->read();
+    bool small = false, large = false;
+    button(pin, true);
+    for (unsigned i = 0; i < 20000U; ++i) {
+        int now = value->read();
+        if (now != last) {
+            int delta = (now - last) * direction;
+            if (now == limit)
+                CHECK(delta > 0 && delta <= value->step * value->fast);
+            else if (delta == value->step) {
+                CHECK(!large); /* Once fast, it stays fast. */
+                small = true;
+            } else {
+                CHECK(delta == value->step * value->fast);
+                large = true;
+            }
+            last = now;
+        }
+        if (now == limit)
+            break;
+        step();
+    }
+    CHECK(value->read() == limit);
+    if (distance > 14 * value->step)
+        CHECK(small && large);
+    button(pin, false);
+    tap(pin);
+    CHECK(value->read() == limit); /* A press beyond the limit changes nothing. */
+}
+
+static void setup_edits_every_value(void)
+{
+    for (unsigned fahrenheit = 0; fahrenheit < 2; ++fahrenheit) {
+        for (unsigned i = 0; i < sizeof setup_values / sizeof setup_values[0]; ++i) {
+            const setup_value_t *value = &setup_values[i];
+            host_flash_reset_controller();
+            boot_app();
+            settings_set_defaults();
+            settings_set_display_units_f((uint8_t)fahrenheit);
+            app_refresh_settings_display();
+            CHECK(settings_save() != SETTINGS_SAVE_FAILED);
+            boot_app();
+            int before = value->read();
+            open_setup(tap, value->item);
+            unsigned erases = host_flash_erases, programs = host_flash_programs;
+            tap(UP_Pin); /* Not editing: the cursor moves and the value stays. */
+            tap(DOWN_Pin);
+            CHECK(value->read() == before && setup_selected(value->item));
+            tap(OK_START_Pin);
+            CHECK(ui_editing() && side_box(40U, 54U, true) && small_text(111U, 48U, "SAVE", true));
+            tap(UP_Pin);
+            CHECK(value->read() == (before + value->step > value->max ? value->max : before + value->step));
+            hold_to(value, DOWN_Pin, value->min);
+            CHECK(setup_value(setup_page(value->item), value->shown[fahrenheit][0], true));
+            hold_to(value, UP_Pin, value->max);
+            CHECK(setup_value(setup_page(value->item), value->shown[fahrenheit][1], true));
+            CHECK(host_flash_erases == erases && host_flash_programs == programs);
+            tap(OK_START_Pin);
+            CHECK(!ui_editing());
+            check_feedback(SETTINGS_SAVE_WRITTEN);
+            boot_app();
+            CHECK(value->read() == value->max);
+            idle_heat();
+        }
+    }
+}
+
+static void setup_stop_restores_every_value(void)
+{
+    for (unsigned i = 0; i <= sizeof setup_values / sizeof setup_values[0]; ++i) {
+        bool units = i == sizeof setup_values / sizeof setup_values[0];
+        boot_app();
+        settings_data_t before = *settings_get();
+        unsigned erases = host_flash_erases, programs = host_flash_programs;
+        open_setup(tap, units ? SET_UNITS : setup_values[i].item);
+        tap(OK_START_Pin);
+        tap(DOWN_Pin);
+        tap(UP_Pin);
+        tap(units || i != 0 ? UP_Pin : DOWN_Pin);
+        CHECK(memcmp(settings_get(), &before, sizeof before));
+        latch_stop();
+        CHECK(!ui_editing());
+        CHECK_BYTES(settings_get(), &before, sizeof before);
+        CHECK(host_flash_erases == erases && host_flash_programs == programs);
+        acknowledge_stop();
+        CHECK_BYTES(settings_get(), &before, sizeof before);
+    }
+}
+
+static void setup_shows_the_probe_being_calibrated(void)
+{
+    boot_app();
+    open_setup(tap, SET_LEFT_GAIN);
+    CHECK(lcd_text(6, 0, "LEFT NOW 25.0C", false));
+    tap(DOWN_Pin);
+    CHECK(setup_selected(SET_LEFT_OFFSET) && lcd_text(6, 0, "LEFT NOW 25.0C", false));
+    tap(OK_START_Pin);
+    button(DOWN_Pin, true);
+    for (unsigned i = 0; i < 2000U && settings_get()->left_offset_c_x10 > -100; ++i)
+        step();
+    button(DOWN_Pin, false);
+    for (unsigned i = 0; i < 100; ++i)
+        step();
+    char temp[24], expect[24];
+    int shown = app_get_status()->temps.left_display_x10;
+    CHECK(shown < 200);
+    snprintf(temp, sizeof temp, "%d.%dC", shown / 10, shown % 10);
+    snprintf(expect, sizeof expect, "LEFT NOW %s", temp);
+    CHECK(lcd_text(6, 0, expect, false));
+    tap(OK_START_Pin);
+    tap(DOWN_Pin);
+    CHECK(setup_selected(SET_RIGHT_GAIN) && lcd_text(6, 0, "RIGHT NOW 25.0C", false));
+    tap(DOWN_Pin);
+    CHECK(setup_selected(SET_RIGHT_OFFSET) && lcd_text(6, 0, "RIGHT NOW 25.0C", false));
+    tap(DOWN_Pin);
+    CHECK(setup_selected(SET_DEADBAND));
+    for (unsigned x = 0; x < 108; ++x)
+        CHECK(host_lcd[6][x] == 0);
+    idle_heat();
+}
+
 static void idle_diagnostics_prompt(void)
 {
-    static const uint8_t ok_test_eeprom[128] = {
-        0x3e,0x41,0x41,0x41,0x3e,0, 0x7f,0x08,0x14,0x22,0x41,0, 0,0,0,0,0,0,
-        0x01,0x01,0x7f,0x01,0x01,0, 0x7f,0x49,0x49,0x49,0x41,0,
-        0x46,0x49,0x49,0x49,0x31,0, 0x01,0x01,0x7f,0x01,0x01,0, 0,0,0,0,0,0,
-        0x7f,0x49,0x49,0x49,0x41,0, 0x7f,0x49,0x49,0x49,0x41,0,
-        0x7f,0x09,0x09,0x09,0x06,0, 0x7f,0x09,0x19,0x29,0x46,0,
-        0x3e,0x41,0x41,0x41,0x3e,0, 0x7f,0x02,0x04,0x02,0x7f,0
-    };
     boot_app();
-    service_menu();
-    tap(OK_START_Pin); /* Open Diagnostics, the first service item. */
+    open_setup(tap, SET_DIAG);
+    tap(OK_START_Pin);
     CHECK(storage_diag_has_run() == 0U);
-    CHECK_BYTES(host_lcd[6], ok_test_eeprom, sizeof ok_test_eeprom);
+    CHECK(lcd_text(6, 0, "OK TEST EEPROM", false));
 }
 
 int main(void)
@@ -2422,11 +2489,13 @@ int main(void)
     failed |= test_case("POINT and unchanged TEMP or TIME never create a flash record", editor_no_record_on_unchanged_leave);
     failed |= test_case("unchanged TEMP and TIME retry a failed profile save", editor_retry_failed_save);
     failed |= test_case("editor save points write one record and survive reboot", profile_save_buttons);
-    failed |= test_case("editor refuses saves and rolls back on service entry", editor_service);
-    failed |= test_case("service shortcut cancels POINT and TIME even with OK held", editor_cancel_point_and_time);
-    failed |= test_case("service from editor requires OK release", editor_service_requires_ok_release);
+    failed |= test_case("editor refuses saves and rolls back on a stop", editor_stop);
+    failed |= test_case("a stop cancels POINT and TIME, and the acknowledging OK saves nothing", editor_cancel_point_and_time);
     failed |= test_case("EDIT reopens at the first point", editor_reopens_at_first_point);
-    failed |= test_case("service pages preserve records and expose existing OK actions", service_two_presses);
+    failed |= test_case("SETUP rows preserve records and only their own OK action acts", setup_two_presses);
+    failed |= test_case("SETUP edits every value in steps, within its limits, in either unit", setup_edits_every_value);
+    failed |= test_case("a stop restores the SETUP value being edited", setup_stop_restores_every_value);
+    failed |= test_case("SETUP shows the temperature of the probe being calibrated", setup_shows_the_probe_being_calibrated);
     failed |= test_case("curve edits clamp to whole degrees 1 through 260", editor_curve_limits);
     failed |= test_case("curve marker tracks point zero, temperature and the last point", editor_curve_pixels);
     failed |= test_case("step marker follows time changes and temperature uses display units", editor_step_pixels);
@@ -2435,13 +2504,12 @@ int main(void)
     failed |= test_case("manual target moves both ways, persists and is used by START HOLD", manual_target);
     failed |= test_case("MAN HOLD idle buttons and the next OK in every selection", manual_buttons);
     failed |= test_case("bake editor steps, repeats, clamps, saves on OK and reports failure", bake_edit);
-    failed |= test_case("bake edit reverts on service entry, service exit and latched stop", bake_edit_cancel);
+    failed |= test_case("a latched stop reverts the timer being edited", bake_edit_cancel);
     failed |= test_case("UP clears SAV and NOT SAVED", up_clears_feedback);
     failed |= test_case("DOWN clears SAV and NOT SAVED", down_clears_feedback);
     failed |= test_case("failed save guards RUN and stop screen clears feedback", stop_clears_save_feedback);
     failed |= test_case("holding UP in UNITS saves only on OK", units_hold_saves_on_confirm);
-    failed |= test_case("leaving UNITS via the service combo restores the entry value", units_combo_restores);
-    failed |= test_case("leaving manual target via the service combo restores it before a later save", manual_combo_restores);
+    failed |= test_case("a stop restores the setpoint being edited before a later save", manual_stop_restores);
     failed |= test_case("a latched stop restores unconfirmed units before acknowledgement", units_stop_restores);
     failed |= test_case("factory reset boot feedback and safe next OK", factory_reset_feedback);
     failed |= test_case("factory reset reports failure when only the profile write fails", factory_reset_profile_save_failure);

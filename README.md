@@ -35,7 +35,12 @@ firmware; see NOTICE and LICENSE.
 - MAIN MENU lists ABOUT, SETUP, BAKE/MANUAL MODE, SELECT PROFILE and RUN REFLOW PROFILE, with the selected
   profile's name and the oven temperature below. UP/DOWN moves the cursor and OK takes the row. The cursor
   starts on SELECT PROFILE and returns there after a run, ABORT, an acknowledged stop and a serial stop. ABOUT
-  has no screen yet. SETUP opens the service menu and BAKE/MANUAL MODE the manual hold.
+  has no screen yet. BAKE/MANUAL MODE is the manual hold.
+- SETUP is one scrolling list: UNITS, PROFILE FAN duty, CASE FAN temperature, LEFT GAIN, LEFT OFFSET, RIGHT GAIN,
+  RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, GRAPH TIME scale, MANUAL FAN, DIAGNOSTICS, FACTORY RESET and BACK.
+  OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL
+  FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature. DIAGNOSTICS has
+  the raw readings and the EEPROM test, and FACTORY RESET asks first.
 - SELECT PROFILE graphs one profile at a time. UP/DOWN goes through the built-ins and all eight custom slots;
   looking at a profile selects nothing. OK chooses a built-in. On a custom slot OK offers USE, EDIT and BACK.
   The choice is saved and restored at the next power-on. UNTESTED marks a built-in here and on MAIN MENU.
@@ -44,7 +49,7 @@ firmware; see NOTICE and LICENSE.
   POINT, TEMP or TIME. While entered, UP/DOWN changes the value. Leaving a changed TEMP or TIME saves.
   ADD inserts a 30 s step with the selected target and selects it. DELETE removes the selected step.
   Both save immediately and respect the one-to-eight-step limits. CURVE profiles offer POINT, TEMP and BACK
-  and keep their 10 s spacing. A stop or the UP+DOWN service shortcut cancels the value currently being edited.
+  and keep their 10 s spacing. A stop cancels the value currently being edited.
 - The eight custom profiles share two flash pages at 0x0801F800 and 0x0801FC00. NOT SAVED means the edit
   remains available for the session. Factory reset restores all eight custom profiles and selects SAC305.
   The LCD displays profile names in capitals.
