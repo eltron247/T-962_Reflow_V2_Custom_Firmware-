@@ -4,6 +4,7 @@
 #include "faults.h"
 #include "heat_model.h"
 #include "serial_log.h"
+#include "tune.h"
 #include "ui.h"
 #include <stdio.h>
 #include <string.h>
@@ -24,6 +25,7 @@ static const char *const help[] = {
     "# list settings\n",
     "# select profile <id>\n",
     "# reflow\n",
+    "# tune\n",
     "# bake <C> [seconds]\n",
     "# stop\n",
     "# quiet\n",
@@ -82,7 +84,7 @@ static union {
     profile_t slots[PROFILE_CUSTOM_SLOTS];
     settings_data_t settings;
 } snapshot;
-static enum { NO_DATA, ONE_LINE, PROFILES, SETTINGS, DUMP, EXPORT, BACKUP, EEPROM } reply;
+static enum { NO_DATA, ONE_LINE, PROFILES, SETTINGS, DUMP, EXPORT, BACKUP, EEPROM, TUNE } reply;
 static unsigned next_line, export_slot;
 typedef enum { WRITE_NONE, WRITE_SELECT, WRITE_SETTING, WRITE_SLOT, WRITE_MODEL } write_kind_t;
 static write_kind_t write_kind;
@@ -174,16 +176,22 @@ static void millionths(char out[16], uint32_t value)
     snprintf(out, 16, "%lu.%06lu", (unsigned long)(value / 1000000U), (unsigned long)(value % 1000000U));
 }
 
-static void format_model(void)
+void commands_format_model(char *out, size_t size, const char *prefix, const uint32_t *model, const char *suffix)
 {
-    const uint32_t *model = settings_get_heat_model();
     char value[HEAT_CONSTANTS][16];
 
     for (unsigned i = 0U; i < HEAT_CONSTANTS; ++i)
         millionths(value[i], model[i]);
-    snprintf(line, sizeof line, "# model element %s probe %s rate %s loss %s convected %s %s\n",
-             value[0], value[1], value[2], value[3], value[4],
-             memcmp(model, settings_default_heat_model(), HEAT_CONSTANTS * sizeof *model) ? "stored" : "default");
+    snprintf(out, size, "%s model element %s probe %s rate %s loss %s convected %s%s",
+             prefix, value[0], value[1], value[2], value[3], value[4], suffix);
+}
+
+static void format_model(void)
+{
+    const uint32_t *model = settings_get_heat_model();
+    bool stored = memcmp(model, settings_default_heat_model(), HEAT_CONSTANTS * sizeof *model) != 0;
+
+    commands_format_model(line, sizeof line, "#", model, stored ? " stored\n" : " default\n");
 }
 
 /* Five decimals with up to six places each, one space apart. */
@@ -246,7 +254,7 @@ static void format_values(void)
              drift < 0 ? "-" : "", drift_size / 100U, drift_size % 100U,
              (unsigned long)(still->longest_ms / 1000U), (unsigned long)(still->longest_ms / 100U % 10U),
              (unsigned long)(still->most_heat_ms / 1000U), (unsigned long)(still->most_heat_ms / 100U % 10U),
-             profile->active ? "REFLOW" : bake ? "BAKE" : "STANDBY",
+             profile->active ? "REFLOW" : app->tuning ? "TUNE" : bake ? "BAKE" : "STANDBY",
              stop_cause_name(stop->cause), stop->cause ? " " : "",
              stop->cause ? stop_side_name(stop->side) : "");
 }
@@ -391,6 +399,8 @@ static bool prepare_line(void)
             format_steps(profile, slot);
         return true;
     }
+    case TUNE:
+        return tune_report(line, sizeof line);
     case ONE_LINE:
     case EEPROM:
     case NO_DATA:
@@ -566,6 +576,7 @@ static storage_save_result_t save_change(void)
         if (result == STORAGE_SAVE_FAILED) {
             (void)settings_set_heat_model(previous);
         } else {
+            tune_cancel(); /* A fit still running must not replace what was just set. */
             format_model();
             reply = ONE_LINE;
             prepared = true;
@@ -634,10 +645,13 @@ static unsigned parse_whole(const char **cursor, unsigned max)
     return value;
 }
 
-static void start_command(bool reflow)
+typedef enum { START_BAKE, START_REFLOW, START_TUNE } start_t;
+
+static void start_command(start_t start)
 {
+    bool reflow = start == START_REFLOW;
     unsigned target = 0, seconds = 0;
-    if (!reflow) {
+    if (start == START_BAKE) {
         const char *p = line + 5U;
         target = parse_whole(&p, 260U);
         bool timed = *p == ' ';
@@ -674,7 +688,13 @@ static void start_command(bool reflow)
         reply_end = "# error: invalid right probe\n";
     else {
         uint32_t now = HAL_GetTick();
-        if (reflow) {
+        if (start == START_TUNE) {
+            if (!app_start_tune(now)) {
+                reply_end = "# error: too hot\n"; /* Every other reason was refused above. */
+                return;
+            }
+            strcpy(line, "# tune\n");
+        } else if (reflow) {
             app_start_profile(now);
             snprintf(line, sizeof line, "# reflow %s\n", profiles_get_profile()->name);
         } else {
@@ -764,9 +784,11 @@ static void dispatch(void)
         if (!slot_command(line + (steps || name ? 13U : 15U), steps, name))
             reply_end = "# error: invalid slot data\n";
     } else if (!strcmp(line, "reflow")) {
-        start_command(true);
+        start_command(START_REFLOW);
+    } else if (!strcmp(line, "tune")) {
+        start_command(START_TUNE);
     } else if (!strncmp(line, "bake ", 5U)) {
-        start_command(false);
+        start_command(START_BAKE);
     } else if (!strcmp(line, "backup")) {
         for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i)
             snapshot.slots[i] = *profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
@@ -826,6 +848,15 @@ void commands_task(bool eeprom_time, uint32_t flash_deadline)
             reply_end = NULL;
             reply = NO_DATA;
         }
+        return;
+    }
+
+    /* The report of a finished fit goes out when no command is being read or answered. */
+    if (tune_report_pending() && !serial_rx_pending() && !reader.length && reader.state == LINE_OK) {
+        reply = TUNE;
+        next_line = 0;
+        prepared = false;
+        reply_end = "# ok\n";
         return;
     }
 

@@ -25,8 +25,14 @@ typedef struct { float te, ts, rate, loss, fan_loss, kw, tw, convected; } oven_t
 
 static bool plausible(const oven_t *oven) { return oven->te >= 20.0f && oven->ts >= 1.0f && oven->ts <= 16.1f; }
 
+/* An oven whose sides differ in more than heat: the right probe also sees the elements. */
+typedef struct { float te, convected, loss, rate, lag[2], air, element, fan_loss, fan_cut[2], fan_speed, fan_tau,
+                 flat, wall, error[2]; } view_t;
+
 typedef struct
 {
+    const view_t *view; /* Instead of oven. */
+    float walls, fan_state;
     const oven_t *oven;
     float ratio;    /* The right side's heat over the left's. */
     float mains;    /* Share of full heating power. */
@@ -34,6 +40,7 @@ typedef struct
     unsigned noise;
     float hottest;  /* The hotter side's chamber so far. */
     int code[2];    /* -1: follow the probe. Anything else is what the input is stuck at. */
+    float gain[2];  /* The share of the probe's rise that the input reads: 1 is healthy. */
 } plant_t;
 
 static uint16_t plant_cj_code(void)
@@ -51,7 +58,10 @@ static uint16_t plant_code(plant_t *p, int side)
         return (uint16_t)p->code[side];
     p->noise = p->noise * 1103515245U + 12345U;
     float noise = (((p->noise >> 16) & 0x7fffU) / 32768.0f - 0.5f) * 0.2f;
-    float code = roundf((p->probe[side] + noise - AMBIENT_C) / CODE_C);
+    float rise = p->probe[side] - AMBIENT_C;
+    if (p->view && side == 0)
+        rise = rise > p->view->flat ? rise - p->view->flat : 0.0f;
+    float code = roundf((rise * p->gain[side] + noise) / CODE_C);
     return code < 0.0f ? 0U : code > 4094.0f ? 4094U : (uint16_t)code;
 }
 
@@ -65,14 +75,48 @@ static void plant_reset(plant_t *p, const oven_t *oven, float ratio, float mains
 {
     *p = (plant_t){.oven = oven, .ratio = ratio, .mains = mains, .element = ELEMENT_START,
                    .chamber = {AMBIENT_C, AMBIENT_C}, .probe = {AMBIENT_C, AMBIENT_C}, .noise = 1,
-                   .hottest = AMBIENT_C, .code = {-1, -1}};
+                   .hottest = AMBIENT_C, .code = {-1, -1}, .gain = {1.0f, 1.0f}};
     host_adc[6] = plant_cj_code();
     plant_sample(p);
 }
 
 /* The oven for 250 ms with these outputs. */
+static void view_advance(plant_t *p, bool heat_on, bool fan_on)
+{
+    const view_t *o = p->view;
+    const float cold = ELEMENT_START * ELEMENT_START * ELEMENT_START * ELEMENT_START;
+    const float full = (1.0f - cold) * (1.0f - o->convected) + o->convected * (1.0f - ELEMENT_START);
+    const float dt = 0.0625f;
+
+    for (int step = 0; step < 4; ++step) {
+        float x = p->element;
+        float output = ((x * x * x * x - cold) * (1.0f - o->convected) + o->convected * (x - ELEMENT_START)) / full;
+        p->element += dt * ((heat_on ? p->mains : 0.0f) - output) / o->te;
+        if (p->element < ELEMENT_START)
+            p->element = ELEMENT_START;
+        p->fan_state += dt * ((fan_on ? 1.0f : 0.0f) - p->fan_state) / o->fan_tau;
+        float air = p->chamber[0] - AMBIENT_C;
+        air += dt * (o->rate * output - (o->loss + p->fan_state * o->fan_loss) * air - o->wall * (air - p->walls));
+        p->walls += dt * (air - p->walls) / 150.0f;
+        p->chamber[0] = AMBIENT_C + air;
+        float seen[2] = {air, o->air * air + o->element * output};
+        for (int side = 0; side < 2; ++side) {
+            float probe = p->probe[side] - AMBIENT_C;
+            probe += dt * (seen[side] * (1.0f - p->fan_state * o->fan_cut[side]) - probe) *
+                     (1.0f + p->fan_state * o->fan_speed) / o->lag[side];
+            p->probe[side] = AMBIENT_C + probe;
+            if (p->probe[side] > p->hottest)
+                p->hottest = p->probe[side];
+        }
+    }
+}
+
 static void plant_advance(plant_t *p, bool heat_on, bool fan_on)
 {
+    if (p->view) {
+        view_advance(p, heat_on, fan_on);
+        return;
+    }
     const oven_t *o = p->oven;
     const float cold = ELEMENT_START * ELEMENT_START * ELEMENT_START * ELEMENT_START;
     const float full = (1.0f - cold) * (1.0f - o->convected) + o->convected * (1.0f - ELEMENT_START);

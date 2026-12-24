@@ -45,6 +45,9 @@ void safety_factory_reset(void);
 void supervisor_begin_run(uint32_t now, int16_t target, uint32_t bake_ms);
 void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms,
                               int16_t peak_target);
+/* A tuning run stops at this long after its start whatever it is doing. A requirement time. */
+#define SUPERVISOR_TUNE_MS 720000U
+void supervisor_begin_tune(uint32_t now, int16_t target);
 void supervisor_set_profile_paused(uint32_t now, bool paused);
 void supervisor_end_run(void);
 bool supervisor_step(uint32_t now, const supervisor_cycle_t *cycle);

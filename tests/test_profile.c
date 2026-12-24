@@ -152,6 +152,13 @@ static void peak_recovery_completes(void) { check_missing_peak_sample(1770, true
 static void peak_recovery_stops(void) { check_missing_peak_sample(1700, true, STOP_CANNOT_FOLLOW); }
 static void peak_probes_stay_bad(void) { check_missing_peak_sample(1770, false, STOP_PROBE); }
 
+/* The profile module with its clock running: preheat is the application's to end. */
+static void clock_start(uint32_t now, int16_t temp_c_x10)
+{
+    profiles_start(now, temp_c_x10);
+    profiles_end_preheat(now);
+}
+
 static void curve_arithmetic(void)
 {
     static const profile_step_t steps[] = {{1200, 20000}, {1800, 15000}, {1800, 5000}, {1300, 10000}};
@@ -160,7 +167,7 @@ static void curve_arithmetic(void)
     const profile_t *curve = profiles_get_profile();
     const profile_status_t *profile = profiles_get_status();
     uint32_t start = UINT32_MAX - 2000U;
-    profiles_start(start, 800);
+    clock_start(start, 800);
     CHECK(profile->current_target_c_x10 == 800 && profile->aim_c_x10 == 960);
     CHECK(profiles_get_curve_target_c_x10(curve, 0, 950) == 950);
     CHECK(profiles_get_curve_target_c_x10(curve, 10000, 800) == 1000);
@@ -184,10 +191,10 @@ static void curve_arithmetic(void)
 
     static const profile_step_t final_peak[] = {{1500, 5000}};
     select_steps(final_peak, 1);
-    profiles_start(0, 1000);
+    clock_start(0, 1000);
     profiles_update(5000, 1, 1100);
     CHECK(profile->completed && !profile->cannot_follow);
-    profiles_start(0, 1000);
+    clock_start(0, 1000);
     profiles_update(5000, 1, 1099);
     CHECK(!profile->completed && profile->cannot_follow && !profile->heat_allowed);
 }
@@ -198,7 +205,7 @@ static void exact_peak_sample(void)
     profiles_init();
     select_steps(steps, 2);
     const profile_status_t *profile = profiles_get_status();
-    profiles_start(0, 1700);
+    clock_start(0, 1700);
     profiles_update(4750, 1, 1749);
     CHECK(!profile->cannot_follow);
     profiles_update(5000, 1, 1749);
@@ -211,7 +218,7 @@ static void lowtemp_clock(void)
 {
     profiles_init();
     profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
-    profiles_start(0, 1300);
+    clock_start(0, 1300);
     const profile_status_t *profile = profiles_get_status();
     profiles_update(0, 1, 1000);
     CHECK(!profiles_can_pause(0));
@@ -234,7 +241,7 @@ static void lowtemp_clock(void)
 static void high_peak_wait_limit(void)
 {
     profiles_init();
-    profiles_start(0, 1600); /* SAC305 starts by falling toward 120 C. */
+    clock_start(0, 1600); /* SAC305 starts by falling toward 120 C. */
     const profile_status_t *profile = profiles_get_status();
     profiles_update(0, 1, 1300);
     profiles_update(20000, 1, 1300);
@@ -805,13 +812,13 @@ static void independent_deadline(void)
     /* Repeated starts and an engine claiming heat is disabled cannot extend the bound. */
     supervisor_begin_profile(5000, 1100, 3000000, 1100);
     supervisor_begin_run(7000, 1100, 0);
-    CHECK(!supervisor_step(151022, &cycle) && supervisor_stop()->cause == STOP_NONE);
-    CHECK(!supervisor_step(151023, &cycle) && supervisor_stop()->cause == STOP_TIME);
+    CHECK(!supervisor_step(181022, &cycle) && supervisor_stop()->cause == STOP_NONE);
+    CHECK(!supervisor_step(181023, &cycle) && supervisor_stop()->cause == STOP_TIME);
 
     supervisor_init(0);
     supervisor_begin_profile(0, 1000, UINT32_MAX, 1000);
-    CHECK(!supervisor_step(4919999, &cycle) && supervisor_stop()->cause == STOP_NONE);
-    CHECK(!supervisor_step(4920000, &cycle) && supervisor_stop()->cause == STOP_TIME);
+    CHECK(!supervisor_step(4949999, &cycle) && supervisor_stop()->cause == STOP_NONE);
+    CHECK(!supervisor_step(4950000, &cycle) && supervisor_stop()->cause == STOP_TIME);
 }
 
 static void engine_cannot_extend_deadline(void)
@@ -824,10 +831,10 @@ static void engine_cannot_extend_deadline(void)
     cycles(8);
     int16_t temp = app_get_status()->temps.oven_avg_c_x10;
     ((profile_t *)profiles_get_profile())->values[1] = 600U; /* Corrupt the engine duration. */
-    profiles_start(host_tick, temp);
+    clock_start(host_tick, temp);
     profiles_toggle_pause(host_tick); /* No button action reached the supervisor. */
     CHECK(profiles_get_status()->paused);
-    cycles(491);
+    cycles(491 + PROFILE_PREHEAT_MAX_MS / 250);
     CHECK(supervisor_stop()->cause == STOP_NONE);
     cycles(1);
     CHECK(supervisor_stop()->cause == STOP_TIME);
@@ -953,7 +960,7 @@ static void curve_matches_steps(void)
     readings(250);
     app_init();
     select_steps(steps, 3U);
-    profiles_start(0U, 250);
+    clock_start(0U, 250);
     for (unsigned i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
         /* A low sample below the wait threshold stalls both clocks.
          * At the peak, the 60 C readings trigger CANNOT FOLLOW. */
@@ -968,7 +975,7 @@ static void curve_matches_steps(void)
     CHECK(profiles_get_total_duration_ms(profiles_get_profile()) == 30000U);
     CHECK(profiles_segment_count(profiles_get_profile()) == 3U);
     CHECK(profiles_segment(profiles_get_profile(), 3U).duration_ms == 0U);
-    profiles_start(0U, 250);
+    clock_start(0U, 250);
     bool paused = false, waited = false;
     for (unsigned i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
         if (i == 8U || i == 12U)
@@ -1769,6 +1776,7 @@ static void cooldown_markers(void)
 
 int main(void)
 {
+    host_preheat_off = 1; /* These cases time things from the profile's clock; preheat has its own. */
     int failed = test_case("P-1 slow oven stays on schedule and cuts heat at the peak", slow_peak);
     failed |= test_case("P-1 missed peak latches, displays, logs and acknowledges cannot follow", missed_peak);
     failed |= test_case("warm start, interpolation, boundaries, look-ahead and peak hold", curve_arithmetic);

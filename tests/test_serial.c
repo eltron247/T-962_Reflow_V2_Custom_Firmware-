@@ -480,7 +480,7 @@ static void custom_profile_start_names(void)
 #define RX_ERRORS (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
 static const char help_reply[] =
     "# help ?\n# about\n# values\n# list profiles\n# list settings\n"
-    "# select profile <id>\n# reflow\n# bake <C> [seconds]\n# stop\n# quiet\n"
+    "# select profile <id>\n# reflow\n# tune\n# bake <C> [seconds]\n# stop\n# quiet\n"
     "# setting <id> <value>\n# dump profile <id>\n# export profile <id>\n"
     "# import profile <slot> t,t,...\n# import steps <slot> t/s,t/s,...\n"
     "# name profile <slot> <text>\n"
@@ -2736,6 +2736,7 @@ static void serial_screen_change_restarts_start_guard(void)
 
 int main(void)
 {
+    host_preheat_off = 1; /* These cases time things from the profile's clock; preheat has its own. */
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
     failed |= test_case("stalled TX preserves control cycles, outputs, feeds and whole lines", run_stalled);
     failed |= test_case("a full TX ring retains the original and replacement stop and ack", replacement);

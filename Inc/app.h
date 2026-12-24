@@ -4,6 +4,7 @@
 #include "main.h"
 #include "profiles.h"
 #include "settings.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 #define APP_RUN_TRACE_MAX_SAMPLES 160U
@@ -77,6 +78,7 @@ typedef struct
     uint8_t control_heat_request;
     uint8_t control_fan_request;
     uint8_t bake_warming_up;
+    uint8_t tuning; /* A tuning run is active. */
     uint16_t bake_remaining_s;
     int16_t control_target_display_x10;
     int16_t control_temp_display_x10;
@@ -105,6 +107,8 @@ void app_toggle_display_units(void);
 void app_toggle_heat_force(uint32_t now_ms);
 void app_start_hold(uint32_t now_ms, int16_t target_override_c_x10, uint32_t duration_ms);
 void app_stop_hold(uint32_t now_ms);
+/* Starts a tuning run, or returns false: a run is active, a stop is latched or a side is not cool. */
+bool app_start_tune(uint32_t now_ms);
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10);
 void app_adjust_deadband_c_x10(int16_t delta_c_x10);
 void app_adjust_cool_margin_c_x10(int16_t delta_c_x10);

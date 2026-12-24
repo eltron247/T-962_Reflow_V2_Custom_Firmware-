@@ -43,6 +43,8 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
 /* The readings have disagreed with the heat applied for longer than any real oven explains. */
 bool heat_model_lost(void);
 const heat_state_t *heat_model_state(void);
+/* The chamber rise the elements are giving now, before losses, C/s. */
+float heat_model_element_rise(void);
 
 /* Turns power into whole on and off periods of at least one second, carrying the remainder forward. */
 bool heat_modulate(float power);

@@ -114,6 +114,8 @@ firmware; see NOTICE and LICENSE.
   interrupts coalesced during flash busy. These timings still need board measurement.
 - `model` lists the heater model's five constants. `model <element s> <probe s> <rate> <loss> <convected>`
   replaces them all at once, and `model default` restores the built-in ones. See docs/CONTROL_STRATEGY.md.
+- `tune` runs the oven through a heating and cooling sequence of about 8 minutes, fits those constants and saves
+  them. It needs a cold oven (both sides under 40 °C) and can be ended with `stop`. See docs/CONTROL_STRATEGY.md.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 

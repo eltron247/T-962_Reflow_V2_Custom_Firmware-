@@ -52,7 +52,7 @@ build-freeze/%.o: %.c
 build-freeze/%.o: %.s
 	@mkdir -p $(@D)
 	$(CROSS)gcc $(CPU) -c $< -o $@
-HOST_LDFLAGS = -Wl,--wrap=heat_model_lost
+HOST_LDFLAGS = -Wl,--wrap=heat_model_lost -Wl,--wrap=control_preheated
 build/host/test_freeze_check: private HOST_TEST_FLAGS = -DFREEZE_CHECK
 build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)

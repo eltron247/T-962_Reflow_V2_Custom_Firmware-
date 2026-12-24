@@ -149,7 +149,12 @@ void supervisor_begin_profile(uint32_t now, int16_t target, uint32_t length_ms,
         length_ms = MAX_PROFILE_MS;
     if (target > peak_target)
         target = peak_target;
-    begin_run(now, target, true, length_ms + PROFILE_WAIT_MAX_MS, peak_target);
+    begin_run(now, target, true, length_ms + PROFILE_WAIT_MAX_MS + PROFILE_PREHEAT_MAX_MS, peak_target);
+}
+
+void supervisor_begin_tune(uint32_t now, int16_t target)
+{
+    begin_run(now, target, false, SUPERVISOR_TUNE_MS, target);
 }
 
 /* Only application button transitions reach this API. The cycle engine

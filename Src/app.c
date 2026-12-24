@@ -7,6 +7,7 @@
 #include "sensors.h"
 #include "settings.h"
 #include "temps.h"
+#include "tune.h"
 #include "supervisor.h"
 #include "serial_log.h"
 #include "storage.h"
@@ -49,6 +50,15 @@ static uint32_t g_run_trace_cross_last_ms;
 static int16_t g_run_trace_cross_last_temp_c_x10;
 static uint32_t g_bake_duration_ms;
 static uint32_t g_bake_start_ms;
+
+/* The run is over, however it ended. Only a finished sequence is fitted. */
+static void app_end_tune(void)
+{
+    if (g_app.tuning == 0U)
+        return;
+    g_app.tuning = 0U;
+    tune_end();
+}
 
 static void app_clear_bake(void)
 {
@@ -241,7 +251,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         heat_on = control->heat_request;
         fan_on = control->fan_request;
 
-        if (fan_on != 0U)
+        if (fan_on != 0U && g_app.tuning == 0U)
         {
             int16_t fan_forbidden_ceiling_c_x10 = (int16_t)(control->target_c_x10 + control->deadband_c_x10);
 
@@ -295,6 +305,8 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
         supervisor_end_run();
         control_set_enabled(0U);
         app_clear_bake();
+        tune_cancel(); /* A stopped run is not fitted. */
+        g_app.tuning = 0U;
         app_run_trace_finish(now_ms, 0U);
         g_run_summary_cooling = 0U;
         g_app.fan_forced_on = 0U;
@@ -464,15 +476,21 @@ static void app_update_temperature_snapshot(void)
     uint32_t now_ms = HAL_GetTick();
     const profile_status_t *profile = profiles_get_status();
     was_active = profile->active;
+    uint8_t preheating = profile->preheating;
+    if (preheating && !profile->paused && control_preheated(profiles_first_rise_c_s()))
+        profiles_end_preheat(now_ms);
     profiles_update(now_ms, g_app.temps.oven_avg_valid, g_app.temps.oven_avg_c_x10);
+    /* The trace, the graph and the summary start with the profile's clock. */
+    if (preheating && !profile->preheating)
+        g_run_trace_start_ms = g_run_last_control_ms = g_run_trace_cross_last_ms = now_ms;
     bool average_valid = g_app.temps.oven_avg_valid && cycle.cj_valid;
     bool summary_valid = average_valid && !cycle.cj_hot;
-    if (was_active && g_run_trace_active)
+    if (was_active && g_run_trace_active && !profile->preheating)
     {
         app_live_sample(now_ms, profile, average_valid);
         app_run_summary_sample(now_ms, summary_valid);
     }
-    if (was_active)
+    if (was_active && !profile->preheating)
     {
         if (average_valid)
             app_run_trace_update_target_hits(now_ms, profile, g_app.temps.oven_avg_c_x10);
@@ -520,6 +538,11 @@ static void app_update_temperature_snapshot(void)
     }
     if (bake_finished && !g_app.fault_critical)
         ui_run_finished(true);
+    if (g_app.tuning && tune_sequence_done() && !g_app.fault_critical)
+    {
+        app_stop_hold(now_ms);
+        ui_run_finished(true);
+    }
 }
 
 void app_init(void)
@@ -554,6 +577,9 @@ void app_task(uint32_t now_ms)
     {
         g_last_temp_update_ms = now_ms;
         app_update_temperature_snapshot();
+        /* The fit uses a bounded slice of the cycle, only while no run can heat. */
+        if (!profiles_get_status()->active && !control_get_status()->enabled)
+            tune_fit_task(!ui_editing() && supervisor_stop()->cause == STOP_NONE);
     }
 
     ui_task(HAL_GetTick());
@@ -626,10 +652,29 @@ void app_stop_hold(uint32_t now_ms)
     app_heat_off();
     supervisor_end_run();
     control_set_enabled(0U);
+    app_end_tune();
     g_app.control_enabled = g_app.control_heat_request = g_app.control_fan_request = 0U;
     app_clear_bake();
     refresh_display_values();
     serial_log_mode_update(now_ms);
+}
+
+bool app_start_tune(uint32_t now_ms)
+{
+    const app_temps_t *temps = &g_app.temps;
+
+    /* The command has already refused a bad probe or cold junction. */
+    if (profiles_get_status()->active || control_get_status()->enabled ||
+        supervisor_stop()->cause != STOP_NONE || temps->left_c_x10 >= TUNE_START_MAX_C_X10 || temps->right_c_x10 >= TUNE_START_MAX_C_X10)
+        return false;
+    tune_begin();
+    control_start_tune();
+    g_app.control_enabled = g_app.tuning = 1U;
+    g_run_summary_cooling = 0U;
+    supervisor_begin_tune(now_ms, TUNE_TARGET_C_X10);
+    refresh_display_values();
+    serial_log_mode_update(now_ms);
+    return true;
 }
 
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10)
@@ -744,9 +789,12 @@ void app_start_profile(uint32_t now_ms)
     control_set_enabled(0U);
     supervisor_end_run();
     app_clear_bake();
+    g_app.tuning = 0U; /* An unfinished tune is dropped. */
     const profile_t *profile = profiles_get_profile();
     int16_t peak_target = profiles_get_highest_target_c_x10(profile);
     profiles_start(now_ms, start_c_x10);
+    if (control_preheated(profiles_first_rise_c_s()))
+        profiles_end_preheat(now_ms); /* With the elements already hot, the clock starts now. */
     app_run_trace_start(now_ms, start_c_x10, peak_target);
     supervisor_begin_profile(now_ms, profiles_get_status()->aim_c_x10,
                              profiles_get_total_duration_ms(profile), peak_target);
@@ -808,6 +856,8 @@ settings_save_result_t app_factory_reset(void)
     supervisor_end_run();
     control_set_enabled(0U);
     app_clear_bake();
+    tune_cancel();
+    g_app.tuning = 0U;
     g_app.fan_forced_on = 0U;
     app_run_trace_clear();
 

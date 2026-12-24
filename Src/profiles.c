@@ -316,12 +316,29 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
     if (g_wait_limit_c_x10 > PROFILE_MAX_WAIT_TEMP_C_X10)
         g_wait_limit_c_x10 = PROFILE_MAX_WAIT_TEMP_C_X10;
     update_setpoint(0U);
+    g_status.preheating = profiles_segment(g_selected, 0U).target_c_x10 > start_c_x10;
+}
+
+float profiles_first_rise_c_s(void)
+{
+    profile_step_t first = profiles_segment(g_selected, 0U);
+    return (float)(first.target_c_x10 - g_status.start_c_x10) * 100.0f / (float)first.duration_ms;
+}
+
+void profiles_end_preheat(uint32_t now_ms)
+{
+    if (!g_status.preheating)
+        return;
+    g_status.preheating = 0U;
+    g_profile_start_ms = g_last_clock_ms = now_ms;
+    g_paused_ms = 0U;
 }
 
 void profiles_abort(void)
 {
     g_status.active = 0U;
     g_status.paused = 0U;
+    g_status.preheating = 0U;
     g_status.heat_allowed = 0U;
     g_status.cannot_follow = 0U;
 }
@@ -347,7 +364,7 @@ uint8_t profiles_can_pause(uint32_t now_ms)
 {
     if (!g_status.active || g_status.paused)
         return 0U;
-    uint32_t elapsed_ms = now_ms - g_profile_start_ms - g_paused_ms -
+    uint32_t elapsed_ms = g_status.preheating ? 0U : now_ms - g_profile_start_ms - g_paused_ms -
                           g_wait_ms - wait_since_last_clock(now_ms);
     return elapsed_ms < g_total_ms &&
            curve_point(g_selected, elapsed_ms, g_status.start_c_x10).target_c_x10 < g_wait_limit_c_x10;
@@ -363,7 +380,8 @@ void profiles_toggle_pause(uint32_t now_ms)
     }
     else if (profiles_can_pause(now_ms))
     {
-        update_setpoint(advance_clock(now_ms));
+        if (!g_status.preheating)
+            update_setpoint(advance_clock(now_ms));
         g_pause_start_ms = now_ms;
         g_status.paused = 1U;
         g_waiting = 0U;
@@ -374,6 +392,13 @@ void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_tem
 {
     if (!g_status.active || g_status.paused)
         return;
+
+    if (g_status.preheating)
+    {
+        if (now_ms - g_profile_start_ms - g_paused_ms < PROFILE_PREHEAT_MAX_MS)
+            return; /* The setpoint stays at the start of the curve. */
+        profiles_end_preheat(now_ms);
+    }
 
     uint32_t elapsed_ms = advance_clock(now_ms);
     update_setpoint(elapsed_ms < g_total_ms ? elapsed_ms : g_total_ms);

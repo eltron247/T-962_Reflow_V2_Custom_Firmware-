@@ -1848,7 +1848,7 @@ static void UI_Render(void)
       break;
 
     case UI_PAGE_RUN:
-      FormatHeaderLine(line, "MAN HOLD", status);
+      FormatHeaderLine(line, status->tuning ? "AUTO TUNE" : "MAN HOLD", status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
       FormatManualPvTargetLine(line, status);
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, line);
@@ -1856,10 +1856,10 @@ static void UI_Render(void)
       if ((status->control_enabled != 0U) || (status->heat_output_on != 0U))
       {
         g_ui.run_item = (uint8_t)UI_RUN_ITEM_START;
-        FormatActionLine(line, "STOP HOLD", 1U);
+        FormatActionLine(line, status->tuning ? "STOP TUNE" : "STOP HOLD", 1U);
         LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
         LCD_BufferInvertPage(g_ui.lcd_back, 4U);
-        const char *timer = "HOLD ACTIVE";
+        const char *timer = status->tuning ? "TUNING" : "HOLD ACTIVE";
         if (status->bake_warming_up)
           timer = "WARMING UP";
         else if (status->bake_remaining_s != 0U)
@@ -2135,6 +2135,8 @@ static void UI_Render(void)
       else
         g_ui.profile_item = UI_PROFILE_ITEM_BACK;
       LCD_BufferWriteString(g_ui.lcd_back, 96U, 6U, "ABORT");
+      if (profiles_get_status()->preheating)
+        LCD_BufferWriteString(g_ui.lcd_back, 45U, 6U, "PREHEAT");
       uint8_t first = g_ui.profile_item == UI_PROFILE_ITEM_START ? 0U : 96U;
       uint8_t end = first == 0U ? 36U : 128U;
       for (uint8_t x = first; x < end; ++x)

@@ -13,6 +13,8 @@
 #define PROFILE_MAX_SEGMENTS (PROFILE_MAX_VALUES - 1U)
 #define PROFILE_MAX_STEP_SECONDS 600U
 #define PROFILE_WAIT_MAX_MS 120000U
+/* A profile may first heat the elements with its clock stopped, for at most this long. A requirement time. */
+#define PROFILE_PREHEAT_MAX_MS 30000U
 #define PROFILE_AMBIENT_C_X10 250
 /* A rising curve's aim is read this far ahead. It is the safety supervisor's target and what the screen draws.
  * The heat planner reads the curve itself. */
@@ -68,6 +70,7 @@ typedef struct
     uint32_t elapsed_ms;
     uint32_t step_elapsed_ms;
     uint32_t step_remaining_ms;
+    uint8_t preheating; /* Full heat before the clock starts. */
 } profile_status_t;
 
 void profiles_init(void);
@@ -76,6 +79,10 @@ void profiles_abort(void);
 uint8_t profiles_can_pause(uint32_t now_ms);
 void profiles_toggle_pause(uint32_t now_ms);
 void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_temp_c_x10);
+/* The rise the first segment asks for, C/s; zero or less when it asks for no heat. */
+float profiles_first_rise_c_s(void);
+/* The elements are ready: the profile clock starts now. */
+void profiles_end_preheat(uint32_t now_ms);
 const profile_status_t *profiles_get_status(void);
 /* The running curve this long from now, held at the peak once past the peak time. A planner that saw the fall
  * after the peak would trade height at the peak against it. */

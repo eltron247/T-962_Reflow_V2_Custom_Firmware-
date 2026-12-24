@@ -111,6 +111,8 @@ extern int host_adc_flicker;
  * temperatures jump or follow the heater with no lag. Such a fixture sets this; test_heat_model.c, whose ovens
  * have lags, never does. */
 extern int host_model_lost_off;
+/* Set by tests whose subject starts at the profile's clock: it then starts with the profile, without preheat. */
+extern int host_preheat_off;
 extern unsigned host_eeprom_reads, host_eeprom_writes, host_resets;
 extern unsigned host_adc_polls, host_eeprom_timeout, host_eeprom_len;
 extern int host_eeprom_fail, host_eeprom_hang;

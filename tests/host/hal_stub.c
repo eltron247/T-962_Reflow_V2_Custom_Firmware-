@@ -272,6 +272,12 @@ int host_adc_flicker;
 int host_model_lost_off;
 bool __real_heat_model_lost(void);
 bool __wrap_heat_model_lost(void) { return !host_model_lost_off && __real_heat_model_lost(); }
+int host_preheat_off;
+bool __real_control_preheated(float rise_c_s);
+bool __wrap_control_preheated(float rise_c_s)
+{
+    return host_preheat_off || __real_control_preheated(rise_c_s);
+}
 uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *adc)
 {
     static uint32_t held = UINT32_MAX;

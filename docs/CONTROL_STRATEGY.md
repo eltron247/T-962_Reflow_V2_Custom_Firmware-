@@ -6,8 +6,9 @@ modulator turns that power into on and off periods of at least one second.
 
 The idea is that of the model predictive control in Marlin and Kalico, which drives a heater from a model of it
 instead of from the error alone, and of the transport-delay model in Prusa's firmware, which accounts for the time
-heat takes to reach the sensor. No code of theirs was read or copied; the model and everything here were worked out
-for this oven. Those projects are under the GPL.
+heat takes to reach the sensor. The idea of a run that heats the machine to measure its own constants is Marlin's
+and Kalico's model-predictive autotune. No code of theirs was read or copied; the model and everything here were
+worked out for this oven. Those projects are under the GPL.
 
 Temperature measurement is not part of this. Conversions, offsets, gains and the sensor filter are unchanged.
 
@@ -75,6 +76,18 @@ and never makes an on or off period shorter than one second. Only a safety stop,
 the end of heating cuts a period short. Nothing else modulates the heater: the old on/off rule and its duty
 window are gone. The fan rules are unchanged, and the heater and fan are never on together.
 
+## Preheat
+
+The elements take tens of seconds to warm, so a profile that starts cold falls behind at once. A profile whose
+first segment rises therefore starts with full heat until the model's element output can deliver 0.8 of that rise
+(rise per second against element output times heat rate), at most 30 s. The screen shows `PREHEAT`. The profile's
+clock, graph and summary start when it ends, and the supervisor's time limit has those 30 s added to it. There is
+nothing to set or confirm. There is no preheat when the elements are already hot enough or the first segment needs
+no heat. Every stop applies; pause holds it with the heater off, and the 30 s do not run while paused.
+
+On a simulated cold oven a SAC305 preheat takes about 13 s, and the error over the first minute of the profile
+falls from a median 11.0 C to 3.7 C.
+
 ## Constants, and where they came from
 
 | Constant | Built in | Loadable range |
@@ -114,6 +127,54 @@ pins down the lags. The model has no slow wall mass, so after the fan has run it
 the tool leaves those rows out of the five constants. The log has one row a second, so heater periods between one
 and two seconds are only roughly known from it.
 
+## The tuning run
+
+The serial command `tune` heats the oven through a fixed sequence, fits the five constants to what it did, and
+saves them. It needs about 8 minutes of running and up to 4 minutes more for the fit, with the door shut and
+nothing to watch for. There is no menu entry: the firmware had no room left for one.
+
+It is refused while a run or hold is active, with a stop latched, with a probe or the cold junction faulty, or
+with either side at 40 C or more. `stop`, or the oven's OK button, ends it like any run, and nothing is saved.
+The screen shows `TUNING`; the periodic serial rows say `BAKE` with a set value of 140.
+
+| Stage | Heat | Ends |
+| --- | --- | --- |
+| Rest | off | 3 s |
+| Pulse | full | right side up 2 C, or 20 s |
+| Pause | off | 25 s |
+| Burst | full | average 80 C |
+| Coast | off | 2 C under the peak, or 70 s |
+| Steady | 3 s in every 10 | 150 s |
+| Burst | full | average 120 C |
+| Coast | off | 2 C under the peak, or 70 s |
+| Cooling | off, fan on | average 70 C, or 200 s |
+
+No stage heats while either side is at 120 C or more or the sides are 40 C or more apart. It runs under the
+supervisor as a run with a 140 C target, so every stop applies (the hotter side may not pass 170 C), and it has a
+12 minute limit of its own that latches `TIME`.
+
+Each second the firmware records both sides above their own readings at rest, the heat given and the fan. After a
+completed run, with the heater off, it fits the five constants to the average of the two sides up to where the fan
+starts (Levenberg-Marquardt, starting from the built-in set, inside the loadable ranges, with a slow wall mass held
+fixed). It does a little in every control cycle: at most about 170,000 instructions, counted under qemu, which is
+roughly 30 ms of the 250 ms cycle at 8 MHz, estimated from that count and not timed on the board. A run or hold
+started meanwhile pauses the fit. Setting constants by hand, a factory reset or switching off discards it.
+
+The result goes to the serial port only:
+
+    # tune old model element ... probe ... rate ... loss ... convected ...
+    # tune new model element ... probe ... rate ... loss ... convected ...
+    # tune saved, fit error 0.64 C
+
+All five are saved together, by the same path as `model`, if the fit error is at most 2.5 C RMS. Otherwise the old
+ones stay and the last line says why: `kept old: error over 2.5 C`, `kept old: a probe stuck` (one side, at least 10
+C above rest, stayed within 0.5 C while the other moved 15 C) or `not saved` (the flash write failed; the old ones
+stay). `model default` undoes a tune.
+
+To see more than the five constants, such as how the two sides differ and how fast the fan cools, log the run and
+give the log to `tools/fit_heat_model.py` (below), which fits each side. The log must start with at least 5 s of
+standby rows before `tune` is sent. The firmware was to report the sides itself, but there was no room for it.
+
 ## Stops that go with it
 
 The supervisor alone turns the heater on, and keeps every stop it had. Two were added, because pulsed heat rarely
@@ -145,12 +206,46 @@ Holds of 15 minutes, built-in constants, against the on/off control it replaces 
 | 200 C | 3.9 / 14.0 C | 0.2 / 10.1 C | 11.0 C | 0.2 C |
 
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
-worst still about 10 C on a few ovens; SAC305 peaks a median 3.8 C and LOWTEMP 2.5 C under their peaks.
+worst still about 10 C on a few ovens; SAC305 peaks a median 3.8 C and LOWTEMP 2.4 C under their peaks.
 
 With the built-in constants some ovens stop with `NO_RISE` although nothing is wrong: up to 15% of runs, more the
 higher the target. It does not happen with the oven's own constants, so measure them. Stops that are correct also
 occur: with one side 1.4 times the other, holds and profiles near 200 C pass the 60 C between-sides limit or put
 the hot side 30 C over the target, and an oven too weak for its line voltage cannot get there.
+
+### The tuning run
+
+`make test` also runs it on 26 ovens whose two sides differ (the right probe sees the elements), at 90%, 100% and
+110% of rated line voltage.
+
+- 68 of 78 runs completed and saved their constants; fit error median 0.64 C, worst 1.93 C. The longest run was
+  474 s, the longest fit 212 s, and no side passed 155 C.
+- **10 of 78 stopped with `NO_RISE`** before the end, although nothing was wrong: the built-in constants they were
+  still running on are too far off for the model-lost rule. Such an oven can still be given constants from the
+  stopped run's log with `tools/fit_heat_model.py` and `model`; after that, 7 of the 10 completed a tuning run.
+
+Holds on the 68 tuned ovens, before and after:
+
+| Hold | Worst overshoot, built in | tuned | Runs stopped, built in | tuned |
+| --- | --- | --- | --- | --- |
+| 75 C | 7.6 C | 3.6 C | 0 | 0 |
+| 100 C | 6.8 C | 3.1 C | 5 (model lost) | 0 |
+| 150 C | 5.1 C | 1.4 C | 10 (6 model lost, 4 sides apart) | 6 (hot side over target) |
+| 200 C | 2.2 C | 1.8 C | 26 (7 hot side, 19 sides apart) | 27 (5 hot side, 22 sides apart) |
+
+Tuning cannot change how far apart an oven's sides are. At 200 C one oven that held before tuning stopped after it.
+
+With probes reading less than the oven's real rise, the hottest true temperature any simulated tuning run reached:
+
+| Left / right read, share of the rise | Hottest | Runs completed of 78 |
+| --- | --- | --- |
+| 1 / 1 | 155 C | 68 |
+| 0.7 / 1, 0.5 / 1, 0 / 1 | 153, 128, 89 C | 51, 38, 1 |
+| 1 / 0.7, 1 / 0.5, 1 / 0 | 187, 206, 106 C | 73, 75, 0 |
+| 0.7 / 0.7 | 188 C | 75 |
+| 0.5 / 0.5 | 245 C | 77 |
+
+No stop can see two probes that both read low, and the run then heats the oven further than it believes.
 
 ## What this leaves open
 
@@ -164,3 +259,6 @@ the hot side 30 C over the target, and an oven too weak for its line voltage can
 - The model takes every cycle to be 250 ms. The real one is a few milliseconds longer; the drift absorbs that.
 - The model has no thermal mass in the walls or the board. It learns their effect as drift.
 - With the built-in constants a reflow peak comes in several degrees under its target on many ovens.
+- Preheat and the tuning run have run only in simulation.
+- The fit's progress and result are not shown on the oven's screen; switching off before the last serial line
+  loses the fit.

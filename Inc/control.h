@@ -20,6 +20,10 @@ typedef struct
 
 void control_init(void);
 void control_start_hold(int16_t target_override_c_x10);
+/* A tuning run: heat and fan follow the sequence in tune.c instead of the hold rules. */
+void control_start_tune(void);
+/* The elements give most of what this rise needs, so a profile's clock may start. */
+bool control_preheated(float rise_c_s);
 int16_t control_hold_target(void);
 void control_set_enabled(uint8_t enabled);
 void control_update(int16_t left_c_x10,

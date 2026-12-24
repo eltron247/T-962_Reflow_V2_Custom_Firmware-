@@ -2,15 +2,19 @@
 #include "faults.h"
 #include "heat_model.h"
 #include "settings.h"
+#include "tune.h"
 #include <string.h>
 
 #define CONTROL_DEFAULT_TARGET_C_X10       750
 #define CONTROL_DEFAULT_DEADBAND_C_X10      50
 #define CONTROL_DEFAULT_COOL_MARGIN_C_X10  100
 #define CONTROL_PLAN_CYCLES                  4U /* Plan once a second. */
+/* A profile's clock starts once the elements give this share of what its first rise needs. */
+#define CONTROL_PREHEAT_SHARE              0.8f
 
 static control_status_t g_control;
 static uint8_t g_profile_fan;
+static bool g_tuning;
 static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
 static int16_t g_hold_override_c_x10;
@@ -29,11 +33,15 @@ static void control_load_model(void)
     if (memcmp(g_model_constants, stored, sizeof g_model_constants) == 0)
         return;
     memcpy(g_model_constants, stored, sizeof g_model_constants);
-    const heat_constants_t constants = {
-        (float)stored[0] * 1e-6f, (float)stored[1] * 1e-6f, (float)stored[2] * 1e-6f,
-        (float)stored[3] * 1e-6f, (float)stored[4] * 1e-6f,
-    };
-    heat_model_configure(&constants);
+    union
+    {
+        float value[HEAT_CONSTANTS];
+        heat_constants_t constants;
+    } model;
+    _Static_assert(sizeof model.value == sizeof model.constants, "heat constants are five floats");
+    for (unsigned i = 0U; i < HEAT_CONSTANTS; ++i)
+        model.value[i] = (float)stored[i] * 1e-6f;
+    heat_model_configure(&model.constants);
 }
 
 /* Ends this run's planning. The model itself keeps following the oven. */
@@ -48,7 +56,12 @@ static void control_heat_stopped(void)
 /* Heat for this cycle of a run that may heat: a new plan when one is due, then the on/off answer. */
 static void control_heat(bool allowed, const profile_status_t *profile, int16_t cj_c_x10)
 {
-    if (g_plan_in == 0U || (!profile->active && g_control.target_c_x10 != g_planned_target_c_x10))
+    if (profile->active && profile->preheating)
+    {
+        g_power = 1.0f;
+        g_plan_in = 1U; /* The first plan follows at once when the clock starts. */
+    }
+    else if (g_plan_in == 0U || (!profile->active && g_control.target_c_x10 != g_planned_target_c_x10))
     {
         int16_t targets[HEAT_PLAN_POINTS];
 
@@ -84,6 +97,7 @@ void control_init(void)
     g_control.heat_duty_percent = 0U;
     g_control.model_lost = 0U;
     g_profile_fan = 0U;
+    g_tuning = false;
     g_fan_overshoot_latch = 0U;
     g_model_seeded = false;
     g_heat_applied = g_fan_applied = false;
@@ -109,6 +123,7 @@ void control_init(void)
 void control_set_enabled(uint8_t enabled)
 {
     g_control.enabled = (enabled != 0U) ? 1U : 0U;
+    g_tuning = false;
     /* A stop, pause or restart ends the run's planning, even between two control cycles. */
     if (g_control.enabled == 0U)
     {
@@ -130,6 +145,17 @@ void control_start_hold(int16_t target_override_c_x10)
     g_hold_override_c_x10 = target_override_c_x10;
     g_control.target_c_x10 = control_hold_target();
     control_set_enabled(1U);
+}
+
+void control_start_tune(void)
+{
+    control_start_hold(TUNE_TARGET_C_X10);
+    g_tuning = true;
+}
+
+bool control_preheated(float rise_c_s)
+{
+    return heat_model_element_rise() >= CONTROL_PREHEAT_SHARE * rise_c_s;
 }
 
 int16_t control_hold_target(void)
@@ -229,6 +255,18 @@ void control_update(int16_t left_c_x10,
                            (float)control_temp * 0.1f);
     }
     g_control.model_lost = running && heat_model_lost() ? 1U : 0U;
+
+    if (g_tuning && running)
+    {
+        const int16_t side[2] = {left_c_x10, right_c_x10};
+        bool heat, fan;
+
+        tune_cycle(side, g_heat_applied, g_fan_applied, &heat, &fan);
+        g_control.heat_request = heat && readable != 0U ? 1U : 0U;
+        g_control.heat_duty_percent = g_control.heat_request ? 100U : 0U;
+        g_control.fan_request = fan ? 1U : 0U;
+        return;
+    }
 
     if (left_valid == 0U && right_valid == 0U)
     {

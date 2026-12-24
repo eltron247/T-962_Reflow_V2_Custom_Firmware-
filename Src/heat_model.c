@@ -64,10 +64,16 @@ void heat_model_configure(const heat_constants_t *constants)
     g_model.offset = (ELEMENT_COLD_4 * (1.0f - cv) + cv * ELEMENT_COLD) * per_full;
 }
 
+static float element_output(float element)
+{
+    float square = element * element;
+
+    return square * square * g_model.radiated + g_model.convected * element - g_model.offset;
+}
+
 static void advance(heat_state_t *s, float power, float loss_c_s, float loss_per_s, float dt, float filter)
 {
-    float square = s->element * s->element;
-    float output = square * square * g_model.radiated + g_model.convected * s->element - g_model.offset;
+    float output = element_output(s->element);
     float chamber = s->chamber;
 
     s->element += dt * g_model.per_element_tau * (power - output);
@@ -164,6 +170,7 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
 
 bool heat_model_lost(void) { return g_lost; }
 const heat_state_t *heat_model_state(void) { return &g_state; }
+float heat_model_element_rise(void) { return g_model.heat_rate * element_output(g_state.element); }
 
 void heat_modulate_reset(void)
 {
