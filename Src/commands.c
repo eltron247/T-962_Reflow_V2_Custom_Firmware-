@@ -59,7 +59,8 @@ static const char *const help[] = {
     X(9, "left offset C", 1, -200, 200, left_offset_c_x10, settings_set_left_calibration(settings_get()->left_gain_x1000, value)) \
     X(10, "left gain", 3, 800, 1200, left_gain_x1000, settings_set_left_calibration(value, settings_get()->left_offset_c_x10)) \
     X(11, "right offset C", 1, -200, 200, right_offset_c_x10, settings_set_right_calibration(settings_get()->right_gain_x1000, value)) \
-    X(12, "right gain", 3, 800, 1200, right_gain_x1000, settings_set_right_calibration(value, settings_get()->right_offset_c_x10))
+    X(12, "right gain", 3, 800, 1200, right_gain_x1000, settings_set_right_calibration(value, settings_get()->right_offset_c_x10)) \
+    X(13, "finish beep 0.1 s, 0 default, 251 off", 0, 0, SETTINGS_BEEP_OFF, finish_beep, settings_set_finish_beep(value))
 
 #define SETTING_ACCESSORS(id, name, decimals, min, max, field, set) \
     static int16_t get_##field(const settings_data_t *data) { return data->field; } \

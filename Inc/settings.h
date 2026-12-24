@@ -8,6 +8,12 @@
 
 #define SETTINGS_VERSION 0x000AU
 #define SETTINGS_BAKE_MAX_MINUTES 720
+/* finish_beep: the sound at the end of a run or a bake. 1 to SETTINGS_BEEP_MAX_DS is one beep of that many tenths
+ * of a second and SETTINGS_BEEP_OFF none. Every other value is the three short beeps: it was the spare byte, so
+ * older records hold 0 there, or 255. */
+#define SETTINGS_BEEP_DEFAULT 0U
+#define SETTINGS_BEEP_MAX_DS  250U
+#define SETTINGS_BEEP_OFF     251U
 
 typedef struct
 {
@@ -24,7 +30,7 @@ typedef struct
   uint8_t last_profile_id;
   uint8_t graph_temp_scale_extra_percent;
   uint8_t graph_time_scale_extra_percent;
-  uint8_t reserved[1];
+  uint8_t finish_beep;
   int16_t case_fan_cj_setpoint_c_x10;
   int16_t calib_left_offset_c_x10;
   int16_t calib_right_offset_c_x10;
@@ -44,6 +50,7 @@ void settings_set_control_deadband_c_x10(int16_t deadband_c_x10);
 void settings_set_control_cool_margin_c_x10(int16_t cool_margin_c_x10);
 void settings_set_profile_fan_duty_percent(uint8_t duty_percent);
 void settings_set_case_fan_cj_setpoint_c_x10(int16_t setpoint_c_x10);
+void settings_set_finish_beep(uint8_t beep);
 void settings_set_graph_temp_scale_extra_percent(uint8_t extra_percent);
 void settings_set_graph_time_scale_extra_percent(uint8_t extra_percent);
 uint8_t settings_get_graph_temp_scale_extra_percent(void);

@@ -179,6 +179,17 @@ int main(int argc, char **argv)
     }
     printf("};\n");
 
+    /* The same settings saved with 255 in the spare byte, which this firmware never read. The record above holds 0
+     * there. */
+    memset(host_flash, 0xff, sizeof host_flash);
+    host_flash_reset_controller();
+    (void)supervisor_init(host_tick);
+    settings_init();
+    settings_data_t spare = second;
+    spare.reserved[0] = 0xff;
+    save_settings(&spare, 1);
+    print_store("IMAGE", name, "_SPARE_255");
+
     if (strcmp(name, "STAGE6"))
         return 0;
 

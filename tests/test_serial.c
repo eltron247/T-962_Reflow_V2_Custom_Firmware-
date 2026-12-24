@@ -926,7 +926,8 @@ static void diagnostics(void)
         "# 6 case fan setpoint C 37.8 (20.0..70.0)\n# 7 graph temp scale extra % 10 (0..100)\n"
         "# 8 graph time scale extra % 10 (0..100)\n# 9 left offset C 0.0 (-20.0..20.0)\n"
         "# 10 left gain 1.000 (0.800..1.200)\n# 11 right offset C 0.0 (-20.0..20.0)\n"
-        "# 12 right gain 1.000 (0.800..1.200)\n# ok\n"));
+        "# 12 right gain 1.000 (0.800..1.200)\n"
+        "# 13 finish beep 0.1 s, 0 default, 251 off 0 (0..251)\n# ok\n"));
     clear_wire();
 
     settings_set_left_calibration(812, -7);
@@ -936,7 +937,8 @@ static void diagnostics(void)
     CHECK(strstr(wire, "# 9 left offset C -0.7 (-20.0..20.0)\n"
                        "# 10 left gain 0.812 (0.800..1.200)\n"
                        "# 11 right offset C 2.6 (-20.0..20.0)\n"
-                       "# 12 right gain 1.191 (0.800..1.200)\n# ok\n"));
+                       "# 12 right gain 1.191 (0.800..1.200)\n"
+                       "# 13 finish beep 0.1 s, 0 default, 251 off 0 (0..251)\n# ok\n"));
     clear_wire();
 }
 
@@ -1435,7 +1437,7 @@ static void write_grammar(void)
     static const char *const bad[] = {
         "setting 0 75.\n", "setting 0 .5\n", "setting 0 +75\n", "setting 1 1.0\n",
         "setting 4 -0\n", "setting 9 -20.1\n", "setting 10 1.0000\n",
-        "setting 0 4294967371\n", "setting 6 70.1\n", "setting 13 1\n",
+        "setting 0 4294967371\n", "setting 6 70.1\n", "setting 14 1\n",
         "select profile 13\n", "select profile +1\n", "select profile 1 \n",
         "import profile 1 1,0,2\n", "import profile 1 1,261\n", "import profile 1 1,\n",
         "import profile 1 1,,2\n", "import profile 1 1, 2\n", "import profile 1 1,0\n",
@@ -2492,8 +2494,9 @@ static void serial_start_pages(void)
         {"r", "# error: running\n"}, {"b", "# error: running\n"},
         {"f", "# error: stop OVERTEMP LEFT\n"},
         {"s", NULL}, {"su", NULL}, /* SETUP, on its first and last rows */
-        {"so", "# error: editing\n"}, {"sdo", "# error: editing\n"}, /* Editing UNITS and PROFILE FAN */
-        {"sdddo", "# error: editing\n"}, {"sddddou", "# error: editing\n"}, /* A gain and an offset */
+        {"so", "# error: editing\n"}, {"sdo", "# error: editing\n"}, /* Editing UNITS and FINISH BEEP */
+        {"sddo", "# error: editing\n"}, /* PROFILE FAN */
+        {"sddddo", "# error: editing\n"}, {"sdddddou", "# error: editing\n"}, /* A gain and an offset */
         {"suuu", NULL}, {"suuuo", NULL}, /* DIAGNOSTICS, and its page */
         {"suuuoo", NULL}, {"suuuod", NULL}, /* The EEPROM test run, and its BACK box */
         {"suu", NULL}, {"suuo", NULL}, {"suuou", NULL}, {"suuoo", NULL}, /* FACTORY RESET and back */
@@ -2939,6 +2942,26 @@ static void open_boxes_on_slot(unsigned slot)
     CHECK(boxes(BOX_USE));
 }
 
+/* Setting 13 takes the stored byte: tenths of a second, 251 for none, 0 for the three beeps. */
+static void serial_finish_beep(void)
+{
+    ready();
+    command("setting 13 25\n", "# 13 finish beep 0.1 s, 0 default, 251 off 25\n# ok\n");
+    CHECK(settings_get()->finish_beep == 25U);
+    command("setting 13 251\n", "# 13 finish beep 0.1 s, 0 default, 251 off 251\n# ok\n");
+    settings_init(); /* As after a reboot. */
+    CHECK(settings_get()->finish_beep == SETTINGS_BEEP_OFF);
+    const char *const invalid = "# error: invalid setting\n";
+    command("setting 13 252\n", invalid);
+    command("setting 13 255\n", invalid);
+    command("setting 13 -1\n", invalid);
+    command("setting 13 2.5\n", invalid);
+    CHECK(settings_get()->finish_beep == SETTINGS_BEEP_OFF);
+    command("setting 13 250\n", "# 13 finish beep 0.1 s, 0 default, 251 off 250\n# ok\n");
+    command("setting 13 0\n", "# 13 finish beep 0.1 s, 0 default, 251 off 0\n# ok\n");
+    CHECK(settings_get()->finish_beep == SETTINGS_BEEP_DEFAULT);
+}
+
 static void serial_changes_on_the_new_screens(void)
 {
     ready();
@@ -3077,6 +3100,7 @@ int main(void)
     failed |= test_case("quiet suppresses standby rows and preserves runs, events and reset behavior", quiet_logging);
     failed |= test_case("quiet drops a pending standby row under TX pressure", quiet_pressure);
     failed |= test_case("serial write grammar and settings persistence", write_grammar);
+    failed |= test_case("serial setting 13 is the finish beep, with the panel's range", serial_finish_beep);
     failed |= test_case("seeded serial backup factory reset replay and full-curve export", serial_replay);
     failed |= test_case("serial flash deadline, deferred lines and bounded passes", write_timing);
     failed |= test_case("serial flash refuses safely and rolls back both records", write_refusals);

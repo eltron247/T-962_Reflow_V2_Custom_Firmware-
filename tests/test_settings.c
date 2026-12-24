@@ -7,6 +7,7 @@
 #include "ui.h"
 #include "test.h"
 #include "screen.h"
+#include "buzzer.h"
 #include "settings_9295408.h" /* Written by gen_settings_image.sh. */
 #include "settings_stage6.h"
 #include <setjmp.h>
@@ -60,6 +61,7 @@ static void idle(void)
 }
 
 static void tap(uint16_t pins);
+static void step(void);
 
 static void boot_app(void)
 {
@@ -437,6 +439,48 @@ static void stage6_image(void)
 {
     check_copied_store(IMAGE_STAGE6, sizeof IMAGE_STAGE6, &IMAGE_STAGE6_VALUES, IMAGE_STAGE6_MODEL,
                        IMAGE_STAGE6_SLOTS);
+}
+
+/* The spare byte of those records, 0 or 255, is now the finish beep: every other field loads unchanged, the setting
+ * reads DEFAULT and a bake ends with three beeps as it did. */
+static void old_records_sound_as_before(void)
+{
+    static const struct {
+        const uint8_t *image;
+        size_t size;
+        const settings_data_t *values;
+    } records[] = {
+        {IMAGE_9295408, sizeof IMAGE_9295408, &IMAGE_9295408_VALUES},
+        {IMAGE_9295408_SPARE_255, sizeof IMAGE_9295408_SPARE_255, &IMAGE_9295408_VALUES},
+        {IMAGE_STAGE6, sizeof IMAGE_STAGE6, &IMAGE_STAGE6_VALUES},
+        {IMAGE_STAGE6_SPARE_255, sizeof IMAGE_STAGE6_SPARE_255, &IMAGE_STAGE6_VALUES},
+    };
+    for (unsigned i = 0; i < sizeof records / sizeof records[0]; ++i) {
+        idle();
+        memset(host_flash, 0xFF, sizeof host_flash);
+        memcpy(page_at(STORAGE_STORE_ADDR), records[i].image, records[i].size);
+        host_adc[0] = host_adc[2] = (uint16_t)((50 * 1000 / 1814 * 4095 + 3299) / 3300); /* 30 C */
+        host_adc[6] = 1992;
+        host_adc_flicker = 1;
+        host_model_lost_off = 1; /* These readings do not follow the heat. */
+        app_init();
+        CHECK_BYTES(settings_get(), records[i].values, sizeof *records[i].values);
+        CHECK(settings_get()->finish_beep == SETTINGS_BEEP_DEFAULT);
+        /* At the temperature the records' calibration shows, so that the countdown runs. */
+        app_start_hold(host_tick, app_get_status()->temps.oven_avg_c_x10, 1000U);
+        for (unsigned pass = 0; control_get_status()->enabled; ++pass) {
+            CHECK(pass < 10000U); /* Only stops a hung test. */
+            forget();
+            step();
+            hear();
+        }
+        CHECK(supervisor_stop()->cause == STOP_NONE);
+        for (unsigned pass = 0; pass < 200U; ++pass) {
+            step();
+            hear();
+        }
+        CHECK(sounded(THREE_BEEPS));
+    }
 }
 
 static void heat_model_record(void)
@@ -2336,6 +2380,13 @@ typedef struct {
     const char *shown[2][2]; /* C then F; at the lower limit, then the upper. */
 } setup_value_t;
 
+/* The place along DEFAULT, OFF, 0.1 S to 25.0 S. */
+static int read_finish_beep(void)
+{
+    int beep = settings_get()->finish_beep;
+    return beep == 0 ? 0 : beep == 251 ? 1 : beep + 1;
+}
+
 static const setup_value_t setup_values[] = {
     {SET_PROFILE_FAN, set_duty, 1, 5, 0, 100, {{"0%", "100%"}, {"0%", "100%"}}},
     {SET_CASE_FAN, set_case, 5, 4, 200, 700, {{"20.0C", "70.0C"}, {"68.0F", "158.0F"}}},
@@ -2346,6 +2397,7 @@ static const setup_value_t setup_values[] = {
     {SET_DEADBAND, set_deadband, 5, 4, 5, 300, {{"0.5C", "30.0C"}, {"0.9F", "54.0F"}}},
     {SET_GRAPH_TEMP, set_graph_temp, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
     {SET_GRAPH_TIME, set_graph_time, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
+    {SET_FINISH_BEEP, read_finish_beep, 1, 10, 0, 251, {{"DEFAULT", "25.0S"}, {"DEFAULT", "25.0S"}}},
 };
 
 /* Holds the key until the value reaches limit. Every change is the step or, later, the larger step (the last may be
@@ -2489,6 +2541,7 @@ int main(void)
     int failed = test_case("power cut at every save operation across both pages", power_loss);
     failed |= test_case("a store written by 9295408 loads unchanged", previous_firmware_image);
     failed |= test_case("a store written by stage6 loads unchanged", stage6_image);
+    failed |= test_case("old records' spare byte, 0 or 255, gives the old sound", old_records_sound_as_before);
     failed |= test_case("a small flash size refuses every store write", small_flash_refuses_every_write);
     failed |= test_case("the panel shows NOT SAVED on a small flash size", small_flash_shows_not_saved);
     failed |= test_case("the heater model is stored whole, range checked and defaulted", heat_model_record);

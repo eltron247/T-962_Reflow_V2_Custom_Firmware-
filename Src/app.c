@@ -543,7 +543,7 @@ static void app_update_temperature_snapshot(void)
     if (g_app.tuning && tune_sequence_done() && !g_app.fault_critical)
     {
         app_stop_hold(now_ms);
-        ui_run_finished(true);
+        ui_tune_finished();
     }
 }
 

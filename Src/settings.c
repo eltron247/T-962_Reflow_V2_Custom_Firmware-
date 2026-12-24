@@ -73,6 +73,7 @@ static void settings_load_checked(const settings_data_t *data)
     LOAD_FIELD(graph_temp_scale_extra_percent, 0, SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT);
     LOAD_FIELD(graph_time_scale_extra_percent, 0, SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT);
     LOAD_FIELD(last_profile_id, 0, PROFILE_STORED_CODE_MAX);
+    LOAD_FIELD(finish_beep, 1, SETTINGS_BEEP_OFF);
 #undef LOAD_FIELD
 }
 
@@ -176,6 +177,10 @@ void settings_set_case_fan_cj_setpoint_c_x10(int16_t setpoint_c_x10)
     g_settings.case_fan_cj_setpoint_c_x10 = setpoint_c_x10;
 }
 
+void settings_set_finish_beep(uint8_t beep)
+{
+    g_settings.finish_beep = beep <= SETTINGS_BEEP_OFF ? beep : SETTINGS_BEEP_DEFAULT;
+}
 
 void settings_set_graph_temp_scale_extra_percent(uint8_t extra_percent)
 {

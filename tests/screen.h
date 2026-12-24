@@ -210,7 +210,7 @@ static inline bool bake_running(void)
 }
 
 /* SETUP's rows, top to bottom. */
-enum { SET_UNITS, SET_PROFILE_FAN, SET_CASE_FAN, SET_LEFT_GAIN, SET_LEFT_OFFSET, SET_RIGHT_GAIN, SET_RIGHT_OFFSET,
+enum { SET_UNITS, SET_FINISH_BEEP, SET_PROFILE_FAN, SET_CASE_FAN, SET_LEFT_GAIN, SET_LEFT_OFFSET, SET_RIGHT_GAIN, SET_RIGHT_OFFSET,
        SET_DEADBAND, SET_GRAPH_TEMP, SET_GRAPH_TIME, SET_MANUAL_FAN, SET_DIAG, SET_RESET, SET_BACK, SET_COUNT };
 #define SETUP_ROWS 5U
 
@@ -227,7 +227,7 @@ static inline unsigned setup_page(unsigned item)
 static inline bool setup_selected(unsigned item)
 {
     static const char *const labels[SET_COUNT] = {
-        "UNITS", "PROFILE FAN", "CASE FAN", "LEFT GAIN", "LEFT OFFSET", "RIGHT GAIN", "RIGHT OFFSET",
+        "UNITS", "FINISH BEEP", "PROFILE FAN", "CASE FAN", "LEFT GAIN", "LEFT OFFSET", "RIGHT GAIN", "RIGHT OFFSET",
         "FAN DEADBAND", "GRAPH TEMP", "GRAPH TIME", "MANUAL FAN", "DIAGNOSTICS", "FACTORY RESET", "BACK"
     };
     unsigned at = setup_page(item);
@@ -237,9 +237,12 @@ static inline bool setup_selected(unsigned item)
     return lcd_text(0U, 0U, "SETUP", false);
 }
 
-/* The value at the right end of this text row. A minus sign is three pixels wide there. */
+/* The value at the right end of this text row. A minus sign is three pixels wide there, and DEFAULT, which would
+ * run into its name, is in the small font. */
 static inline bool setup_value(unsigned page, const char *value, bool inverted)
 {
+    if (strcmp(value, "DEFAULT") == 0)
+        return small_text(107U - (4U * 7U - 1U), 8U * page + 1U, value, inverted);
     unsigned negative = value[0] == '-' ? 1U : 0U;
     const char *digits = value + negative;
     unsigned x = 107U - (6U * (unsigned)strlen(digits) - 1U + 4U * negative);

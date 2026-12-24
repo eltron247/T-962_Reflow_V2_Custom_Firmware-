@@ -208,6 +208,7 @@ static bool ButtonRepeat(button_debounce_t *btn, uint32_t now_ms);
 
 static uint8_t buzzer_count;
 static uint16_t buzzer_on_ms;
+static bool buzzer_finish; /* The pattern playing is a finish beep of a chosen length. */
 static uint32_t buzzer_start;
 static stop_cause_t displayed_stop;
 static bool stop_ready;
@@ -215,6 +216,7 @@ static uint32_t stop_beep_ms;
 
 static void Buzzer_Play(uint8_t count, uint16_t on_ms)
 {
+  buzzer_finish = false;
   buzzer_count = count;
   buzzer_on_ms = on_ms;
   buzzer_start = HAL_GetTick();
@@ -225,6 +227,19 @@ static void Buzzer_BeepCount(uint8_t count)
 {
   if (buzzer_count == 0U || buzzer_on_ms == BUZZER_SHORT_MS)
     Buzzer_Play(count, BUZZER_SHORT_MS);
+}
+
+/* The end of a profile or a timed bake, as the FINISH BEEP setting says. */
+static void Buzzer_Finish(void)
+{
+  uint8_t beep = settings_get()->finish_beep;
+  if (beep >= 1U && beep <= SETTINGS_BEEP_MAX_DS)
+  {
+    Buzzer_Play(1U, (uint16_t)(beep * 100U));
+    buzzer_finish = true;
+  }
+  else if (beep != SETTINGS_BEEP_OFF)
+    Buzzer_Play(3U, BUZZER_FINISHED_MS);
 }
 
 static void UI_ReportSave(settings_save_result_t result)
@@ -1053,6 +1068,7 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
   LCD_Init();
   board_buzzer_init();
   buzzer_count = 0U;
+  buzzer_finish = false;
   displayed_stop = STOP_NONE;
   if (factory_reset)
     UI_ReportSave(reset_result);
@@ -1320,6 +1336,17 @@ static void UI_ValueUnits(char *dst, size_t size)
   snprintf(dst, size, "%c", settings_get()->display_units_f ? 'F' : 'C');
 }
 
+static void UI_ValueFinishBeep(char *dst, size_t size)
+{
+  unsigned beep = settings_get()->finish_beep;
+  if (beep == SETTINGS_BEEP_OFF)
+    snprintf(dst, size, "OFF");
+  else if (beep >= 1U && beep <= SETTINGS_BEEP_MAX_DS)
+    snprintf(dst, size, "%u.%uS", beep / 10U, beep % 10U);
+  else
+    snprintf(dst, size, "DEFAULT");
+}
+
 static void UI_ValueFanDuty(char *dst, size_t size)
 {
   snprintf(dst, size, "%u%%", (unsigned)settings_get()->profile_fan_duty_percent);
@@ -1389,6 +1416,18 @@ static void UI_AdjustUnits(int steps)
   app_toggle_display_units();
 }
 
+/* Along DEFAULT, OFF, then each tenth of a second up to the longest. */
+static void UI_AdjustFinishBeep(int steps)
+{
+  int beep = settings_get()->finish_beep;
+  int at = beep == SETTINGS_BEEP_OFF ? 1 : beep >= 1 && beep <= (int)SETTINGS_BEEP_MAX_DS ? beep + 1 : 0;
+  int last = (int)SETTINGS_BEEP_MAX_DS + 1;
+  at += steps;
+  at = at < 0 ? 0 : at > last ? last : at;
+  settings_set_finish_beep((uint8_t)(at == 0 ? (int)SETTINGS_BEEP_DEFAULT : at == 1 ? (int)SETTINGS_BEEP_OFF
+                                                                                  : at - 1));
+}
+
 static void UI_AdjustFanDuty(int steps) { app_adjust_profile_fan_duty_percent((int16_t)steps); }
 static void UI_AdjustCaseFan(int steps) { app_adjust_case_fan_cj_setpoint_c_x10((int16_t)(5 * steps)); }
 static void UI_AdjustLeftGain(int steps) { app_adjust_left_cal_gain_x1000((int16_t)steps); }
@@ -1417,6 +1456,7 @@ static void UI_AdjustGraphTime(int steps)
 /* SETUP's rows, top to bottom. A new row needs only a line here. */
 static const ui_setting_t ui_settings[] = {
   {"UNITS", UI_ValueUnits, UI_AdjustUnits, NULL, 0U, UI_PROBE_NONE},
+  {"FINISH BEEP", UI_ValueFinishBeep, UI_AdjustFinishBeep, NULL, 10U, UI_PROBE_NONE},
   {"PROFILE FAN", UI_ValueFanDuty, UI_AdjustFanDuty, NULL, 5U, UI_PROBE_NONE},
   {"CASE FAN", UI_ValueCaseFan, UI_AdjustCaseFan, NULL, 4U, UI_PROBE_NONE},
   {"LEFT GAIN", UI_ValueLeftGain, UI_AdjustLeftGain, NULL, 10U, UI_PROBE_LEFT},
@@ -1434,13 +1474,18 @@ static const ui_setting_t ui_settings[] = {
 #define UI_SETTING_COUNT ((uint8_t)(sizeof ui_settings / sizeof ui_settings[0]))
 
 /* A row's value, ending where the list ends. A minus sign is three pixels wide, so that the longest value stays
- * clear of the longest name. */
+ * clear of the longest name. DEFAULT would run into its name, so it is in the small font. */
 static void UI_WriteValue(uint8_t page, const char *value)
 {
   bool negative = value[0] == '-';
   const char *digits = value + (negative ? 1 : 0);
   size_t width = 6U * strlen(digits) - 1U + (negative ? 4U : 0U);
   uint8_t x = (uint8_t)(UI_PLOT_RIGHT + 1U - width);
+  if (strcmp(value, "DEFAULT") == 0)
+  {
+    LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth("DEFAULT")), (uint8_t)(8U * page + 1U), "DEFAULT", false);
+    return;
+  }
   if (negative)
   {
     LCD_Fill(x, (uint8_t)(8U * page + 3U), (uint8_t)(x + 2U), (uint8_t)(8U * page + 3U));
@@ -2066,15 +2111,25 @@ static bool UI_IsGuardedOkAction(const app_status_t *status)
   }
 }
 
+static void UI_ShowStoppedHold(void)
+{
+  g_ui.page = (uint8_t)UI_PAGE_RUN;
+  g_ui.run_item = (uint8_t)UI_RUN_ITEM_BACK;
+  UI_RequestRedraw(true);
+}
+
 void ui_run_finished(bool bake)
 {
-  Buzzer_Play(3U, BUZZER_FINISHED_MS);
+  Buzzer_Finish();
   if (bake)
-  {
-    g_ui.page = (uint8_t)UI_PAGE_RUN;
-    g_ui.run_item = (uint8_t)UI_RUN_ITEM_BACK;
-    UI_RequestRedraw(true);
-  }
+    UI_ShowStoppedHold();
+}
+
+/* A tune's end is not a run or a bake: the setting does not change its sound. */
+void ui_tune_finished(void)
+{
+  Buzzer_Play(3U, BUZZER_FINISHED_MS);
+  UI_ShowStoppedHold();
 }
 
 static void UI_AdjustManualHold(int direction, bool repeat)
@@ -2127,6 +2182,8 @@ static void UI_RequestRedraw(bool changed_action)
 
 static void UI_ShowRun(bool reflow, bool started)
 {
+  if (started && buzzer_finish)
+    Buzzer_Play(0U, 0U); /* A long finish beep does not go on into the next run. */
   if (!reflow)
   {
     g_ui.page = UI_PAGE_RUN;
