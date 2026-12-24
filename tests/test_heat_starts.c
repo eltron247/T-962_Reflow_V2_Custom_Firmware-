@@ -33,18 +33,20 @@ typedef enum { NOWHERE, FROM_RUN, FROM_START, FROM_RESUME, FROM_TUNE, FROM_SERIA
 /* What changes the screen with no key. */
 typedef enum {
     EV_STOP, EV_REFLOW, EV_BAKE, EV_TUNE, EV_SERIAL_STOP, EV_UNITS, EV_GRAPH, EV_SELECT, EV_RUN_END, EV_TUNE_END,
-    EV_FIT_END, EVENT_COUNT
+    EV_FIT_END, EV_MODEL, EVENT_COUNT
 } event_t;
 
 static const char *const event_names[EVENT_COUNT] = {
     "latched stop", "serial reflow", "serial bake", "serial tune", "serial stop", "serial units",
-    "serial graph scale", "serial profile choice", "the run ends", "the tuning run ends", "the fit ends"
+    "serial graph scale", "serial profile choice", "the run ends", "the tuning run ends", "the fit ends",
+    "serial model"
 };
 
 typedef struct {
     uint64_t key;
     uint8_t select_id, last_id, stop, active, paused, holding;
     settings_data_t settings;
+    uint32_t model[HEAT_CONSTANTS];
 } seen_t;
 
 #define MAX_STATES 4096U
@@ -53,7 +55,7 @@ typedef struct {
     unsigned states, starts[SPOT_COUNT];
     unsigned pages, setup_rows, setup_edits, editor_fields, editor_entered, run_items, run_edits, profile_items;
     unsigned stops;
-    unsigned tune_items, tune_views;
+    unsigned tune_items, tune_views, model_items;
     unsigned changed[EVENT_COUNT]; /* States where this event changed the screen. */
     unsigned paused_stops; /* Runs of a stop arriving while a profile was paused. */
     /* What the event alone did, for the runs with a press under way to match. */
@@ -319,6 +321,13 @@ static uint64_t state_key(void)
         walk->setup_edits |= editing << cursor;
         if (ui_settings[cursor].ok == UI_OpenTune) /* What this row opens. */
             more = UI_TuneView(app_get_status());
+        if (ui_settings[cursor].ok == UI_OpenModel)
+            more = !UI_ModelIsDefault();
+        break;
+    case UI_PAGE_MODEL:
+        cursor = g_ui.dialog_item;
+        more = !UI_ModelIsDefault();
+        walk->model_items |= 1U << (2U * cursor + more);
         break;
     case UI_PAGE_TUNE:
         more = g_ui.tune_view;
@@ -390,6 +399,7 @@ static seen_t see(void)
     now.paused = profiles_get_status()->paused;
     now.holding = control_get_status()->enabled;
     memcpy(&now.settings, settings_get(), sizeof now.settings);
+    memcpy(now.model, settings_get_heat_model(), sizeof now.model);
     return now;
 }
 
@@ -403,6 +413,7 @@ static bool screen_changed(const seen_t *before, const seen_t *after)
     uint64_t shown = g_ui.page == UI_PAGE_SETUP ? ~(0xffULL << 24) : ~0ULL;
     return (before->key & shown) != (after->key & shown) || before->stop != after->stop || before->active != after->active ||
            before->holding != after->holding ||
+           (g_ui.page == UI_PAGE_MODEL && memcmp(before->model, after->model, sizeof before->model) != 0) ||
            (names && (before->select_id != after->select_id || before->last_id != after->last_id)) ||
            (graph && memcmp(&before->settings, &after->settings, sizeof before->settings) != 0);
 }
@@ -433,6 +444,12 @@ static void happen(event_t event, uint16_t pin, unsigned press_pass)
         break;
     case EV_SELECT:
         snprintf(line, sizeof line, "select profile %u\n", settings_get_last_profile_id() ? 0U : 2U);
+        break;
+    case EV_MODEL:
+        if (memcmp(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t)))
+            snprintf(line, sizeof line, "model default\n");
+        else
+            snprintf(line, sizeof line, "model 31 6.5 2.1 0.0032 0.25\n");
         break;
     default: line[0] = '\0'; break;
     }
@@ -537,7 +554,8 @@ static void event_run(event_t event, uint16_t pin)
                after.last_id == walk->alone.last_id && after.stop == walk->alone.stop &&
                after.active == walk->alone.active && after.paused == walk->alone.paused &&
                after.holding == walk->alone.holding &&
-               !memcmp(&after.settings, &walk->alone.settings, sizeof after.settings));
+               !memcmp(&after.settings, &walk->alone.settings, sizeof after.settings) &&
+               !memcmp(after.model, walk->alone.model, sizeof after.model));
     }
     if (event == EV_STOP && before.paused)
         stop_while_paused();
@@ -661,6 +679,7 @@ static void the_walk_reaches_everything_and_starts_heat_only_where_it_may(void)
     CHECK(walk->stops != 0U);
     CHECK(walk->paused_stops != 0U);
     CHECK(walk->tune_views == 15U && walk->tune_items == (1U << UI_TUNE_ITEM_COUNT) - 1U);
+    CHECK(walk->model_items == 15U); /* RESTORE DEFAULTS and BACK, with the built-in constants and with others. */
     CHECK(walk->starts[FROM_RUN] && walk->starts[FROM_START] && walk->starts[FROM_RESUME] && walk->starts[FROM_TUNE] &&
           walk->starts[FROM_SERIAL]);
     for (unsigned event = 0; event < EVENT_COUNT; ++event) {

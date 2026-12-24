@@ -1,5 +1,6 @@
-/* The AUTO TUNE screen: what it says, what starts and stops a run from it, and what it shows afterwards. The
- * whole application runs, on simulated ovens where a run is needed. Time is the simulated tick. */
+/* The AUTO TUNE screen: what it says, what starts and stops a run from it, and what it shows afterwards. And the
+ * HEATER MODEL screen with its RESTORE DEFAULTS. The whole application runs, on simulated ovens where a run is
+ * needed. Time is the simulated tick. */
 #include "heat_model.h"
 #include "screen.h"
 #include "plant.h"
@@ -556,6 +557,172 @@ static void a_serial_tune_uses_the_same_page(void)
     CHECK(setup_selected(SET_AUTO_TUNE));
 }
 
+/* ---- HEATER MODEL ---- */
+
+static const uint32_t MINE[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
+
+/* The five named values, each ending where the list ends. */
+static bool model_rows(const char *const values[HEAT_CONSTANTS])
+{
+    static const char *const names[HEAT_CONSTANTS] = {"ELEMENT S", "PROBE S", "RATE C/S", "LOSS /S", "CONVECTED"};
+    for (unsigned i = 0; i < HEAT_CONSTANTS; ++i)
+        if (!row(1U + i, names[i]) || !lcd_text(1U + i, 108U - 6U * (unsigned)strlen(values[i]), values[i], false))
+            return false;
+    return lcd_text(0U, 0U, "HEATER MODEL", false);
+}
+
+static bool restore_selected(bool selected)
+{
+    return lcd_text(6U, 0U, "RESTORE DEFAULTS", selected) && back_box(!selected);
+}
+
+static bool in_use(const uint32_t *model)
+{
+    return memcmp(settings_get_heat_model(), model, HEAT_CONSTANTS * sizeof *model) == 0;
+}
+
+static void open_model(void)
+{
+    open_setup(tap, SET_HEATER_MODEL);
+    tap(OK_START_Pin);
+}
+
+static void the_model_page_shows_the_constants_in_use(void)
+{
+    static const char *const built_in[] = {"25.000", "10.482", "2.4577", "0.001500", "0.500"};
+    static const char *const mine[] = {"31.000", "6.500", "2.1000", "0.003200", "0.250"};
+    static const char *const widest[] = {"45.000", "40.000", "5.5000", "0.015000", "0.600"};
+    static const char *const rounded[] = {"12.346", "2.201", "1.5001", "0.000001", "0.001"};
+    static const struct { const char *command; const char *const *shown; } cases[] = {
+        {"model 31 6.5 2.1 0.0032 0.25\n", mine},
+        {"model 45 40 5.5 0.015 0.6\n", widest},
+        {"model 12.345678 2.2005 1.50005 0.000001 0.0005\n", rounded},
+    };
+    boot_still();
+    open_setup(tap, SET_HEATER_MODEL);
+    CHECK(setup_value(setup_page(SET_HEATER_MODEL), "DEFAULT", true));
+    tap(OK_START_Pin);
+    CHECK(model_rows(built_in) && restore_selected(false));
+    tap(OK_START_Pin); /* A second tap on the SETUP row's OK lands on BACK. */
+    CHECK(setup_selected(SET_HEATER_MODEL));
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        send(cases[i].command);
+        CHECK(setup_value(setup_page(SET_HEATER_MODEL), "SET", true));
+        tap(OK_START_Pin);
+        CHECK(model_rows(cases[i].shown) && restore_selected(false));
+        tap(OK_START_Pin);
+    }
+}
+
+static void restore_defaults_saves_all_five(void)
+{
+    boot_still();
+    CHECK(app_save_heat_model(MINE) == SETTINGS_SAVE_WRITTEN);
+    open_model();
+    tap(UP_Pin);
+    CHECK(restore_selected(true));
+    beeps = 0U;
+    tap(OK_START_Pin); /* No confirm step. */
+    CHECK(in_use(settings_default_heat_model()) && row(7U, "SAV"));
+    CHECK(row(1U, "ELEMENT S") && lcd_text(1U, 72U, "25.000", false));
+    passes(100U);
+    CHECK(beeps == 2U && row(7U, "SAV"));
+    tap(OK_START_Pin); /* Again: nothing to write, and it says saved. */
+    CHECK(in_use(settings_default_heat_model()) && row(7U, "SAV"));
+    tap(DOWN_Pin);
+    tap(OK_START_Pin);
+    CHECK(setup_selected(SET_HEATER_MODEL) && setup_value(setup_page(SET_HEATER_MODEL), "DEFAULT", true));
+    app_init();
+    CHECK(in_use(settings_default_heat_model()));
+}
+
+static void a_failed_save_keeps_the_old_constants(void)
+{
+    static uint8_t flash[HOST_FLASH_SIZE];
+    boot_still();
+    CHECK(app_save_heat_model(MINE) == SETTINGS_SAVE_WRITTEN);
+    memcpy(flash, host_flash, sizeof flash);
+    open_model();
+    tap(UP_Pin);
+    host_flash_fail_erase = 1;
+    beeps = 0U;
+    tap(OK_START_Pin);
+    passes(100U);
+    host_flash_fail_erase = 0;
+    CHECK(in_use(MINE) && row(7U, "NOT SAVED") && beeps == 3U);
+    CHECK(lcd_text(1U, 72U, "31.000", false) && memcmp(flash, host_flash, sizeof flash) == 0);
+    app_init();
+    CHECK(in_use(MINE));
+}
+
+/* With a fit still to be saved: a restore that fails leaves it to finish, one that saves drops it. */
+static void only_a_saved_restore_drops_the_fit(void)
+{
+    for (unsigned fail = 0; fail < 2U; ++fail) {
+        plant_t p;
+        boot_oven(&p, 12, 1.0f);
+        CHECK(app_save_heat_model(MINE) == SETTINGS_SAVE_WRITTEN);
+        open_tune();
+        press_start();
+        run_to_end(&p);
+        tap(OK_START_Pin); /* BACK to SETUP. */
+        tap(DOWN_Pin);
+        CHECK(setup_selected(SET_HEATER_MODEL));
+        tap(OK_START_Pin);
+        tap(UP_Pin);
+        CHECK(tune_fitting() && restore_selected(true));
+        host_flash_fail_erase = (int)fail;
+        tap(OK_START_Pin);
+        host_flash_fail_erase = 0;
+        CHECK(tune_fitting() == (fail != 0U));
+        CHECK(in_use(fail ? MINE : settings_default_heat_model()));
+        tap(DOWN_Pin);
+        tap(OK_START_Pin);
+        tap(UP_Pin);
+        CHECK(setup_selected(SET_AUTO_TUNE));
+        tap(OK_START_Pin);
+        if (fail) {
+            fit_to_end(&p);
+            CHECK(tune_outcome(NULL) == TUNE_SAVED && row(1U, "SAVED"));
+        } else
+            CHECK(row(1U, "NOT SAVED") && row(2U, "TUNE CUT SHORT"));
+    }
+}
+
+/* The fit ends with the page open and OK going down on RESTORE DEFAULTS: the new constants are shown, and the
+ * press, aimed at the old ones, does not restore. The first turn finds the cycle the fit ends on. */
+static void a_fit_ending_under_the_page_takes_the_press(void)
+{
+    unsigned ends_at = 0U;
+    for (unsigned turn = 0; turn < 2U; ++turn) {
+        plant_t p;
+        host_tick = 100000U; /* Both turns alike. */
+        memset(host_flash, 0xff, sizeof host_flash);
+        boot_oven(&p, 12, 1.0f);
+        open_tune();
+        press_start();
+        run_to_end(&p);
+        tap(OK_START_Pin);
+        tap(DOWN_Pin);
+        tap(OK_START_Pin);
+        tap(UP_Pin);
+        CHECK(tune_fitting() && restore_selected(true));
+        for (unsigned i = 1U; tune_fitting(); ++i) {
+            CHECK(i < 100000U);
+            if (turn && i == ends_at - 1U)
+                GPIOB->IDR &= ~OK_START_Pin; /* Sampled on this cycle, debounced on the next. */
+            cycle(&p); /* 250 ms. */
+            ends_at = turn ? ends_at : i;
+        }
+        CHECK(ends_at > 2U && tune_outcome(NULL) == TUNE_SAVED);
+        cycles(&p, 4U);
+        key(OK_START_Pin, false);
+        cycles(&p, 4U);
+        CHECK(!in_use(settings_default_heat_model()));
+        CHECK(lcd_text(0U, 0U, "HEATER MODEL", false) && restore_selected(false));
+    }
+}
+
 int main(void)
 {
     int failed = test_case("AUTO TUNE opens with the cursor on BACK", the_page_opens_on_back);
@@ -570,5 +737,10 @@ int main(void)
     failed |= test_case("a rough fit keeps the old constants and says why", a_rough_fit_shows_why);
     failed |= test_case("a stuck probe and a failed write say why", a_stuck_probe_and_a_failed_write_show_why);
     failed |= test_case("a serial tune uses the same page", a_serial_tune_uses_the_same_page);
+    failed |= test_case("HEATER MODEL shows the constants in use", the_model_page_shows_the_constants_in_use);
+    failed |= test_case("RESTORE DEFAULTS saves all five", restore_defaults_saves_all_five);
+    failed |= test_case("a failed save keeps the old constants", a_failed_save_keeps_the_old_constants);
+    failed |= test_case("only a saved restore drops a fit", only_a_saved_restore_drops_the_fit);
+    failed |= test_case("a fit ending under HEATER MODEL takes the press", a_fit_ending_under_the_page_takes_the_press);
     return failed;
 }

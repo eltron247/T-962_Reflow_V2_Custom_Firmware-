@@ -41,6 +41,7 @@ typedef enum
   UI_PAGE_START, /* At power-on. */
   UI_PAGE_ABOUT,
   UI_PAGE_TUNE, /* AUTO TUNE */
+  UI_PAGE_MODEL, /* HEATER MODEL */
   UI_PAGE_COUNT
 } ui_page_t;
 
@@ -181,6 +182,7 @@ typedef struct
   uint8_t tune_item;
   bool tune_watch; /* A tuning run was shown and its result has not been left with OK. */
   uint32_t tune_start_ms;
+  uint32_t model_shown[HEAT_CONSTANTS]; /* What HEATER MODEL shows. */
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -317,6 +319,7 @@ static void UI_ShowRun(bool reflow, bool started);
 static void UI_OpenDiag(void);
 static void UI_OpenReset(void);
 static void UI_OpenTune(void);
+static void UI_OpenModel(void);
 static void UI_ToggleFan(void);
 static void UI_LeaveSetup(void);
 static void UI_ButtonsScreenChanged(bool up, bool down, bool ok, uint32_t now_ms);
@@ -1525,6 +1528,19 @@ static void UI_ValueFinishBeep(char *dst, size_t size)
     snprintf(dst, size, "DEFAULT");
 }
 
+static bool UI_ModelIsDefault(void)
+{
+  return memcmp(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t)) == 0;
+}
+
+static void UI_ValueModel(char *dst, size_t size)
+{
+  if (UI_ModelIsDefault())
+    snprintf(dst, size, "DEFAULT");
+  else
+    snprintf(dst, size, "SET");
+}
+
 static void UI_ValueFanDuty(char *dst, size_t size)
 {
   snprintf(dst, size, "%u%%", (unsigned)settings_get()->profile_fan_duty_percent);
@@ -1645,6 +1661,7 @@ static const ui_setting_t ui_settings[] = {
   {"GRAPH TEMP", UI_ValueGraphTemp, UI_AdjustGraphTemp, NULL, 2U, UI_PROBE_NONE},
   {"GRAPH TIME", UI_ValueGraphTime, UI_AdjustGraphTime, NULL, 2U, UI_PROBE_NONE},
   {"AUTO TUNE", NULL, NULL, UI_OpenTune, 0U, UI_PROBE_NONE},
+  {"HEATER MODEL", UI_ValueModel, NULL, UI_OpenModel, 0U, UI_PROBE_NONE},
   {"MANUAL FAN", UI_ValueFan, NULL, UI_ToggleFan, 0U, UI_PROBE_NONE},
   {"DIAGNOSTICS", NULL, NULL, UI_OpenDiag, 0U, UI_PROBE_NONE},
   {"FACTORY RESET", NULL, NULL, UI_OpenReset, 0U, UI_PROBE_NONE},
@@ -1749,6 +1766,17 @@ static void UI_DrawDiagPage(const app_status_t *status)
   FormatStorageStatusLine(line);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
   UI_DrawBox(22U, 15U, g_ui.dialog_item == (uint8_t)UI_DIALOG_ACT, "TEST", NULL);
+  UI_DrawBox(40U, 15U, g_ui.dialog_item == (uint8_t)UI_DIALOG_BACK, "BACK", NULL);
+}
+
+/* The five constants in use. RESTORE DEFAULTS is a row under them; BACK is where the cursor lands. */
+static void UI_DrawModelPage(void)
+{
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, "HEATER MODEL");
+  UI_DrawModel(1U, g_ui.model_shown);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, "RESTORE DEFAULTS");
+  if (g_ui.dialog_item == (uint8_t)UI_DIALOG_ACT)
+    UI_InvertRow(6U);
   UI_DrawBox(40U, 15U, g_ui.dialog_item == (uint8_t)UI_DIALOG_BACK, "BACK", NULL);
 }
 
@@ -2102,6 +2130,10 @@ static void UI_Render(void)
       UI_DrawTunePage(status);
       break;
 
+    case UI_PAGE_MODEL:
+      UI_DrawModelPage();
+      break;
+
     default:
       break;
   }
@@ -2273,6 +2305,29 @@ static void UI_SyncTune(const app_status_t *status)
   if (g_ui.page != (uint8_t)UI_PAGE_TUNE || (ui_tune_view_t)g_ui.tune_view == UI_TuneView(status))
     return;
   UI_ShowTune();
+  UI_RequestRedraw(true);
+}
+
+static void UI_ShowModel(void)
+{
+  g_ui.page = (uint8_t)UI_PAGE_MODEL;
+  g_ui.dialog_item = (uint8_t)UI_DIALOG_BACK;
+  memcpy(g_ui.model_shown, settings_get_heat_model(), sizeof g_ui.model_shown);
+}
+
+static void UI_OpenModel(void)
+{
+  UI_ShowModel();
+  Buzzer_BeepCount(1U);
+}
+
+/* A fit or serial `model` replaced the constants under the page. A press under way was aimed at the old ones. */
+static void UI_SyncModel(void)
+{
+  if (g_ui.page != (uint8_t)UI_PAGE_MODEL ||
+      memcmp(g_ui.model_shown, settings_get_heat_model(), sizeof g_ui.model_shown) == 0)
+    return;
+  UI_ShowModel();
   UI_RequestRedraw(true);
 }
 
@@ -2590,6 +2645,7 @@ static bool UI_Move(bool up, bool tap, uint16_t repeats)
 
     case UI_PAGE_DIAG:
     case UI_PAGE_FACTORY_RESET:
+    case UI_PAGE_MODEL:
       g_ui.dialog_item = (uint8_t)((g_ui.dialog_item + 1U) % UI_DIALOG_COUNT);
       return true;
 
@@ -2646,6 +2702,7 @@ void ui_task(uint32_t now_ms)
 
   const app_status_t *status = app_get_status();
   UI_SyncTune(status);
+  UI_SyncModel();
   /* Remember overlap from the first raw sample of OK through its debounce. */
   if (!g_ui.ok.stable_pressed && !g_ui.ok.last_sample_pressed)
     g_ui.ok_navigation_overlap = false;
@@ -2905,6 +2962,22 @@ void ui_task(uint32_t now_ms)
 
       case UI_PAGE_TUNE:
         UI_TuneOk(now_ms);
+        UI_Render();
+        break;
+
+      case UI_PAGE_MODEL:
+        if (g_ui.dialog_item == (uint8_t)UI_DIALOG_ACT)
+        {
+          settings_save_result_t result = app_save_heat_model(settings_default_heat_model());
+          memcpy(g_ui.model_shown, settings_get_heat_model(), sizeof g_ui.model_shown);
+          UI_ReportSave(result);
+        }
+        else
+        {
+          g_ui.page = (uint8_t)UI_PAGE_SETUP;
+          g_ui.setup_item = UI_SettingIndex(UI_OpenModel);
+          Buzzer_BeepCount(1U);
+        }
         UI_Render();
         break;
 
