@@ -58,6 +58,7 @@ static void boot(void)
     host_adc_flicker = 1;
     readings(250);
     app_init();
+    leave_start_screen(tap);
     cycles(2U);
 }
 
@@ -180,10 +181,11 @@ static void a_quick_second_tap_does_not_start(void)
 static void ok_just_let_go_elsewhere_does_not_start(void)
 {
     boot();
-    taps(UP_Pin, 3U); /* ABOUT, which does nothing. */
+    taps(UP_Pin, 3U);
     CHECK(main_menu(MENU_ABOUT));
+    tap(OK_START_Pin); /* Opens ABOUT. */
     cycles(2U);
-    tap(OK_START_Pin);
+    tap(OK_START_Pin); /* And leaves it, onto MAIN MENU. */
     CHECK(main_menu(MENU_ABOUT));
     tap(UP_Pin); /* Round to RUN. */
     CHECK(main_menu(MENU_RUN));
@@ -225,6 +227,14 @@ static void ok_while_a_key_repeats_does_not_start(void)
                 CHECK(!active() && !heat());
                 passes_over_run += !was_run || i == 0U;
                 was_run = true;
+            } else if (lcd_text(3U, 0U, "LAST RESET:", false)) {
+                /* The cursor had gone on to ABOUT before that OK registered, so OK opened it. */
+                release(pin);
+                cycles(2U);
+                tap(OK_START_Pin);
+                CHECK(main_menu(MENU_ABOUT));
+                press(pin);
+                was_run = false;
             } else {
                 was_run = false;
                 advance(20U);
@@ -400,6 +410,144 @@ static void leaving_the_editor_keeps_the_selection_loaded(void)
     }
 }
 
+/* Power-on with these reset flags, the start screen still to come. */
+static void power_on(uint32_t reset)
+{
+    host_adc_flicker = 1;
+    readings(250);
+    RCC->CSR = reset;
+    app_init();
+}
+
+static bool start_up(void)
+{
+    return start_screen() && lcd_text(4U, 33U, "V1.0 RC", false) && lcd_text(5U, 33U, "UNKNOWN", false) &&
+           side_box(49U, 63U, true) && small_text(115U, 51U, "OK", true) && small_text(111U, 57U, "MENU", true);
+}
+
+static void start_screen_leaves_by_itself(void)
+{
+    power_on(0U);
+    CHECK(start_up());
+    uint32_t shown = host_tick;
+    while (start_screen()) {
+        CHECK(!heat() && supervisor_stop()->cause == STOP_NONE);
+        advance(10U);
+    }
+    /* How long it stays is the requirement: about two seconds. */
+    CHECK(host_tick - shown >= 1900U && host_tick - shown <= 2100U);
+    CHECK(main_menu(MENU_SELECT) && !heat());
+}
+
+/* Whatever key, however long it stays down, it only leaves the start screen. */
+static void a_key_only_leaves_the_start_screen(void)
+{
+    static const uint16_t keys[] = {UP_Pin, DOWN_Pin, OK_START_Pin, UP_Pin | DOWN_Pin, OK_START_Pin | DOWN_Pin};
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
+        power_on(0U);
+        unsigned on = host_heat_on_writes;
+        CHECK(start_up());
+        press(keys[i]);
+        if (i == 3U) {
+            release(keys[i]); /* UP and DOWN together do nothing anywhere. */
+            CHECK(start_up() || main_menu(MENU_SELECT));
+            continue;
+        }
+        CHECK(main_menu(MENU_SELECT));
+        cycles(12U); /* Held past every repeat and guard. */
+        CHECK(main_menu(MENU_SELECT));
+        release(keys[i]);
+        cycles(2U);
+        CHECK(main_menu(MENU_SELECT) && !active() && !heat() && host_heat_on_writes == on);
+        tap(DOWN_Pin); /* The keys work from here. */
+        CHECK(main_menu(MENU_RUN));
+    }
+}
+
+static void a_stop_takes_the_start_screen(void)
+{
+    power_on(RCC_CSR_IWDGRSTF); /* A watchdog reset boots into its stop. */
+    CHECK(supervisor_stop()->cause == STOP_WATCHDOG && !start_screen());
+    advance(10U);
+    CHECK(lcd_text(0, 0, "STOP", false) && !heat());
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        CHECK(i < 100U);
+        cycles(1U);
+    }
+    tap(OK_START_Pin);
+    CHECK(main_menu(MENU_SELECT) && !heat());
+
+    power_on(0U); /* And one that latches while it is up. */
+    CHECK(start_screen());
+    host_adc_fail[6] = 1;
+    for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
+        CHECK(i < 100U);
+        advance(250U);
+    }
+    CHECK(lcd_text(0, 0, "STOP", false) && !heat());
+    host_adc_fail[6] = 0;
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        CHECK(i < 100U);
+        cycles(1U);
+    }
+    tap(OK_START_Pin);
+    CHECK(main_menu(MENU_SELECT) && !heat());
+}
+
+static void open_about(uint32_t reset)
+{
+    power_on(reset);
+    leave_start_screen(tap);
+    taps(UP_Pin, 3U);
+    CHECK(main_menu(MENU_ABOUT));
+    tap(OK_START_Pin);
+    CHECK(lcd_text(0, 0, "T-962 V2 FIRMWARE", false) && lcd_text(1U, 0U, "V1.0 RC", false) &&
+          lcd_text(2U, 0U, "UNKNOWN", false) && lcd_text(3U, 0U, "LAST RESET:", false));
+    CHECK(small_text(0U, 51U, "SEE LICENSE, NOTICE", false));
+    CHECK(side_box(49U, 63U, true) && small_text(115U, 51U, "OK", true) && small_text(111U, 57U, "MENU", true));
+}
+
+static bool row_blank(unsigned first, unsigned last)
+{
+    for (unsigned y = first; y <= last; ++y)
+        for (unsigned x = 0U; x < 108U; ++x)
+            if (lcd_pixel(x, y))
+                return false;
+    return true;
+}
+
+static void about_names_the_firmware_and_the_last_reset(void)
+{
+    open_about(RCC_CSR_PORRSTF | RCC_CSR_PINRSTF);
+    CHECK(small_text(0U, 32U, "POWER-ON", false) && small_text(36U, 32U, "PIN", false));
+    CHECK(row_blank(38U, 50U) && row_blank(57U, 63U)); /* A full-size chip saves, so nothing about saving. */
+
+    open_about(RCC_CSR_PINRSTF | RCC_CSR_SFTRSTF);
+    CHECK(small_text(0U, 32U, "PIN", false) && small_text(16U, 32U, "SOFTWARE", false));
+
+    host_flash_size_kb = 64U;
+    open_about(RCC_CSR_PINRSTF);
+    CHECK(small_text(0U, 32U, "PIN", false));
+    CHECK(small_text(0U, 58U, "NOT SAVED: 64KB FLASH", false));
+}
+
+static void any_key_leaves_about_and_does_nothing_else(void)
+{
+    static const uint16_t keys[] = {UP_Pin, DOWN_Pin, OK_START_Pin};
+    for (unsigned i = 0; i < 3U; ++i) {
+        open_about(RCC_CSR_PINRSTF);
+        unsigned on = host_heat_on_writes;
+        cycles(12U);
+        CHECK(lcd_text(3U, 0U, "LAST RESET:", false)); /* It waits for a key. */
+        press(keys[i]);
+        CHECK(main_menu(MENU_ABOUT));
+        cycles(12U);
+        release(keys[i]);
+        cycles(2U);
+        CHECK(main_menu(MENU_ABOUT) && !active() && !heat() && host_heat_on_writes == on);
+    }
+}
+
 int main(void)
 {
     int failed = test_case("browsing SELECT PROFILE shows every profile and selects nothing",
@@ -423,5 +571,12 @@ int main(void)
                         cursor_leaves_run_after_a_hold_and_setup);
     failed |= test_case("BACK and a stop leave the editor with the selection loaded",
                         leaving_the_editor_keeps_the_selection_loaded);
+    failed |= test_case("the start screen shows the firmware and leaves by itself for SELECT PROFILE",
+                        start_screen_leaves_by_itself);
+    failed |= test_case("a key only leaves the start screen", a_key_only_leaves_the_start_screen);
+    failed |= test_case("a latched stop shows instead of the start screen and over it", a_stop_takes_the_start_screen);
+    failed |= test_case("ABOUT names the firmware, the last reset and why nothing is saved",
+                        about_names_the_firmware_and_the_last_reset);
+    failed |= test_case("any key leaves ABOUT and does nothing else", any_key_leaves_about_and_does_nothing_else);
     return failed;
 }

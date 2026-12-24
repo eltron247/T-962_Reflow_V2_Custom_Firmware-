@@ -34,8 +34,14 @@ firmware; see NOTICE and LICENSE.
   serial log says why at boot.
 - MAIN MENU lists ABOUT, SETUP, BAKE/MANUAL MODE, SELECT PROFILE and RUN REFLOW PROFILE, with the selected
   profile's name and the oven temperature below. UP/DOWN moves the cursor and OK takes the row. The cursor
-  starts on SELECT PROFILE and returns there after a run, ABORT, an acknowledged stop and a serial stop. ABOUT
-  has no screen yet. BAKE/MANUAL MODE is the manual hold.
+  starts on SELECT PROFILE and returns there after a run, ABORT, an acknowledged stop and a serial stop.
+  BAKE/MANUAL MODE is the manual hold.
+- At power-on the start screen shows the firmware name, version and commit for two seconds or until a key, which
+  does nothing else. A latched stop shows its stop screen instead, and a serial start goes to the running screen.
+  After a factory reset the oven goes straight to MAIN MENU with the save result.
+- ABOUT shows the name, version and commit that serial `about` replies with, the last reset reason as in the boot
+  log, SEE LICENSE, NOTICE and, on a chip reporting under 128 KB of flash, that settings are not saved. Any key
+  returns to MAIN MENU.
 - SETUP is one scrolling list: UNITS, PROFILE FAN duty, CASE FAN temperature, LEFT GAIN, LEFT OFFSET, RIGHT GAIN,
   RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, GRAPH TIME scale, MANUAL FAN, DIAGNOSTICS, FACTORY RESET and BACK.
   OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL

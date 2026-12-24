@@ -59,6 +59,13 @@ static void tap(uint16_t pin)
     button(pin, false);
 }
 
+/* Power-on, then past the start screen. */
+static void power_on(void)
+{
+    app_init();
+    leave_start_screen(tap);
+}
+
 static void start(bool profile)
 {
     if (profile)
@@ -97,7 +104,7 @@ static void stop_case(void)
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     const typeof(stops[0]) *spec = &stops[stop_index];
     readings(spec->initial, spec->initial);
-    app_init();
+    power_on();
     start(profile_mode);
     if (spec->cause == STOP_STUCK)
         cycles(181);
@@ -141,7 +148,7 @@ static void stop_case(void)
 static void profile_start_guard(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     tap(OK_START_Pin); /* SELECT PROFILE. */
     tap(OK_START_Pin); /* Choose it: MAIN MENU, cursor on RUN. */
     CHECK(main_menu(MENU_RUN));
@@ -158,7 +165,7 @@ static void profile_start_guard(void)
 static void hold_start_guard(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     tap(UP_Pin);
     tap(OK_START_Pin); /* Open Manual. */
     tap(DOWN_Pin); /* TIME */
@@ -178,7 +185,7 @@ static void hold_start_guard(void)
 static void profile_buttons(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     tap(OK_START_Pin);
     tap(OK_START_Pin);
     step(1000);
@@ -227,7 +234,7 @@ static void profile_buttons(void)
 static void hold_double_stop(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     start(false);
     cycles(1);
     CHECK(app_get_status()->control_enabled && heat());
@@ -241,7 +248,7 @@ static void hold_double_stop(void)
 static void cj_noise(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     start(false);
     cycles(1);
     CHECK(heat());
@@ -274,7 +281,7 @@ static void hot_cj_through_sensing(void)
 {
     readings(250, 250);
     host_adc[6] = 450;
-    app_init();
+    power_on();
     cycles(181);
     CHECK(supervisor_stop()->cause == STOP_CJ && !heat() && fan());
     host_adc[0] = probe(600);
@@ -285,7 +292,7 @@ static void hot_cj_through_sensing(void)
 static void cj_outlier(void)
 {
     readings(1000, 1000);
-    app_init();
+    power_on();
     cycles(8);
     int before = app_get_status()->temps.left_c_x10;
     static const uint16_t bad[] = {40, 4090};
@@ -313,7 +320,7 @@ static void stop_keeps_stuck_reference(void)
 static void hold_limits(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     app_adjust_hold_target_c_x10(5000);
     CHECK(settings_get()->hold_target_c_x10 == 2600);
     app_adjust_hold_target_c_x10(-5000);
@@ -428,7 +435,7 @@ static void stuck_after_over_temperature(void)
 {
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(2750, 2750);
-    app_init();
+    power_on();
     start(profile_mode);
     readings(1000, 1000);
     cycles(40);
@@ -456,7 +463,7 @@ static void acknowledge(void)
 {
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(2750, 2750);
-    app_init();
+    power_on();
     start(false);
     readings(1000, 1000);
     cycles(40);
@@ -500,7 +507,7 @@ static void normal_hold(void)
 {
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(250, 250);
-    app_init();
+    power_on();
     start(false);
     cycles(1);
     CHECK(heat());
@@ -528,7 +535,7 @@ static void check_sound(unsigned count, unsigned on_ms, unsigned elapsed_ms)
 static void bake_warmup_timeout(void)
 {
     readings(790, 790); /* Out of band, with no continuous heat to trip STOP_NO_RISE. */
-    app_init();
+    power_on();
     const app_status_t *status = app_get_status();
     settings_set_bake_minutes(2);
     app_toggle_heat_force(host_tick);
@@ -547,7 +554,7 @@ static void bake_warmup_timeout(void)
 static void bake_exact_end(void)
 {
     readings(790, 790);
-    app_init();
+    power_on();
     const app_status_t *status = app_get_status();
     settings_set_bake_minutes(1);
     tap(UP_Pin);
@@ -604,7 +611,7 @@ static void active_hold_buttons(void)
         for (unsigned key = 0; key < 3; ++key) {
             int temp = state == 2 ? 735 : 250;
             readings(temp, temp);
-            app_init();
+            power_on();
             settings_set_bake_minutes(state == 0 ? 0 : 1);
             app_toggle_heat_force(host_tick);
             cycles(1);
@@ -636,7 +643,7 @@ static void bake_band_edges(void)
     for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; ++i) {
         int error = errors[i];
         readings(750, 750);
-        app_init();
+        power_on();
         const app_status_t *status = app_get_status();
         settings_set_hold_target_c_x10(status->temps.oven_avg_c_x10 - error);
         settings_set_bake_minutes(1);
@@ -645,7 +652,7 @@ static void bake_band_edges(void)
         CHECK(status->bake_warming_up == (error == -21 || error == 21));
     }
 
-    app_init();
+    power_on();
     settings_set_hold_target_c_x10(0); /* Exercise the validity guard in isolation. */
     settings_set_bake_minutes(1);
     host_adc_fail[0] = host_adc_fail[2] = 1;
@@ -660,7 +667,7 @@ static void bake_cold_junction(void)
         readings(750, 750);
         if (hot)
             host_adc[6] = 600; /* Warm enough that a hot raw sample stays in band. */
-        app_init();
+        power_on();
         const app_status_t *status = app_get_status();
         int16_t target = status->temps.oven_avg_c_x10;
         uint16_t cj_before = status->temps.cj_filtered_raw;
@@ -691,7 +698,7 @@ static void bake_cold_junction(void)
 static void bake_twelve_hours(void)
 {
     readings(790, 790);
-    app_init();
+    power_on();
     const app_status_t *status = app_get_status();
     settings_set_bake_minutes(720);
     app_toggle_heat_force(host_tick);
@@ -742,7 +749,7 @@ static void supervisor_bake_limit(void)
 static void profile_finish_sound(void)
 {
     readings(1000, 1000);
-    app_init();
+    power_on();
     profiles_select_slot(0);
     while (profiles_get_profile()->count > 1U)
         CHECK(profiles_delete_step(profiles_get_profile()->count - 1U));
@@ -758,7 +765,7 @@ static void profile_finish_sound(void)
 static void interrupted_runs_sound(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     app_toggle_profile(host_tick);
     cycles(4);
     CHECK(profiles_get_status()->active && !buzzer_on());
@@ -788,7 +795,7 @@ static void interrupted_runs_sound(void)
 static void cooldown(void)
 {
     readings(900, 900);
-    app_init();
+    power_on();
     CHECK(fan() && !heat() && supervisor_stop()->cause == STOP_NONE);
     cycles(181);
     readings(440, 440);
@@ -808,7 +815,7 @@ static void cooldown(void)
 static void watchdog(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     CHECK(IWDG->PR == 4 && IWDG->RLR == 1249);
     CHECK(IWDG->KR == 0xaaaa);
     host_adc_fail[0] = 1;
@@ -830,26 +837,26 @@ static void watchdog(void)
 static void reset_reporting(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     start(false);
     cycles(1);
     CHECK(heat());
     safety_crash(STOP_HARDFAULT);
     CHECK(!heat() && host_resets == 1);
-    app_init();
+    power_on();
     CHECK(supervisor_stop()->cause == STOP_HARDFAULT && fan() && !heat());
     ok(false);
     ok(true);
     CHECK(supervisor_stop()->cause == STOP_NONE);
     RCC->CSR = RCC_CSR_IWDGRSTF;
-    app_init();
+    power_on();
     CHECK(supervisor_stop()->cause == STOP_WATCHDOG && fan() && !heat());
 }
 
 static void eeprom(void)
 {
     readings(250, 250);
-    app_init();
+    power_on();
     CHECK(app_save_settings() == SETTINGS_SAVE_WRITTEN);
     profiles_select_slot(0U);
     profiles_set_edit_step(0);
@@ -865,7 +872,7 @@ static void eeprom(void)
     CHECK(storage_write_bytes(0, host_eeprom, 1) != 0);
     app_factory_reset();
     safety_factory_reset();
-    app_init();
+    power_on();
     CHECK(supervisor_stop()->cause == STOP_NONE);
     CHECK(host_eeprom_writes == 0);
 }

@@ -12,6 +12,10 @@
 #ifndef FW_COMMIT
 #define FW_COMMIT "unknown"
 #endif
+#define FW_VERSION "v1.0 RC"
+
+const char commands_version[] = FW_VERSION;
+const char commands_commit[] = FW_COMMIT;
 
 #define LINE_LIMIT 250U
 _Static_assert(sizeof "import profile 8 " - 1U + 4U * PROFILE_MAX_VALUES - 1U <= LINE_LIMIT,
@@ -728,7 +732,7 @@ static void dispatch(void)
     if (!strcmp(line, "help") || !strcmp(line, "?")) {
         reply_data = help;
     } else if (!strcmp(line, "about")) {
-        strcpy(line, "# T-962 V2 firmware v1.0 RC commit " FW_COMMIT "\n");
+        strcpy(line, "# T-962 V2 firmware " FW_VERSION " commit " FW_COMMIT "\n");
         reply = ONE_LINE;
         prepared = true;
     } else if (!strcmp(line, "values")) {

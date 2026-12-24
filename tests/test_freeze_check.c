@@ -35,11 +35,6 @@ static void expect_freeze_at(uint32_t tick)
     IWDG->KR = 0U;
 }
 
-static void boot(void)
-{
-    host_adc[6] = 1992;
-    app_init();
-}
 
 static void step(uint32_t ms)
 {
@@ -70,6 +65,13 @@ static void tap(uint16_t pin)
 {
     button(pin, true);
     button(pin, false);
+}
+
+static void boot(void)
+{
+    host_adc[6] = 1992;
+    app_init();
+    leave_start_screen(tap);
 }
 
 /* The banner sits in row 7, except on MAIN MENU, which uses all of row 7, and on a graph screen, whose side

@@ -65,7 +65,7 @@ def arguments(source, start):
 def small_checks(ui):
     """Everything drawn with the 3x5 font: literal arguments of its writers, and the formats of `tiny`."""
     checks = []
-    for name, text_arguments in (("LCD_Small", (2,)), ("UI_DrawBox", (3, 4)), ("UI_DrawFieldBox", (1,))):
+    for name, text_arguments in (("LCD_Small", (2,)), ("UI_DrawBox", (3, 4)), ("UI_DrawFieldBox", (1,)), ("UI_AboutReset", (3,))):
         calls = 0
         for call in re.finditer(rf"\b{name}\s*\(", ui):
             if re.search(r"\bstatic\s+void\s+$", ui[:call.start()]):

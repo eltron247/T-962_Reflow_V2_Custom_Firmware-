@@ -59,6 +59,8 @@ static void idle(void)
     CHECK(!supervisor_init(host_tick));
 }
 
+static void tap(uint16_t pins);
+
 static void boot_app(void)
 {
     host_adc[0] = 0U;
@@ -66,6 +68,7 @@ static void boot_app(void)
     host_adc[6] = 1992U;
     app_init();
     CHECK(supervisor_stop()->cause == STOP_NONE);
+    leave_start_screen(tap);
 }
 
 static void change_settings(unsigned n)

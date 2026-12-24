@@ -39,6 +39,13 @@ static void tap(uint16_t pin)
     advance(20);
 }
 
+/* Power-on, then past the start screen. */
+static void power_on(void)
+{
+    app_init();
+    leave_start_screen(tap);
+}
+
 static void taps(uint16_t pin, unsigned count)
 {
     while (count--)
@@ -82,7 +89,7 @@ static void check_slow_peak(int initial, bool cannot_follow)
 {
     static const profile_step_t steps[] = {{2150, 45000}, {1800, 60000}};
     readings(initial);
-    app_init();
+    power_on();
     select_steps(steps, 2);
     const int start = app_get_status()->temps.oven_avg_c_x10;
     const profile_status_t *profile = profiles_get_status();
@@ -136,7 +143,7 @@ static void check_missing_peak_sample(int temp, bool recover, stop_cause_t expec
 {
     static const profile_step_t steps[] = {{2150, 5000}};
     readings(temp);
-    app_init();
+    power_on();
     select_steps(steps, 1);
     app_toggle_profile(host_tick);
     const profile_status_t *profile = profiles_get_status();
@@ -275,7 +282,7 @@ static void pause_buttons(void)
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     static const profile_step_t steps[] = {{1550, 5000}, {2150, 30000}, {1400, 60000}};
     readings(1450);
-    app_init();
+    power_on();
     select_steps(steps, 3);
     int temp = 145000;
     app_toggle_profile(host_tick);
@@ -330,7 +337,7 @@ static void run_action_matrix(void)
             bool available = state != 4;
             static const profile_step_t step = {2150, 30000};
             readings(available ? 1450 : 1600);
-            app_init();
+            power_on();
             select_steps(&step, 1);
             app_toggle_profile(host_tick);
             cycles(1);
@@ -381,7 +388,7 @@ static void prepare_heat_chord(chord_screen_t screen, bool heat_selected)
 {
     static const profile_step_t step = {2150, 30000U};
     readings(1450);
-    app_init();
+    power_on();
     switch (screen) {
     case CHORD_RUN:
         tap(OK_START_Pin);
@@ -473,7 +480,7 @@ static void profile_fan(void)
 {
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(1000);
-    app_init();
+    power_on();
     int16_t start = app_get_status()->temps.oven_avg_c_x10;
     const profile_step_t steps[] = {{start, 40000}, {1500, 60000}};
     select_steps(steps, 2);
@@ -531,7 +538,7 @@ static void falling_fan(void)
 static void forced_fan_before_profile(void)
 {
     readings(250);
-    app_init();
+    power_on();
     open_setup(tap, SET_MANUAL_FAN);
     tap(OK_START_Pin);
     cycles(1);
@@ -553,7 +560,7 @@ static void forced_fan_before_profile(void)
 static void forced_fan_during_hold(void)
 {
     readings(250);
-    app_init();
+    power_on();
     app_toggle_fan_force();
     cycles(1);
     CHECK(fan() && !heat());
@@ -613,7 +620,7 @@ static uint32_t start_hold_after(run_end_t end)
 {
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(650);
-    app_init();
+    power_on();
     end_run(end);
     cycles(8);
     uint32_t start = host_tick;
@@ -653,7 +660,7 @@ static void hold_after_abort(void) { check_hold_after(PROFILE_ABORT); }
 static void stop_ack_clears_profile_edit(void)
 {
     readings(250);
-    app_init();
+    power_on();
     edit_first_slot();
     tap(DOWN_Pin);
     tap(OK_START_Pin); /* Enter TEMP. */
@@ -683,7 +690,7 @@ static void manual_hold(void)
 {
     host_model_lost_off = 1; /* These temperatures jump: no oven does that. */
     readings(1000);
-    app_init();
+    power_on();
     app_adjust_hold_target_c_x10(250);
     app_adjust_deadband_c_x10(10);
     settings_set_profile_fan_duty_percent(0);
@@ -709,7 +716,7 @@ static void engine_cannot_raise_ceiling(void)
 {
     static const profile_step_t steps[] = {{1900, 20000}, {2150, 20000}};
     readings(2000);
-    app_init();
+    power_on();
     select_steps(steps, 2);
     app_toggle_profile(host_tick);
     cycles(1);
@@ -799,7 +806,7 @@ static void engine_cannot_extend_deadline(void)
 {
     static const profile_step_t short_curve[] = {{1800, 5000}};
     readings(1000);
-    app_init();
+    power_on();
     select_steps(short_curve, 1);
     app_toggle_profile(host_tick);
     cycles(8);
@@ -819,7 +826,7 @@ static void healthy_deadline(void)
 {
     static const profile_step_t steps[] = {{1000, 60000}, {1800, 100000}, {1000, 60000}};
     readings(250);
-    app_init();
+    power_on();
     select_steps(steps, 3);
     app_toggle_profile(host_tick);
     const profile_status_t *profile = profiles_get_status();
@@ -849,7 +856,7 @@ static void healthy_deadline(void)
 static void long_pause(void)
 {
     readings(250);
-    app_init();
+    power_on();
     app_toggle_profile(host_tick);
     app_toggle_profile_pause(host_tick);
     cycles(2400);
@@ -905,7 +912,7 @@ static void built_in_profiles(void)
     static const uint32_t durations[] = {265000U, 270000U, 285000U, 280000U, 240000U};
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         readings(250);
-        app_init();
+        power_on();
         profiles_select_builtin(id);
         simulate_profile(durations[id], true);
     }
@@ -932,7 +939,7 @@ static void curve_matches_steps(void)
     static const profile_step_t steps[] = {{650, 10000U}, {1350, 10000U}, {850, 10000U}};
     static profile_status_t expected[201];
     readings(250);
-    app_init();
+    power_on();
     select_steps(steps, 3U);
     clock_start(0U, 250);
     for (unsigned i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
@@ -977,7 +984,7 @@ static void live_wait_pause(void)
 {
     static const profile_step_t steps[] = {{1500, 20000}, {1500, 20000}, {2150, 30000}};
     readings(250);
-    app_init();
+    power_on();
     select_steps(steps, 3U);
     settings_set_graph_temp_scale_extra_percent(0);
     app_toggle_profile(host_tick);
@@ -1061,7 +1068,7 @@ static void live_last_time_label(void)
 {
     static const profile_step_t steps[] = {{1500, 150000}, {1500, 150000}};
     readings(1500);
-    app_init();
+    power_on();
     select_steps(steps, 2U);
     app_toggle_profile(host_tick);
     for (unsigned i = 0; i < 40U; ++i) {
@@ -1074,7 +1081,7 @@ static void steep_live_pixels(void)
 {
     static profile_t curve = {.name = "STEEP", .kind = PROFILE_CURVE, .count = 48};
     readings(250);
-    app_init();
+    power_on();
     curve.values[0] = 25;
     for (unsigned i = 1; i < curve.count; ++i)
         curve.values[i] = 260;
@@ -1092,7 +1099,7 @@ static void measured_graph_gaps(void)
 {
     static const profile_step_t steps[] = {{1700, 5000}};
     readings(1400);
-    app_init();
+    power_on();
     select_steps(steps, 1);
     settings_set_graph_temp_scale_extra_percent(20);
     settings_set_graph_time_scale_extra_percent(0);
@@ -1125,7 +1132,7 @@ static void result_after_pause(void)
 {
     static const profile_step_t steps[] = {{1500, 5000}, {2080, 5000}};
     readings(1510);
-    app_init();
+    power_on();
     select_steps(steps, 2);
     settings_set_graph_temp_scale_extra_percent(20);
     set_average(1450);
@@ -1160,7 +1167,7 @@ static void result_spans_the_run(void)
 {
     static const profile_step_t steps[] = {{1700, 60000}};
     readings(1650);
-    app_init();
+    power_on();
     select_steps(steps, 1);
     settings_set_graph_temp_scale_extra_percent(20);
     settings_set_graph_time_scale_extra_percent(100);
@@ -1181,7 +1188,7 @@ static void finish_for_result(void)
 {
     static const profile_step_t steps[] = {{1800, 5000}};
     readings(1800);
-    app_init();
+    power_on();
     select_steps(steps, 1);
     app_toggle_profile(host_tick);
     while (profiles_get_status()->active)
@@ -1208,7 +1215,7 @@ static void result_screen_keys(void)
         static const profile_step_t steps[] = {{1800, 5000}};
         uint16_t pin = i < 3U ? pins[i] : pins[i - 3U];
         readings(1800);
-        app_init();
+        power_on();
         select_steps(steps, 1);
         app_toggle_profile(host_tick);
         cycles(i < 3U ? 19U : 2U);
@@ -1290,7 +1297,7 @@ static void builtin_run_summary(void)
     static const int16_t melt[] = {1830, 1830, 2170, 1380, 1830};
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         readings(melt[id]);
-        app_init();
+        power_on();
         profiles_select_builtin(id);
         check_summary_samples(melt[id], 0, NULL, NULL);
     }
@@ -1299,7 +1306,7 @@ static void builtin_run_summary(void)
 static void jittered_run_summary(void)
 {
     readings(1380);
-    app_init();
+    power_on();
     profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
     set_average(1380);
     cycles(1);
@@ -1315,7 +1322,7 @@ static void jittered_run_summary(void)
 static void hot_cj_run_summary(void)
 {
     readings(1450);
-    app_init();
+    power_on();
     profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP);
     app_toggle_profile(host_tick);
     const app_run_trace_t *trace = app_get_run_trace();
@@ -1354,7 +1361,7 @@ static void custom_run_summary(void)
     for (unsigned kind = PROFILE_STEPS; kind <= PROFILE_CURVE; ++kind) {
         for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
             readings(cases[i].melt);
-            app_init();
+            power_on();
             if (kind == PROFILE_STEPS) {
                 profile_step_t step = {cases[i].highest * 10, 5000};
                 select_steps(&step, 1);
@@ -1374,7 +1381,7 @@ static void finish_short_summary(void)
 {
     static const profile_step_t step = {1700, 5000};
     readings(1380);
-    app_init();
+    power_on();
     select_steps(&step, 1);
     set_average(1380);
     cycles(1);
@@ -1495,7 +1502,7 @@ static void full_curve(void)
 {
     static profile_t curve = {.name = "FULL CURVE", .kind = PROFILE_CURVE, .count = PROFILE_MAX_VALUES};
     readings(250);
-    app_init();
+    power_on();
     curve.values[0] = 260;
     for (unsigned i = 1; i <= 35; ++i)
         curve.values[i] = 25U + 5U * i;
@@ -1525,7 +1532,7 @@ static void longest_steps(void)
         {1600, 600000U}, {1850, 600000U}, {2050, 600000U}, {1800, 600000U}
     };
     readings(250);
-    app_init();
+    power_on();
     select_steps(steps, 8U);
     simulate_profile(4800000U, true);
 }
@@ -1538,7 +1545,7 @@ static void long_summary(void)
         {1800,600000}, {1800,600000}, {1800,600000}, {1800,600000}
     };
     readings(1800);
-    app_init();
+    power_on();
     set_average(1800);
     cycles(1);
     select_steps(steps, 8);
@@ -1562,7 +1569,7 @@ static void evenly_sampled_live_history(void)
 {
     static const profile_step_t step = {1800, 600000U};
     readings(1800);
-    app_init();
+    power_on();
     select_steps(&step, 1);
     app_toggle_profile(host_tick);
     const app_run_trace_t *trace = app_get_run_trace();
@@ -1620,7 +1627,7 @@ static void curve_point_edits(void)
         .name = "12345678901234567~", .kind = PROFILE_CURVE, .count = 3U, .values = {1, 80, 120}
     };
     readings(250);
-    app_init();
+    power_on();
     seed_curve(&curve);
     CHECK(strcmp(profiles_get_slot_name(0), curve.name) == 0);
     static const profile_t too_many = {.kind = PROFILE_CURVE, .count = PROFILE_MAX_VALUES + 1U};
@@ -1641,7 +1648,7 @@ static void curve_point_edits(void)
 static void graph_start(void)
 {
     readings(1000);
-    app_init();
+    power_on();
     tap(OK_START_Pin); /* SELECT PROFILE, at SAC305. */
     CHECK(lcd_text(0, 0, "SAC305", false));
     const profile_t *curve = profiles_get_profile();
@@ -1681,7 +1688,7 @@ static void preview_passes_every_segment_end(void)
 {
     static profile_t curve = {.name = "SAW", .kind = PROFILE_CURVE, .count = PROFILE_MAX_VALUES};
     readings(250);
-    app_init();
+    power_on();
     for (unsigned i = 0; i < curve.count; ++i)
         curve.values[i] = i % 2U ? 240U : 40U + i;
     seed_curve(&curve);
@@ -1713,7 +1720,7 @@ static void ok_on_completion(void)
     static const uint8_t actual[] = {0x7f,0x09,0x09,0x09,0x06,0, 0x7f,0x08,0x14,0x22,0x41,0};
     uint8_t home_item[sizeof host_lcd[2]];
     readings(1800);
-    app_init();
+    power_on();
     cycles(2); /* Render Home before saving its menu row. */
     memcpy(home_item, host_lcd[2], sizeof home_item);
     select_steps(steps, 1);
@@ -1739,7 +1746,7 @@ static void invalid_start(void)
 {
     readings(250);
     host_adc_fail[0] = host_adc_fail[2] = 1;
-    app_init();
+    power_on();
     CHECK(!app_get_status()->temps.oven_avg_valid);
     app_toggle_profile(host_tick);
     CHECK(profiles_get_status()->active && profiles_get_status()->start_c_x10 == 250);
@@ -1750,7 +1757,7 @@ static void late_graph_marker(void)
 {
     static const profile_step_t steps[] = {{2000, 5000}, {2150, 30000}, {1800, 30000}};
     readings(1850);
-    app_init();
+    power_on();
     select_steps(steps, 3);
     app_toggle_profile(host_tick);
     int temp = 185000;
@@ -1770,7 +1777,7 @@ static void missed_single_step_marker(void)
 {
     static const profile_step_t steps[] = {{2150, 10000}};
     readings(1660);
-    app_init();
+    power_on();
     select_steps(steps, 1);
     app_toggle_profile(host_tick);
     int temp = 166000;
@@ -1788,7 +1795,7 @@ static void invalid_cj_target_marker(void)
 {
     static const profile_step_t steps[] = {{1450, 5000}};
     readings(1400);
-    app_init();
+    power_on();
     select_steps(steps, 1);
     app_toggle_profile(host_tick);
     const app_run_trace_t *trace = app_get_run_trace();
@@ -1807,7 +1814,7 @@ static void check_cooldown_marker(bool reached)
 {
     static const profile_step_t steps[] = {{1900, 10000}, {1600, 10000}};
     readings(1850);
-    app_init();
+    power_on();
     select_steps(steps, 2);
     settings_set_graph_temp_scale_extra_percent(20);
     settings_set_graph_time_scale_extra_percent(0);

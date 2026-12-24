@@ -3,6 +3,7 @@
 #include "control.h"
 #include "sensors.h"
 #include "board.h"
+#include "commands.h"
 #include "faults.h"
 #include "profiles.h"
 #include "settings.h"
@@ -36,6 +37,8 @@ typedef enum
   UI_PAGE_SETUP,
   UI_PAGE_DIAG,
   UI_PAGE_FACTORY_RESET,
+  UI_PAGE_START, /* At power-on. */
+  UI_PAGE_ABOUT,
   UI_PAGE_COUNT
 } ui_page_t;
 
@@ -155,6 +158,7 @@ typedef struct
   bool ok_navigation_overlap;
   bool ok_heat_blocked;
   bool redraw_pending;
+  uint32_t start_ms; /* When the start screen appeared. */
 } ui_state_t;
 
 #define UI_LCD_UPDATE_MS 250U
@@ -162,6 +166,7 @@ typedef struct
 #define UI_RESUME_GUARD_MS 1000U /* A repeated press on PAUSE must not resume. */
 #define UI_START_GUARD_MS 400U   /* A double tap must not start heat; a quick select, then start, must. */
 #define UI_REPEAT_START_MS 500U
+#define UI_START_SCREEN_MS 2000U /* How long the start screen stays with no key: what it is for. */
 #define UI_REPEAT_RATE_MS  100U
 #define UI_BAKE_REPEAT_MINUTES 10
 #define UI_FAST_AFTER_REPEATS  10U /* A key held this long changes a SETUP value in larger steps. */
@@ -567,6 +572,7 @@ static uint16_t Font3x5_Glyph(char c)
     case ' ': return 000000;
     case ':': return 002020;
     case '-': return 000700;
+    case ',': return 000024;
     case '.': return 000002;
     case '/': return 011244;
     case '%': return 051245;
@@ -897,7 +903,8 @@ static void LCD_DrawFreezeCheck(void)
   {
     if (g_ui.page == UI_PAGE_HOME)
       page = 1U;
-    else if (g_ui.page == UI_PAGE_PROFILE_STATUS || g_ui.page == UI_PAGE_SELECT || g_ui.page == UI_PAGE_RESULT)
+    else if (g_ui.page == UI_PAGE_PROFILE_STATUS || g_ui.page == UI_PAGE_SELECT || g_ui.page == UI_PAGE_RESULT ||
+             g_ui.page == UI_PAGE_START || g_ui.page == UI_PAGE_ABOUT)
       x = 36U;
   }
   LCD_BufferWriteString(g_ui.lcd_back, x, page, "FREEZE CHECK");
@@ -1035,7 +1042,9 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
     g_ui.ok.stable_pressed = 1U;
     g_ui.ok.last_sample_pressed = 1U;
   }
-  g_ui.page = (uint8_t)UI_PAGE_HOME;
+  /* A factory reset comes back to the main menu, which reports whether it was saved. */
+  g_ui.page = (uint8_t)(factory_reset ? UI_PAGE_HOME : UI_PAGE_START);
+  g_ui.start_ms = HAL_GetTick();
   g_ui.graph.page = UI_PAGE_COUNT;
   (void)profiles_select_id(settings_get_last_profile_id());
   g_ui.select_id = settings_get_last_profile_id();
@@ -1615,6 +1624,58 @@ static void UI_DrawEditor(void)
   UI_DrawFieldBox(UI_EDITOR_BACK, "BACK");
 }
 
+static void UI_DrawStartPage(void)
+{
+  static const char *const name[] = {"T-962 V2", "FIRMWARE"};
+  for (uint8_t i = 0U; i < 2U; ++i)
+    LCD_BufferWriteName((uint8_t)((UI_PLOT_RIGHT + 2U - 6U * strlen(name[i])) / 2U), (uint8_t)(1U + i), name[i]);
+  LCD_BufferWriteName((uint8_t)((UI_PLOT_RIGHT + 2U - 6U * strlen(commands_version)) / 2U), 4U, commands_version);
+  LCD_BufferWriteName((uint8_t)((UI_PLOT_RIGHT + 2U - 6U * strlen(commands_commit)) / 2U), 5U, commands_commit);
+  UI_DrawBox(49U, 15U, true, "OK", "MENU");
+}
+
+/* One name of the last reset, on the next line when it would reach the side column. */
+static void UI_AboutReset(uint8_t *x, uint8_t *y, bool set, const char *top)
+{
+  if (!set)
+    return;
+  if (*x != 0U && *x + LCD_SmallWidth(top) > UI_PLOT_RIGHT + 1U)
+  {
+    *x = 0U;
+    *y = (uint8_t)(*y + 6U);
+  }
+  LCD_Small(*x, *y, top, false);
+  *x = (uint8_t)(*x + LCD_SmallWidth(top) + 5U);
+}
+
+static void UI_DrawAboutPage(void)
+{
+  LCD_BufferWriteName(0U, 0U, "T-962 V2 FIRMWARE");
+  LCD_BufferWriteName(0U, 1U, commands_version);
+  LCD_BufferWriteName(0U, 2U, commands_commit);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, "LAST RESET:");
+
+  /* The boot log's names. */
+  uint32_t reset = supervisor_reset_flags();
+  uint8_t x = 0U;
+  uint8_t y = 32U;
+  UI_AboutReset(&x, &y, reset & RCC_CSR_PORRSTF, "POWER-ON");
+  UI_AboutReset(&x, &y, reset & RCC_CSR_PINRSTF, "PIN");
+  UI_AboutReset(&x, &y, reset & RCC_CSR_SFTRSTF, "SOFTWARE");
+  UI_AboutReset(&x, &y, reset & RCC_CSR_IWDGRSTF, "INDEPENDENT-WATCHDOG");
+  UI_AboutReset(&x, &y, reset & RCC_CSR_WWDGRSTF, "WINDOW-WATCHDOG");
+  UI_AboutReset(&x, &y, reset & RCC_CSR_LPWRRSTF, "LOW-POWER");
+
+  LCD_Small(0U, 51U, "SEE LICENSE, NOTICE", false);
+  if (storage_flash_too_small())
+  {
+    char tiny[28];
+    snprintf(tiny, sizeof tiny, "NOT SAVED: %uKB FLASH", (unsigned)storage_flash_size_kb());
+    LCD_Small(0U, 58U, tiny, false);
+  }
+  UI_DrawBox(49U, 15U, true, "OK", "MENU");
+}
+
 static void UI_DrawMainMenu(const app_status_t *status)
 {
   static const char *const labels[UI_MENU_COUNT] = {
@@ -1792,6 +1853,14 @@ static void UI_Render(void)
 
     case UI_PAGE_PROFILE_STATUS:
       UI_DrawRunPage(status);
+      break;
+
+    case UI_PAGE_START:
+      UI_DrawStartPage();
+      break;
+
+    case UI_PAGE_ABOUT:
+      UI_DrawAboutPage();
       break;
 
     default:
@@ -2288,17 +2357,19 @@ void ui_task(uint32_t now_ms)
       g_ui.profile_item = UI_PROFILE_ITEM_ABORT;
   }
 
-  if (g_ui.page == UI_PAGE_RESULT && !nav_locked)
+  if ((g_ui.page == UI_PAGE_RESULT || g_ui.page == UI_PAGE_START || g_ui.page == UI_PAGE_ABOUT) && !nav_locked)
   {
-    /* Any key that was not already down when the screen appeared leaves it. */
+    /* Any key that was not already down when the screen appeared leaves it; the start screen also leaves by itself. */
     bool down = ButtonUpdate(&g_ui.down, down_pressed, now_ms);
     bool up = ButtonUpdate(&g_ui.up, up_pressed, now_ms);
     bool ok = UI_UpdateOkButton(ok_pressed, now_ms, false);
-    if (down || up || ok)
+    bool key = down || up || ok;
+    if (key || (g_ui.page == UI_PAGE_START && now_ms - g_ui.start_ms >= UI_START_SCREEN_MS))
     {
-      UI_ShowMainMenu(UI_MENU_SELECT);
+      UI_ShowMainMenu(g_ui.page == UI_PAGE_ABOUT ? UI_MENU_ABOUT : UI_MENU_SELECT);
       UI_ButtonsScreenChanged(up_pressed, down_pressed, ok_pressed, now_ms);
-      Buzzer_BeepCount(1U);
+      if (key)
+        Buzzer_BeepCount(1U);
       UI_Render();
     }
     else if (g_ui.redraw_pending || (now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS)
@@ -2384,8 +2455,12 @@ void ui_task(uint32_t now_ms)
               UI_ShowRun(true, true);
             Buzzer_BeepCount(2U);
             break;
+          case UI_MENU_ABOUT:
+            g_ui.page = (uint8_t)UI_PAGE_ABOUT;
+            Buzzer_BeepCount(1U);
+            break;
           default:
-            break; /* ABOUT does nothing yet. */
+            break;
         }
         if (g_ui.page == UI_PAGE_PROFILE_STATUS)
           render_live = true;

@@ -98,10 +98,10 @@ static inline bool menu_profile_row(const char *name, bool untested)
 /* The side column's 3x5 font. Each octal digit is a row, the top one first, and 4 is its left column. */
 static uint16_t small_glyph(char c)
 {
-    static const char letters[] = "ABCDEFIKLMNOPRSTUV- :0123456789";
+    static const char letters[] = "ABCDEFGHIKLMNOPRSTUVW,- :0123456789";
     static const uint16_t glyphs[] = {
-        025755, 065656, 034443, 065556, 074647, 074644, 072227, 055655, 044447, 057755, 065555, 025552, 065644, 065655,
-        034216, 072222, 055557, 055552, 000700, 000000, 002020,
+        025755, 065656, 034443, 065556, 074647, 074644, 034553, 055755, 072227, 055655, 044447, 057755, 065555,
+        025552, 065644, 065655, 034216, 072222, 055557, 055552, 055775, 000024, 000700, 000000, 002020,
         075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316
     };
     const char *at = strchr(letters, c);
@@ -270,5 +270,19 @@ static inline void open_setup(void (*press)(uint16_t), unsigned item)
         for (unsigned i = item; i < SET_COUNT; ++i)
             press(UP_Pin);
     CHECK(setup_selected(item));
+}
+
+/* What power-on shows until a key or a couple of seconds. */
+static inline bool start_screen(void)
+{
+    return lcd_text(1U, 30U, "T-962 V2", false) && lcd_text(2U, 30U, "FIRMWARE", false);
+}
+
+/* One UP press leaves it for MAIN MENU and does nothing else. No press when it is not up: a latched stop or a
+ * factory reset boots past it. */
+static inline void leave_start_screen(void (*press)(uint16_t))
+{
+    if (start_screen())
+        press(UP_Pin);
 }
 #endif

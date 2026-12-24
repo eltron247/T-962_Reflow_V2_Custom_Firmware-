@@ -172,9 +172,11 @@ static capture_t parse_capture(const row_t *rows, unsigned row_count, unsigned e
     return capture;
 }
 
+static uint32_t boot_tick;
+
 static void boot(uint32_t flags, bool stalled)
 {
-    host_tick = 0;
+    host_tick = boot_tick;
     host_eeprom_fail = host_eeprom_hang = 0;
     wire_len = 0;
     wire[0] = '\0';
@@ -522,12 +524,22 @@ static void passes(unsigned count)
     }
 }
 
+/* Boots early enough that the start screen has run out, with the oven passes a real boot has, so that a test starts
+ * on MAIN MENU at the beginning of a control period. */
 static void ready(void)
 {
+    boot_tick = 0U - 2000U;
     boot(RCC_CSR_PORRSTF, false);
+    boot_tick = 0U;
     CHECK(!commands_heat_start_allowed());
     passes(40);
     CHECK(parse_capture(NULL, 0, 0).dumped == 256);
+    for (uint32_t tick = 0U - 1750U; tick != 250U; tick += 250U) { /* Control passes, as in the oven. */
+        task_at(tick);
+        drain();
+    }
+    CHECK(!start_screen());
+    host_tick = 60U; /* The EEPROM dump's reads move the clock that far after a boot. */
     clear_wire();
 }
 
@@ -1371,8 +1383,17 @@ static void command(const char *input, const char *reply)
     expect_reply(reply);
 }
 
+static void serial_tap(uint16_t pin);
+
 static void serial_button(uint16_t pin, bool pressed)
 {
+    /* The start screen is still up when the first button of a test is pressed soon after boot. */
+    static bool leaving;
+    if (pressed && !leaving) {
+        leaving = true;
+        leave_start_screen(serial_tap);
+        leaving = false;
+    }
     if (pressed)
         GPIOB->IDR &= ~pin;
     else
@@ -2939,6 +2960,19 @@ static void serial_changes_under_run(void)
     }
 }
 
+static void serial_start_leaves_the_start_screen(void)
+{
+    boot(RCC_CSR_PORRSTF, false);
+    passes(40);
+    clear_wire();
+    CHECK(start_screen());
+    command("select profile 0\n", "Selected profile 0: SN63PB37\n# ok\n");
+    send("reflow\n");
+    passes(3);
+    CHECK(profiles_get_status()->active);
+    CHECK(!start_screen() && run_abort(false) && run_pause("PAUSE", true));
+}
+
 int main(void)
 {
     host_preheat_off = 1; /* These cases time things from the profile's clock; preheat has its own. */
@@ -3000,5 +3034,7 @@ int main(void)
     failed |= test_case("OK landing as a stop latches does not acknowledge it", serial_ok_as_stop_latches);
     failed |= test_case("OK landing as a reflow completes leaves its graph up", serial_ok_as_reflow_completes);
     failed |= test_case("a screen change restarts the START guard", serial_screen_change_restarts_start_guard);
+    failed |= test_case("a serial start from the start screen goes to the running screen",
+                        serial_start_leaves_the_start_screen);
     return failed;
 }
