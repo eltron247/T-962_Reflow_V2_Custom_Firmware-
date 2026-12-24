@@ -183,9 +183,9 @@ The result goes to the serial port only:
 Nothing asks for these lines; they end with `# ok` like the reply to a command.
 
 All five are saved together, by the same path as `model`, if the fit error is at most 2.5 C RMS. Otherwise the old
-ones stay and the last line says why: `kept old: error over 2.5 C`, `kept old: a probe stuck` (one side, at least 10
-C above rest, stayed within 0.5 C while the other moved 15 C) or `not saved` (the flash write failed; the old ones
-stay). `model default` undoes a tune.
+ones stay and the last line says why: `kept old: error over 2.5 C`, `kept old: a probe stuck` (one side stayed within
+0.5 C while the other moved 15 C) or `not saved` (the flash write failed; the old ones stay). `model default` undoes a
+tune.
 
 A saved constant can sit at an end of its range, where the run does not tell it apart from the others: in 52 of the
 78 simulated runs at least one did (element lag 18 times, probe lag 21, convected share 24).
@@ -201,10 +201,13 @@ runs for the unbroken minute that its "not heating" rule needs:
 
 - **Readings frozen.** During a run, if neither probe's raw ADC code has changed at all for 90 seconds, or while
   15 seconds of heat were given, it stops with `PROBE BOTH`. This uses no model and no stored constant. A single
-  code of flicker on either side restarts both counts, as does the start or resume of a run. The `values` command
-  reports the longest such time (`unchanged`) and the most heat given in one (`heated`) of the current or last
-  run: the margins of the two limits. In the first measured run the codes stayed still for up to 52 s at rest and
-  the right one first moved 8 s after heat on.
+  code of flicker on either side restarts both counts, as does the start of a run. A pause does not: the 90 seconds
+  stand still during it and the heat already given stays counted, so pausing and resuming gets no more heat. The
+  stop can be acknowledged only once either code has differed, at any time since the stop, from the value it froze
+  at (a `PROBE` stop for an unreadable probe, which names its side, only needs the probe to read again). The `values`
+  command reports the longest such time (`unchanged`) and the most heat given in one (`heated`) of the current or
+  last run: the margins of the two limits. In the first measured run the codes stayed still for up to 52 s at rest
+  and the right one first moved 8 s after heat on.
 - **Model lost.** While the reading stays within 5 C, the drift falling by more than 0.35 C/s from its highest
   means the heat given is not showing up. It stops with `NO_RISE`.
 

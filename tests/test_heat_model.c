@@ -700,17 +700,22 @@ static void still_codes_stop(void)
         CHECK(until_probe_stop(&c, 14250, 200000) == 14250U + SUPERVISOR_STILL_HEAT_MS);
     }
 
-    /* So does the start of a run, and a resume. */
+    /* So does the start of a run. A resume does not: the heat given before the pause still counts. */
     c = heating_cycle();
     supervisor_init(0);
     supervisor_begin_profile(0, c.target, 600000U, c.target);
     CHECK(until_probe_stop(&c, 250, 14000) == 0);
-    supervisor_set_profile_paused(14000, true);
+    supervisor_end_run();
+    supervisor_begin_profile(14000, c.target, 600000U, c.target);
+    CHECK(until_probe_stop(&c, 14250, 28000) == 0);
+    supervisor_set_profile_paused(28000, true);
     c.heat_request = false;
-    CHECK(until_probe_stop(&c, 14250, 200000) == 0); /* A pause is not part of the run. */
+    CHECK(until_probe_stop(&c, 28250, 200000) == 0); /* A pause is not part of the run. */
     supervisor_set_profile_paused(200000, false);
     c.heat_request = true;
-    CHECK(until_probe_stop(&c, 200250, 400000) == 200250U + SUPERVISOR_STILL_HEAT_MS);
+    /* 14 s of heat were given before the pause, the cycle it cut included: one second is left. The first step
+     * after the resume enables the heater. */
+    CHECK(until_probe_stop(&c, 200250, 400000) == 200250U + 1000U);
     supervisor_stop_t kept = *supervisor_stop();
     CHECK(kept.cause == STOP_PROBE && supervisor_still()->most_heat_ms == SUPERVISOR_STILL_HEAT_MS);
 
@@ -725,6 +730,170 @@ static void still_codes_stop(void)
         supervisor_step(now, &c);
         CHECK(supervisor_stop()->cause == STOP_NONE);
     }
+}
+
+/* A pause stops the 90 s clock, and only that: a code that moves during it starts both counts again. */
+static void a_pause_stops_only_the_frozen_codes_clock(void)
+{
+    supervisor_cycle_t c = heating_cycle();
+    c.heat_request = false;
+    supervisor_init(0);
+    supervisor_begin_profile(0, c.target, 600000U, c.target);
+    CHECK(until_probe_stop(&c, 250, 60000) == 0);
+    supervisor_set_profile_paused(60000, true);
+    CHECK(until_probe_stop(&c, 60250, 160000) == 0);
+    supervisor_set_profile_paused(160000, false);
+    /* 59.75 s had been counted when the pause came. */
+    CHECK(until_probe_stop(&c, 160250, 400000) == 160000U + 30250U);
+
+    c = heating_cycle();
+    supervisor_init(0);
+    supervisor_begin_profile(0, c.target, 600000U, c.target);
+    CHECK(until_probe_stop(&c, 250, 14000) == 0);
+    supervisor_set_profile_paused(14000, true);
+    CHECK(until_probe_stop(&c, 14250, 100000) == 0);
+    ++c.code[0];
+    CHECK(until_probe_stop(&c, 100250, 200000) == 0);
+    supervisor_set_profile_paused(200000, false);
+    CHECK(until_probe_stop(&c, 200250, 400000) == 200250U + SUPERVISOR_STILL_HEAT_MS);
+}
+
+/* Both probes frozen at rest, and the profile paused for a second again and again, more often than 15 s of heat
+ * takes: the heat given in all still stops the run. */
+typedef struct { uint32_t heat_ms; uint8_t cause, pauses; } paused_frozen_t;
+static const unsigned PAUSED_OVENS[] = {0, 23};
+#define PAUSE_EVERY_MIN_S 3U
+#define PAUSE_EVERY_COUNT 10U /* 3 to 12 s. */
+
+static void paused_frozen_run(unsigned index, void *out)
+{
+    paused_frozen_t *result = out;
+    plant_t p;
+    plant_reset(&p, &OVENS[PAUSED_OVENS[index / PAUSE_EVERY_COUNT]], 1.25f, 1.0f);
+    app_init();
+    p.code[0] = host_adc[0];
+    p.code[1] = host_adc[2];
+    app_toggle_profile(host_tick);
+    CHECK(profiles_get_status()->active);
+    unsigned every = (PAUSE_EVERY_MIN_S + index % PAUSE_EVERY_COUNT) * 4U;
+    for (unsigned k = 1; k < 4800 && supervisor_stop()->cause == STOP_NONE; ++k) {
+        plant_cycle(&p);
+        result->heat_ms += heat_pin() ? 250U : 0U;
+        if (k % every == 0 && !profiles_get_status()->paused) {
+            app_toggle_profile_pause(host_tick);
+            result->pauses += profiles_get_status()->paused && result->pauses < 255U;
+        } else if (k % every == 4 && profiles_get_status()->paused)
+            app_toggle_profile_pause(host_tick);
+    }
+    result->cause = (uint8_t)supervisor_stop()->cause;
+}
+
+static void repeated_pauses_on_frozen_probes(void)
+{
+    unsigned count = sizeof PAUSED_OVENS / sizeof PAUSED_OVENS[0] * PAUSE_EVERY_COUNT;
+    paused_frozen_t *all = run_parallel(count, sizeof *all, paused_frozen_run);
+    uint32_t most = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        CHECK(all[i].cause != STOP_NONE && all[i].pauses > 0);
+        most = all[i].heat_ms > most ? all[i].heat_ms : most;
+    }
+    printf("  both probes frozen, paused every 3 to 12 s: all stopped, after at most %.2f s of heat\n",
+           most * 0.001);
+    /* The limit on heat, and the cycle that reaches it. */
+    CHECK(most <= SUPERVISOR_STILL_HEAT_MS + 250U);
+}
+
+/* A healthy oven paused in the preheat before its probes have moved: here they first move after 8 s of heat, as in
+ * the first measured run, or in a long pause, 10 s into it, as the heat already given reaches them. */
+static void a_pause_before_the_codes_move_does_not_stop(void)
+{
+    static const unsigned PAUSE_CYCLES[] = {4, 400};
+    for (unsigned one = 0; one < 2; ++one) {
+        plant_t p;
+        plant_reset(&p, &OVENS[23], 1.25f, 1.0f);
+        app_init();
+        p.code[0] = host_adc[0];
+        p.code[1] = host_adc[2];
+        host_adc_flicker = 0;
+        app_toggle_profile(host_tick);
+        unsigned heated = 0;
+        bool paused = false;
+        for (unsigned k = 0; k < 720 && supervisor_stop()->cause == STOP_NONE; ++k) {
+            plant_cycle(&p);
+            heated += heat_pin();
+            if (heated == 32)
+                p.code[0] = p.code[1] = -1;
+            if (heated == 24 && !paused) {
+                CHECK(profiles_get_status()->preheating && p.code[0] >= 0);
+                app_toggle_profile_pause(host_tick);
+                paused = true;
+                for (unsigned n = 0; n < PAUSE_CYCLES[one]; ++n) {
+                    if (n == 40)
+                        p.code[0] = p.code[1] = -1;
+                    plant_cycle(&p);
+                }
+                app_toggle_profile_pause(host_tick);
+                CHECK(!profiles_get_status()->paused);
+            }
+        }
+        CHECK(paused && heated > 100 && supervisor_stop()->cause == STOP_NONE);
+        app_abort_profile();
+    }
+}
+
+/* A frozen-code stop may be acknowledged once either code has been off its frozen value, however briefly. */
+static void a_frozen_code_stop_waits_for_a_code_to_move(void)
+{
+    supervisor_cycle_t c = heating_cycle();
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    uint32_t now = until_probe_stop(&c, 250, 200000);
+    CHECK(now != 0);
+    supervisor_end_run(); /* As the application does. */
+    c.heating = c.heat_request = false;
+    for (unsigned k = 0; k < 40; ++k)
+        supervisor_step(now += 250U, &c);
+    CHECK(!supervisor_stop()->ready && !supervisor_acknowledge());
+    ++c.code[0];
+    supervisor_step(now += 250U, &c);
+    CHECK(supervisor_stop()->ready);
+    --c.code[0]; /* Back again: it has been seen. */
+    supervisor_step(now += 250U, &c);
+    CHECK(supervisor_stop()->ready && supervisor_acknowledge());
+
+    /* A new stop starts again, and the other conditions still hold. */
+    c = heating_cycle();
+    supervisor_begin_run(now, c.target, 0);
+    now = until_probe_stop(&c, now + 250U, now + 200000U);
+    CHECK(now != 0);
+    supervisor_end_run();
+    c.heating = c.heat_request = false;
+    supervisor_step(now += 250U, &c);
+    CHECK(!supervisor_stop()->ready);
+    c.valid[1] = false;
+    ++c.code[1]; /* Moved while unreadable: not ready until readable, and then it has moved. */
+    supervisor_step(now += 250U, &c);
+    CHECK(!supervisor_stop()->ready);
+    --c.code[1];
+    c.valid[1] = true;
+    c.peak[0] = 2801;
+    supervisor_step(now += 250U, &c);
+    CHECK(!supervisor_stop()->ready);
+    c.peak[0] = 0;
+    supervisor_step(now += 250U, &c);
+    CHECK(supervisor_stop()->ready);
+
+    /* An unreadable probe's stop, on its one side, is ready as soon as the probe reads. */
+    c = heating_cycle();
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    c.valid[1] = false;
+    for (now = 250; now <= 750; now += 250)
+        supervisor_step(now, &c);
+    CHECK(supervisor_stop()->cause == STOP_PROBE && supervisor_stop()->side == SIDE_RIGHT);
+    c.valid[1] = true;
+    supervisor_step(now, &c);
+    CHECK(supervisor_stop()->ready);
 }
 
 static void model_lost_stops(void)
@@ -1037,6 +1206,10 @@ int main(void)
     failed |= test_case("the modulator never switches twice within a second", modulator_periods);
     failed |= test_case("drift belongs to a run and is limited by the heat rate", drift_belongs_to_a_run);
     failed |= test_case("unchanged raw codes stop a run by heat given or by time", still_codes_stop);
+    failed |= test_case("a pause stops only the frozen codes' clock", a_pause_stops_only_the_frozen_codes_clock);
+    failed |= test_case("repeated pauses on frozen probes give no more heat", repeated_pauses_on_frozen_probes);
+    failed |= test_case("a pause before the codes move does not stop", a_pause_before_the_codes_move_does_not_stop);
+    failed |= test_case("a frozen-code stop waits for a code to move", a_frozen_code_stop_waits_for_a_code_to_move);
     failed |= test_case("a lost model stops a run as not heating", model_lost_stops);
     failed |= test_case("holds and reflow curves on 26 ovens, both kinds of constants", normal_runs);
     failed |= test_case("both probes frozen on 40 ovens stop below 280 C", frozen_probes);
