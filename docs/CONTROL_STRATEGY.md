@@ -168,18 +168,25 @@ completed run, with the heater off, it fits the five constants to the average of
 starts (Levenberg-Marquardt, starting from the built-in set, inside the loadable ranges, with a slow wall mass held
 fixed). It does a little in every control cycle: at most about 170,000 instructions, counted under qemu, which is
 roughly 30 ms of the 250 ms cycle at 8 MHz, estimated from that count and not timed on the board. A run or hold
-started meanwhile pauses the fit. Setting constants by hand, a factory reset or switching off discards it.
+started meanwhile pauses the fit, and an edit open on the screen holds the save back. A stop that latches after the
+run, setting constants by hand, a factory reset or switching off discards it.
 
 The result goes to the serial port only:
 
     # tune old model element ... probe ... rate ... loss ... convected ...
     # tune new model element ... probe ... rate ... loss ... convected ...
     # tune saved, fit error 0.64 C
+    # ok
+
+Nothing asks for these lines; they end with `# ok` like the reply to a command.
 
 All five are saved together, by the same path as `model`, if the fit error is at most 2.5 C RMS. Otherwise the old
 ones stay and the last line says why: `kept old: error over 2.5 C`, `kept old: a probe stuck` (one side, at least 10
 C above rest, stayed within 0.5 C while the other moved 15 C) or `not saved` (the flash write failed; the old ones
 stay). `model default` undoes a tune.
+
+A saved constant can sit at an end of its range, where the run does not tell it apart from the others: in 52 of the
+78 simulated runs at least one did (element lag 18 times, probe lag 21, convected share 24).
 
 To see more than the five constants, such as how the two sides differ and how fast the fan cools, log the run and
 give the log to `tools/fit_heat_model.py` (below), which fits each side. The log must start with at least 5 s of
@@ -214,6 +221,21 @@ Holds of 15 minutes, built-in constants, against the on/off control it replaces 
 | 100 C | 10.9 / 19.4 C | 0.2 / 10.8 C | 13.1 C | 0.2 C |
 | 150 C | 6.5 / 16.2 C | 0.2 / 10.5 C | 12.4 C | 0.3 C |
 | 200 C | 3.9 / 14.0 C | 0.2 / 10.1 C | 11.0 C | 0.2 C |
+
+Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and runs stopped of 234):
+
+| Fan loss | Hold | On/off | model | Stopped, on/off | model |
+| --- | --- | --- | --- | --- | --- |
+| 0.008 /s | 75 C | 12.9 / 23.9 C | 0.8 / 11.4 C | 53 | 0 |
+| 0.008 /s | 100 C | 11.1 / 21.5 C | 0.2 / 11.3 C | 60 | 9 |
+| 0.008 /s | 150 C | 6.2 / 17.2 C | 0.2 / 10.8 C | 79 | 25 |
+| 0.008 /s | 200 C | 3.5 / 14.0 C | 0.2 / 10.2 C | 120 | 77 |
+| 0.010 /s | 75 C | 12.7 / 22.9 C | 0.8 / 11.3 C | 47 | 0 |
+| 0.010 /s | 100 C | 11.0 / 20.9 C | 0.2 / 11.1 C | 54 | 9 |
+| 0.010 /s | 150 C | 6.3 / 18.3 C | 0.2 / 10.7 C | 76 | 25 |
+| 0.010 /s | 200 C | 3.7 / 14.7 C | 0.2 / 9.8 C | 118 | 78 |
+
+At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
 
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
 worst still about 10 C on a few ovens; SAC305 peaks a median 3.8 C and LOWTEMP 2.4 C under their peaks.
@@ -258,6 +280,9 @@ Holds on the tuned ovens, before and after:
 | 150 C | 5.1 C | 2.9 C | 11 (7 model lost, 4 sides apart) | 6 (hot side over target) |
 | 200 C | 2.2 C | 1.8 C | 30 (1 model lost, 7 hot side, 22 sides apart) | 30 (7 hot side, 23 sides apart) |
 
+A fan loss of 0.008 or 0.010 /s in place of each oven's own changes none of this: run on its own, the sweep gives
+the same numbers at all three, but for the longest run.
+
 Tuning cannot change how far apart an oven's sides are. At 200 C one oven that held before tuning stopped after it.
 
 With probes reading less than the oven's real rise, the hottest true temperature any simulated tuning run reached:
@@ -280,7 +305,9 @@ No stop can see two probes that both read low, and the run then heats the oven f
 - **Both probes stuck at a wrong value whose codes still flicker** are covered only by the model-lost rule, which
   depends on the constants. With the built-in ones, a freeze 2 C under a 150 C target at 19% less than rated
   power let one simulated chamber reach 311 C. After the target is lowered or raised it is much worse: one
-  simulated chamber reached 432 C (200 C lowered to 150, built-in constants).
+  simulated chamber reached 432 C (200 C lowered to 150, built-in constants). This is accepted for attended runs
+  only (D-66): the rule's 0.35 C/s must be tightened from the measured hold power at 75, 100 and 150 C before the
+  oven counts as qualified for unattended use.
 - **A hold started soon after the last one can stop with `NO_RISE`** although nothing is wrong. The model does
   not learn drift between runs, so its elements and chamber are off when the next run begins, and settling that
   reads as heat going missing. Simulated 150 C holds, stopped and restarted, share of runs that stop:

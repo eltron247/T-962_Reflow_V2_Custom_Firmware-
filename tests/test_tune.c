@@ -560,8 +560,8 @@ static void a_bad_fit_saves_nothing(void)
     CHECK(built_in_model() && flash_unchanged());
 }
 
-/* The fit computes only while no run is active, waits for an edit or a stop to clear before saving, and gives
- * way to constants set by hand. */
+/* The fit computes only while no run is active, waits for an edit to close before saving, and gives way to
+ * constants set by hand. (A stop latched after the run drops it, in app.c.) */
 static void the_fit_stays_out_of_the_way(void)
 {
     plant_t p;
