@@ -24,8 +24,8 @@
 #define FALL_SIDE_MS 20000U      /* For each side: the right went 8 s without a new low. */
 #define FALL_AVERAGE_MS 8000U    /* The average: 3 s in the fall, 4.9 s when the fan came back after 8 s off. */
 #define GAP_CLOSE_MS 30000U      /* Without the fan the gap must go on closing. No log shows how fast it does. */
-/* A side whose raw code stays put is not falling. The longest a printed reading over 60 C stood in the logged
- * cooldowns: 7 s with the fan on, 11 s with fan and heat off, as in an alert after the fan has stopped. */
+/* A side whose raw code stays put is not falling. The longest a printed reading over 60 C stood in the logs: 7 s
+ * with the fan on in cooldowns, and 18 s, longer than this limit, with fan and heat off in a 75 C hold. */
 #define FALL_STILL_MS SUPERVISOR_STILL_HEAT_MS
 /* The probes lag the fan: a gap may first pass 60 C this long after a fan that was cooling has stopped. The logged
  * fall's gap widened by 10 C in the 8 s after it. A requirement time. */
