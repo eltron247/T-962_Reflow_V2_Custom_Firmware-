@@ -11,6 +11,7 @@
 #include "supervisor.h"
 #include "temps.h"
 #include "tune.h"
+#include "tunes.h"
 #include "main.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -200,6 +201,7 @@ typedef struct
 #define BUZZER_SHORT_MS 70U
 #define BUZZER_FINISHED_MS 300U
 #define BUZZER_GAP_MS 90U
+#define BUZZER_PREVIEW_LEAD_MS 60U /* Silence first, so that a preview does not run on from the one it replaces. */
 
 #define UI_GRAPH_MIN_C_X10       0
 #define UI_GRAPH_MIN_MAX_C_X10 1000
@@ -232,8 +234,11 @@ static bool ButtonRepeat(button_debounce_t *btn, uint32_t now_ms);
 
 static uint8_t buzzer_count;
 static uint16_t buzzer_on_ms;
-static bool buzzer_finish; /* The pattern playing is a finish beep of a chosen length. */
+static bool buzzer_finish; /* The pattern playing is a finish beep of a chosen length, or a tune. */
 static uint32_t buzzer_start;
+static const tune_t *buzzer_tune; /* NULL: no tune is playing. */
+static int buzzer_part;           /* A tune's: -1 the lead, then even a beep and odd the gap after it. */
+static uint32_t buzzer_edge;      /* The tick that ends the part. */
 static stop_cause_t displayed_stop;
 static bool stop_ready;
 static uint32_t stop_beep_ms;
@@ -241,6 +246,7 @@ static uint32_t stop_beep_ms;
 static void Buzzer_Play(uint8_t count, uint16_t on_ms)
 {
   buzzer_finish = false;
+  buzzer_tune = NULL;
   buzzer_count = count;
   buzzer_on_ms = on_ms;
   buzzer_start = HAL_GetTick();
@@ -253,15 +259,37 @@ static void Buzzer_BeepCount(uint8_t count)
     Buzzer_Play(count, BUZZER_SHORT_MS);
 }
 
+static uint32_t Buzzer_PartMs(const tune_t *tune, int part)
+{
+  const tune_beep_t *beep = &tune->beeps[part / 2];
+  return (uint32_t)(part % 2 == 0 ? beep->on : beep->off) * TUNES_UNIT_MS;
+}
+
+/* A tune plays once. It counts as a beep of a chosen length: a new press ends it, and a key's own beep does not
+ * overwrite it. */
+static void Buzzer_PlayTune(const tune_t *tune, uint32_t lead_ms)
+{
+  Buzzer_Play(0U, 0U);
+  buzzer_finish = true;
+  buzzer_count = 1U;
+  buzzer_tune = tune;
+  buzzer_part = lead_ms != 0U ? -1 : 0;
+  buzzer_edge = buzzer_start + (lead_ms != 0U ? lead_ms : Buzzer_PartMs(tune, 0));
+  board_buzzer_set(lead_ms == 0U);
+}
+
 /* The end of a profile or a timed bake, as the FINISH BEEP setting says. */
 static void Buzzer_Finish(void)
 {
   uint8_t beep = settings_get()->finish_beep;
+  const tune_t *tune = tunes_by_number(beep);
   if (beep >= 1U && beep <= SETTINGS_BEEP_MAX_DS)
   {
     Buzzer_Play(1U, (uint16_t)(beep * 100U));
     buzzer_finish = true;
   }
+  else if (tune != NULL)
+    Buzzer_PlayTune(tune, 0U);
   else if (beep != SETTINGS_BEEP_OFF)
     Buzzer_Play(3U, BUZZER_FINISHED_MS);
 }
@@ -284,6 +312,22 @@ static void UI_ReportSave(settings_save_result_t result)
 
 static void Buzzer_Update(uint32_t now_ms)
 {
+  if (buzzer_tune != NULL)
+  {
+    /* One part at most in a pass, so that a late one cannot skip a beep or a gap. Each part's end is counted from
+     * the one before and not from the pass, so a late pass does not stretch the tune. */
+    if ((int32_t)(now_ms - buzzer_edge) >= 0)
+    {
+      if (++buzzer_part > 2 * (buzzer_tune->count - 1)) /* Past the last beep. */
+      {
+        Buzzer_Play(0U, 0U);
+        return;
+      }
+      buzzer_edge += Buzzer_PartMs(buzzer_tune, buzzer_part);
+    }
+    board_buzzer_set(buzzer_part % 2 == 0);
+    return;
+  }
   uint32_t elapsed = now_ms - buzzer_start;
   uint32_t period = buzzer_on_ms + BUZZER_GAP_MS;
   if (elapsed / period >= buzzer_count)
@@ -349,7 +393,8 @@ static bool ButtonUpdate(button_debounce_t *btn, bool sample_pressed, uint32_t n
       {
         btn->last_repeat_ms = now_ms;
         btn->repeats = 0U;
-        /* A new press ends a finish beep of a chosen length. A key that was down before it started is not one. */
+        /* A new press ends a finish beep of a chosen length, or a tune. A key that was down before it started is not
+         * one. */
         if (buzzer_finish && now_ms - btn->last_change_ms <= now_ms - buzzer_start)
           Buzzer_Play(0U, 0U);
         return true;
@@ -1101,6 +1146,7 @@ void ui_init(bool factory_reset, settings_save_result_t reset_result)
   board_buzzer_init();
   buzzer_count = 0U;
   buzzer_finish = false;
+  buzzer_tune = NULL;
   displayed_stop = STOP_NONE;
   if (factory_reset)
     UI_ReportSave(reset_result);
@@ -1529,10 +1575,13 @@ static void UI_ValueUnits(char *dst, size_t size)
 static void UI_ValueFinishBeep(char *dst, size_t size)
 {
   unsigned beep = settings_get()->finish_beep;
+  const tune_t *tune = tunes_by_number(beep);
   if (beep == SETTINGS_BEEP_OFF)
     snprintf(dst, size, "OFF");
   else if (beep >= 1U && beep <= SETTINGS_BEEP_MAX_DS)
     snprintf(dst, size, "%u.%uS", beep / 10U, beep % 10U);
+  else if (tune != NULL)
+    snprintf(dst, size, "%s", tune->name);
   else
     snprintf(dst, size, "DEFAULT");
 }
@@ -1614,16 +1663,31 @@ static void UI_AdjustUnits(int steps)
   app_toggle_display_units();
 }
 
-/* Along DEFAULT, OFF, then each tenth of a second up to the longest. */
+/* Along DEFAULT, OFF, the tunes by name, then each tenth of a second up to the longest. A step onto a tune plays
+ * it. A number that has no tune is at DEFAULT. */
 static void UI_AdjustFinishBeep(int steps)
 {
   int beep = settings_get()->finish_beep;
-  int at = beep == SETTINGS_BEEP_OFF ? 1 : beep >= 1 && beep <= (int)SETTINGS_BEEP_MAX_DS ? beep + 1 : 0;
-  int last = (int)SETTINGS_BEEP_MAX_DS + 1;
-  at += steps;
+  int tunes = (int)tunes_count();
+  const tune_t *tune = tunes_by_number((unsigned)beep);
+  int from = beep == SETTINGS_BEEP_OFF ? 1
+             : beep >= 1 && beep <= (int)SETTINGS_BEEP_MAX_DS ? 1 + tunes + beep
+             : tune != NULL ? 2 + (int)(tune - tunes_get(0U))
+                            : 0;
+  int last = 1 + tunes + (int)SETTINGS_BEEP_MAX_DS;
+  int at = from + steps;
   at = at < 0 ? 0 : at > last ? last : at;
-  settings_set_finish_beep((uint8_t)(at == 0 ? (int)SETTINGS_BEEP_DEFAULT : at == 1 ? (int)SETTINGS_BEEP_OFF
-                                                                                  : at - 1));
+  if (at == from)
+    return; /* A tune that is playing is not started again. */
+  tune = at >= 2 && at < 2 + tunes ? tunes_get((unsigned)(at - 2)) : NULL;
+  settings_set_finish_beep((uint8_t)(tune != NULL ? (int)tune->number
+                                     : at == 0    ? (int)SETTINGS_BEEP_DEFAULT
+                                     : at == 1    ? (int)SETTINGS_BEEP_OFF
+                                                  : at - 1 - tunes));
+  if (tune != NULL)
+    Buzzer_PlayTune(tune, BUZZER_PREVIEW_LEAD_MS);
+  else if (buzzer_tune != NULL)
+    Buzzer_Play(0U, 0U);
 }
 
 static void UI_AdjustFanDuty(int steps) { app_adjust_profile_fan_duty_percent((int16_t)steps); }
@@ -1677,7 +1741,8 @@ static uint8_t UI_SettingIndex(void (*ok)(void))
 }
 
 /* A row's value, ending where the list ends. A minus sign is three pixels wide, so that the longest value stays
- * clear of the longest name. DEFAULT would run into its name, so it is in the small font. */
+ * clear of the longest name. DEFAULT and a tune's name would run into their row's name, so they are in the small
+ * font. */
 static void UI_WriteValue(uint8_t page, const char *value)
 {
   bool negative = value[0] == '-';
@@ -1687,6 +1752,13 @@ static void UI_WriteValue(uint8_t page, const char *value)
   if (strcmp(value, "DEFAULT") == 0)
   {
     LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth("DEFAULT")), (uint8_t)(8U * page + 1U), "DEFAULT", false);
+    return;
+  }
+  const tune_t *tune = tunes_named(value);
+  if (tune != NULL)
+  {
+    /* A column short of the other values: a selected row ends there, and most last letters need an edge of it. */
+    LCD_Small((uint8_t)(UI_PLOT_RIGHT - LCD_SmallWidth(tune->name)), (uint8_t)(8U * page + 1U), tune->name, false);
     return;
   }
   if (negative)
@@ -1711,7 +1783,7 @@ static void UI_DrawSetupPage(const app_status_t *status)
     LCD_BufferWriteString(g_ui.lcd_back, 0U, (uint8_t)(row + 1U), setting->label);
     if (setting->value != NULL)
     {
-      char value[10];
+      char value[TUNES_NAME_MAX + 1U];
       setting->value(value, sizeof value);
       UI_WriteValue((uint8_t)(row + 1U), value);
     }

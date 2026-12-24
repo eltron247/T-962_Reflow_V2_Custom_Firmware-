@@ -49,10 +49,13 @@ firmware; see NOTICE and LICENSE.
   FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature. DIAGNOSTICS has
   the raw readings and the EEPROM test, and FACTORY RESET asks first. GRAPH TEMP scale stretches the graphs'
   temperature axis. The graph time scale (serial setting 8) is still stored, but the screen no longer lists it.
-- FINISH BEEP is the sound at the end of a profile or a timed bake. DEFAULT is three short beeps. A length from
-  0.1 to 25.0 s gives one beep that long, and OFF gives none. A new press of any of the three keys ends a long beep,
-  and the press does its usual work. A stop's alarm replaces it and a new run ends it. A key does not cut short
-  DEFAULT's beeps, a tune's end or an alarm. Tune ends, saves and alarms sound the same whatever it says.
+- FINISH BEEP is the sound at the end of a profile or a timed bake. UP goes from DEFAULT to OFF, the tunes by name
+  and then the lengths. DEFAULT is three short beeps and OFF gives none. A length from 0.1 to 20.0 s gives one beep
+  that long. A tune is a rhythm of beeps (the buzzer has one tone), played once: BEETHOVEN, COIN, HAIRCUT,
+  IMPERIAL, JINGLE, MARIO, ROCK YOU, TETRIS, WM TELL and ZELDA. Stepping onto a tune in SETUP plays it. A new press
+  of any of the three keys ends a long beep or a tune, and the press does its usual work. A stop's alarm replaces it
+  and a new run ends it. A key does not cut short DEFAULT's beeps, AUTO TUNE's end or an alarm. AUTO TUNE's end,
+  saves and alarms sound the same whatever it says.
 - AUTO TUNE fits the heater model to your oven, about 8 minutes of heating and cooling and then the fit. It needs
   both sides under 40 C and says why when it cannot start. The cursor starts on BACK; move to START and press OK.
   STOP TUNE ends it with nothing saved. While it fits the heat is off and you may leave the page; the fit goes on
@@ -134,9 +137,10 @@ firmware; see NOTICE and LICENSE.
   table, including edits already applied to a slot. Replay the lines in order and wait for each
   `# ok` before sending the next.
 - `select profile <id>` saves the selection and updates the oven's menus. `setting <id> <value>`
-  takes the decimal precision and range shown by `list settings`. Setting 13 is the finish beep: 1 to 250 tenths of
-  a second, 251 for off, 0 for DEFAULT. Use a leading digit before a
-  decimal point and write temperatures in Celsius even with a Fahrenheit display. Before `# ok`,
+  takes the decimal precision and range shown by `list settings`. Setting 13 is the finish beep: 1 to 200 tenths of
+  a second, 251 for off, 0 for DEFAULT, or a tune: 201 MARIO, 202 COIN, 203 ZELDA, 204 IMPERIAL, 205 TETRIS,
+  206 WM TELL, 207 BEETHOVEN, 208 HAIRCUT, 209 JINGLE, 210 ROCK YOU. A number with no tune is DEFAULT. Use a leading
+  digit before a decimal point and write temperatures in Celsius even with a Fahrenheit display. Before `# ok`,
   a successful setting replies with `# <id> <name> <value>` for the stored value, in list format
   without the range.
 - `import profile <slot> t,t,...` accepts 2–48 whole-C curve points from 1 to 260 and drops

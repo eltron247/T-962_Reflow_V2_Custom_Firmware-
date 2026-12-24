@@ -927,7 +927,7 @@ static void diagnostics(void)
         "# 8 graph time scale extra % 10 (0..100)\n# 9 left offset C 0.0 (-20.0..20.0)\n"
         "# 10 left gain 1.000 (0.800..1.200)\n# 11 right offset C 0.0 (-20.0..20.0)\n"
         "# 12 right gain 1.000 (0.800..1.200)\n"
-        "# 13 finish beep 0.1 s, 0 default, 251 off 0 (0..251)\n# ok\n"));
+        "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0 (0..251)\n# ok\n"));
     clear_wire();
 
     settings_set_left_calibration(812, -7);
@@ -938,7 +938,7 @@ static void diagnostics(void)
                        "# 10 left gain 0.812 (0.800..1.200)\n"
                        "# 11 right offset C 2.6 (-20.0..20.0)\n"
                        "# 12 right gain 1.191 (0.800..1.200)\n"
-                       "# 13 finish beep 0.1 s, 0 default, 251 off 0 (0..251)\n# ok\n"));
+                       "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0 (0..251)\n# ok\n"));
     clear_wire();
 }
 
@@ -2942,13 +2942,13 @@ static void open_boxes_on_slot(unsigned slot)
     CHECK(boxes(BOX_USE));
 }
 
-/* Setting 13 takes the stored byte: tenths of a second, 251 for none, 0 for the three beeps. */
+/* Setting 13 takes the stored byte: tenths of a second, a tune's number, 251 for none, 0 for the three beeps. */
 static void serial_finish_beep(void)
 {
     ready();
-    command("setting 13 25\n", "# 13 finish beep 0.1 s, 0 default, 251 off 25\n# ok\n");
+    command("setting 13 25\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 25\n# ok\n");
     CHECK(settings_get()->finish_beep == 25U);
-    command("setting 13 251\n", "# 13 finish beep 0.1 s, 0 default, 251 off 251\n# ok\n");
+    command("setting 13 251\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 251\n# ok\n");
     settings_init(); /* As after a reboot. */
     CHECK(settings_get()->finish_beep == SETTINGS_BEEP_OFF);
     const char *const invalid = "# error: invalid setting\n";
@@ -2957,8 +2957,8 @@ static void serial_finish_beep(void)
     command("setting 13 -1\n", invalid);
     command("setting 13 2.5\n", invalid);
     CHECK(settings_get()->finish_beep == SETTINGS_BEEP_OFF);
-    command("setting 13 250\n", "# 13 finish beep 0.1 s, 0 default, 251 off 250\n# ok\n");
-    command("setting 13 0\n", "# 13 finish beep 0.1 s, 0 default, 251 off 0\n# ok\n");
+    command("setting 13 250\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 250\n# ok\n");
+    command("setting 13 0\n", "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0\n# ok\n");
     CHECK(settings_get()->finish_beep == SETTINGS_BEEP_DEFAULT);
 }
 

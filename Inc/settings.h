@@ -9,10 +9,10 @@
 #define SETTINGS_VERSION 0x000AU
 #define SETTINGS_BAKE_MAX_MINUTES 720
 /* finish_beep: the sound at the end of a run or a bake. 1 to SETTINGS_BEEP_MAX_DS is one beep of that many tenths
- * of a second and SETTINGS_BEEP_OFF none. Every other value is the three short beeps: it was the spare byte, so
- * older records hold 0 there, or 255. */
+ * of a second, a tune's number (tunes.h, above the lengths) that tune, and SETTINGS_BEEP_OFF none. Every other value
+ * is the three short beeps: it was the spare byte, so older records hold 0 there, or 255. */
 #define SETTINGS_BEEP_DEFAULT 0U
-#define SETTINGS_BEEP_MAX_DS  250U
+#define SETTINGS_BEEP_MAX_DS  200U
 #define SETTINGS_BEEP_OFF     251U
 
 typedef struct

@@ -1,10 +1,12 @@
-/* The FINISH BEEP setting: what a run's and a bake's end sound like, and that no other sound is changed by it. */
+/* The FINISH BEEP setting: what a run's and a bake's end sound like, its tunes, and that no other sound is changed by
+ * it. */
 #include "app.h"
 #include "control.h"
 #include "profiles.h"
 #include "settings.h"
 #include "storage.h"
 #include "supervisor.h"
+#include "tunes.h"
 #include "ui.h"
 #include "test.h"
 #include "screen.h"
@@ -13,6 +15,49 @@
 
 /* A short beep that takes over from a finish beep on the pass the press registers: two passes of debounce first. */
 #define OVER_PASSES (SHORT_PASSES + 2U)
+
+/* The tunes as ruled, in the menu's order: each beep's length and the gap after it, in passes of 10 ms. */
+typedef struct { uint8_t number; const char *name; unsigned count; uint8_t beeps[19][2]; } ruled_t;
+static const ruled_t RULED[] = {
+    {207, "BEETHOVEN", 8, {{15,7},{15,7},{15,7},{100,40},{15,7},{15,7},{15,7},{160,0}}},
+    {202, "COIN", 2, {{8,7},{70,0}}},
+    {208, "HAIRCUT", 7, {{24,6},{10,6},{10,6},{24,6},{24,36},{24,6},{24,0}}},
+    {204, "IMPERIAL", 9, {{42,8},{42,8},{42,8},{31,6},{7,6},{42,8},{31,6},{7,6},{90,0}}},
+    {209, "JINGLE", 11, {{16,7},{16,7},{36,10},{16,7},{16,7},{36,10},{16,7},{16,7},{36,7},{16,7},{80,0}}},
+    {201, "MARIO", 14, {{9,6},{9,21},{9,21},{9,6},{24,6},{24,36},{24,36},{24,21},{24,21},{24,21},{24,6},{24,6},{9,6},
+                        {24,0}}},
+    {210, "ROCK YOU", 12, {{20,17},{20,17},{40,35},{20,17},{20,17},{40,35},{20,17},{20,17},{40,35},{20,17},{20,17},
+                           {40,0}}},
+    {205, "TETRIS", 19, {{34,6},{14,6},{14,6},{34,6},{14,6},{14,6},{34,6},{14,6},{14,6},{34,6},{14,6},{14,6},{54,6},
+                         {14,6},{34,6},{34,6},{34,6},{34,6},{70,0}}},
+    {206, "WM TELL", 18, {{7,6},{7,6},{17,7},{7,6},{7,6},{17,7},{7,6},{7,6},{17,7},{17,7},{17,7},{7,6},{7,6},{17,7},
+                          {7,6},{7,6},{17,7},{60,0}}},
+    {203, "ZELDA", 11, {{90,6},{42,30},{8,6},{8,6},{8,6},{8,6},{90,30},{14,6},{14,6},{14,6},{96,0}}},
+};
+#define RULED_COUNT (sizeof RULED / sizeof RULED[0])
+enum { R_BEETHOVEN, R_COIN, R_HAIRCUT, R_IMPERIAL, R_JINGLE, R_MARIO, R_ROCK_YOU, R_TETRIS, R_WM_TELL, R_ZELDA };
+
+/* Exactly this tune, whole and once, from the skip-th pulse heard. */
+static bool heard_tune(const ruled_t *tune, unsigned skip)
+{
+    bool same = heard.count == skip + tune->count;
+    for (unsigned i = 0; same && i < tune->count; ++i)
+        same = heard.on[skip + i] == tune->beeps[i][0] &&
+               (i + 1U == tune->count || heard.gap[skip + i] == tune->beeps[i][1]);
+    if (!same) {
+        fprintf(stderr, "expected %s after %u pulses, heard %u:", tune->name, skip, heard.count);
+        for (unsigned i = 0; i < heard.count; ++i)
+            fprintf(stderr, " %u,%u", heard.on[i], heard.gap[i]);
+        fprintf(stderr, "\n");
+    }
+    return same;
+}
+
+/* A tune's name at the right end of FINISH BEEP's row, in the small font. */
+static bool row_names(const char *name, bool inverted)
+{
+    return small_text(106U - (4U * (unsigned)strlen(name) - 1U), 8U * setup_page(SET_FINISH_BEEP) + 1U, name, inverted);
+}
 
 static void pass(void)
 {
@@ -118,8 +163,8 @@ static void run_and_bake_end_sound_as_set(void)
 {
     /* The stored byte, and the pulses it gives. */
     static const struct { uint8_t byte; unsigned count, passes; } cases[] = {
-        {0U, THREE_BEEPS}, {251U, 0U, 0U}, {1U, 1U, 10U}, {25U, 1U, 250U}, {250U, 1U, 2500U},
-        {252U, THREE_BEEPS}, {255U, THREE_BEEPS},
+        {0U, THREE_BEEPS}, {251U, 0U, 0U}, {1U, 1U, 10U}, {25U, 1U, 250U}, {200U, 1U, 2000U},
+        {211U, THREE_BEEPS}, {240U, THREE_BEEPS}, {250U, THREE_BEEPS}, {252U, THREE_BEEPS}, {255U, THREE_BEEPS},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         for (unsigned bake = 0; bake < 2U; ++bake) {
@@ -139,7 +184,7 @@ static void run_and_bake_end_sound_as_set(void)
 
 static void a_tune_ends_as_it_always_has(void)
 {
-    static const uint8_t bytes[] = {251U, 250U, 1U};
+    static const uint8_t bytes[] = {251U, 201U, 200U, 1U};
     for (unsigned i = 0; i < sizeof bytes; ++i) {
         plant_t p;
         host_preheat_off = 0;
@@ -166,7 +211,7 @@ static void a_tune_ends_as_it_always_has(void)
 static void a_stop_alarm_ends_a_long_finish_beep(void)
 {
     boot();
-    settings_set_finish_beep(250U);
+    settings_set_finish_beep(200U);
     bake_to_end();
     passes(100U);
     CHECK(TIM4->CCR4 != 0U);
@@ -189,9 +234,11 @@ enum { PANEL_RUN, PANEL_START, SERIAL_REFLOW, SERIAL_BAKE, SERIAL_TUNE, START_WA
 
 static void a_new_run_ends_a_long_finish_beep(void)
 {
-    for (unsigned way = 0; way < START_WAYS; ++way) {
+    static const uint8_t long_ones[] = {200U, 205U /* TETRIS, sounding 100 passes in */};
+    for (unsigned each = 0; each < 2U * START_WAYS; ++each) {
+        unsigned way = each % START_WAYS;
         boot();
-        settings_set_finish_beep(250U);
+        settings_set_finish_beep(long_ones[each / START_WAYS]);
         if (way == PANEL_START)
             bake_to_end(); /* BAKE/MANUAL MODE, with BACK selected. */
         else
@@ -240,9 +287,11 @@ static bool key_acted(bool bake)
 
 static void a_new_press_ends_a_long_finish_beep(void)
 {
-    for (unsigned bake = 0; bake < 2U; ++bake) {
+    for (unsigned each = 0; each < 4U; ++each) {
+        unsigned bake = each % 2U;
+        bool tune = each >= 2U;
         boot();
-        settings_set_finish_beep(250U);
+        settings_set_finish_beep(tune ? RULED[R_ZELDA].number : 200U);
         if (bake)
             bake_to_end();
         else
@@ -254,7 +303,11 @@ static void a_new_press_ends_a_long_finish_beep(void)
         passes(2700U);
         /* The end pass, the 100 and the two of debounce; then, running on, the key's own beep where it has one:
          * moving the cursor on the bake page has none. */
-        CHECK(sounded(1U, 103U + (!bake || pressed == OK_START_Pin ? SHORT_PASSES : 0U)));
+        unsigned own = !bake || pressed == OK_START_Pin ? SHORT_PASSES : 0U;
+        if (!tune)
+            CHECK(sounded(1U, 103U + own));
+        else /* ZELDA's first beep and gap, then the same into its second. */
+            CHECK(heard.count == 2U && heard.on[0] == 90U && heard.gap[0] == 6U && heard.on[1] == 103U - 96U + own);
     }
 }
 
@@ -262,7 +315,7 @@ static void a_new_press_ends_a_long_finish_beep(void)
 static void a_new_press_ends_it_on_the_main_menu(void)
 {
     boot();
-    settings_set_finish_beep(250U);
+    settings_set_finish_beep(200U);
     profile_to_end();
     send("select profile 0\n");
     CHECK(main_menu(MENU_SELECT));
@@ -279,18 +332,21 @@ static void a_new_press_ends_it_on_the_main_menu(void)
 
 /* The key is first read down on the lead-th pass from the run's end and stays down into the beep. With 1 and 2 it
  * is still debouncing after the beep starts; with 3 its debounce ends on the very pass the beep starts; with 10 it
- * was taken as a press during the run (UP and DOWN only: OK would stop the run). */
+ * was taken as a press during the run (UP and DOWN only: OK would stop the run). Its own beep, where it has one, does
+ * not take over from a length or a tune that began after the key went down. */
 static void a_held_key_does_not_end_a_finish_beep(void)
 {
     static const unsigned leads[] = {1U, 2U, 3U, 10U};
-    for (unsigned bake = 0; bake < 2U; ++bake) {
+    for (unsigned each = 0; each < 4U; ++each) {
+        unsigned bake = each % 2U;
+        uint8_t setting = each >= 2U ? RULED[R_ZELDA].number : 200U;
         for (unsigned i = 0; i < (pressed == OK_START_Pin ? 3U : 4U); ++i) {
             boot();
-            settings_set_finish_beep(250U);
+            settings_set_finish_beep(setting);
             start_run(bake);
             unsigned length = run_to_end(bake);
             boot(); /* The same run again, now that its length is known. */
-            settings_set_finish_beep(250U);
+            settings_set_finish_beep(setting);
             start_run(bake);
             for (unsigned k = 0; k < length - leads[i]; ++k)
                 pass();
@@ -304,7 +360,10 @@ static void a_held_key_does_not_end_a_finish_beep(void)
             passes(100U);
             key(pressed, false);
             passes(2700U);
-            CHECK(sounded(1U, 2500U));
+            if (setting == 200U)
+                CHECK(sounded(1U, 2000U));
+            else
+                CHECK(heard_tune(&RULED[R_ZELDA], 0U));
         }
     }
 }
@@ -335,7 +394,7 @@ static void a_save_beeps_as_before(void)
 {
     for (unsigned after = 0; after < 2U; ++after) {
         boot();
-        settings_set_finish_beep(after ? 250U : SETTINGS_BEEP_OFF);
+        settings_set_finish_beep(after ? 200U : SETTINGS_BEEP_OFF);
         if (after) {
             bake_to_end();
             tap(OK_START_Pin); /* BACK to MAIN MENU. */
@@ -359,14 +418,305 @@ static void the_row_shows_the_setting_and_a_reset_restores_default(void)
     tap(UP_Pin);
     CHECK(setup_value(2U, "OFF", true) && settings_get()->finish_beep == SETTINGS_BEEP_OFF);
     tap(UP_Pin);
-    CHECK(setup_value(2U, "0.1S", true));
+    CHECK(row_names("BEETHOVEN", true) && settings_get()->finish_beep == 207U);
+    tap(UP_Pin);
+    CHECK(row_names("COIN", true));
     tap(OK_START_Pin); /* Saved. */
     settings_init();
-    CHECK(settings_get()->finish_beep == 1U);
+    CHECK(settings_get()->finish_beep == 202U); /* BEETHOVEN is next after OFF, then COIN. */
     CHECK(app_factory_reset() != SETTINGS_SAVE_FAILED);
     CHECK(settings_get()->finish_beep == SETTINGS_BEEP_DEFAULT);
     settings_init();
     CHECK(settings_get()->finish_beep == SETTINGS_BEEP_DEFAULT);
+}
+
+static void a_number_with_no_tune_shows_default(void)
+{
+    static const uint8_t missing[] = {211U, 250U};
+    for (unsigned i = 0; i < sizeof missing; ++i) {
+        boot();
+        settings_set_finish_beep(missing[i]);
+        open_setup(tap, SET_FINISH_BEEP);
+        CHECK(setup_value(2U, "DEFAULT", true));
+        tap(OK_START_Pin);
+        passes(100U); /* Past the key's own beep. */
+        forget();
+        tap(DOWN_Pin); /* Already at DEFAULT: nothing changes and nothing sounds. */
+        passes(100U);
+        CHECK(settings_get()->finish_beep == missing[i] && sounded(0U, 0U));
+        tap(UP_Pin);
+        CHECK(settings_get()->finish_beep == SETTINGS_BEEP_OFF);
+    }
+}
+
+static void the_tune_table_is_sound(void)
+{
+    CHECK(tunes_count() == RULED_COUNT && tunes_get(RULED_COUNT) == NULL);
+    for (unsigned i = 0; i < RULED_COUNT; ++i) {
+        const tune_t *tune = tunes_get(i);
+        CHECK(tune->number == RULED[i].number && !strcmp(tune->name, RULED[i].name));
+        CHECK(tune->number >= 201U && tune->number <= 250U && tunes_by_number(tune->number) == tune);
+        CHECK(strlen(tune->name) <= 10U && (i == 0U || strcmp(tunes_get(i - 1U)->name, tune->name) < 0));
+        CHECK(tune->count != 3U); /* The stop alarm and DEFAULT are three beeps. */
+        CHECK(tune->beeps[tune->count - 1U].off == 0U);
+    }
+    for (unsigned number = 0; number < 256U; ++number)
+        CHECK(tunes_by_number(number) == NULL || tunes_by_number(number)->number == number);
+}
+
+static void each_tune_sounds_as_ruled(void)
+{
+    for (unsigned i = 0; i < RULED_COUNT; ++i) {
+        boot();
+        settings_set_finish_beep(RULED[i].number);
+        if (i % 2U)
+            profile_to_end();
+        else
+            bake_to_end();
+        passes(2000U); /* Past any tune: it plays once. */
+        CHECK(heard_tune(&RULED[i], 0U) && TIM4->CCR4 == 0U);
+    }
+}
+
+/* A pass of any length, for the screen and the buzzer alone. */
+static void late_pass(uint32_t ms)
+{
+    host_tick += ms;
+    ui_task(host_tick);
+    hear();
+}
+
+static void late_passes_cost_no_beep(void)
+{
+    boot();
+    for (unsigned i = 0; i < RULED_COUNT; ++i) {
+        uint32_t length = 0;
+        for (unsigned k = 0; k < RULED[i].count; ++k)
+            length += 10U * (RULED[i].beeps[k][0] + RULED[i].beeps[k][1]);
+        settings_set_finish_beep(RULED[i].number);
+
+        /* Every pass longer than any beep or gap: each still has its own pass. */
+        forget();
+        ui_run_finished(false);
+        hear();
+        for (unsigned k = 0; k < 100U; ++k)
+            late_pass(2000U);
+        CHECK(heard.count == RULED[i].count && TIM4->CCR4 == 0U);
+        for (unsigned k = 0; k < heard.count; ++k)
+            CHECK(heard.on[k] == 1U && (k + 1U == heard.count || heard.gap[k] == 1U));
+
+        /* Every fifth pass late by 75 ms. A tune's length is the requirement: on the simulated tick, it may end
+         * late by one such pass and no more, however many there were. */
+        forget();
+        ui_run_finished(false);
+        hear();
+        uint32_t start = host_tick;
+        for (unsigned k = 0; heard.count < RULED[i].count || TIM4->CCR4 != 0U; ++k) {
+            CHECK(k < 2000U); /* Only stops a hung test. */
+            late_pass(k % 5U == 4U ? 85U : 10U);
+        }
+        CHECK(heard.count == RULED[i].count);
+        CHECK(host_tick - start >= length && host_tick - start <= length + 85U);
+    }
+}
+
+/* A profile to its end and the cooling after it, pass by pass: the heater, both fans and the watchdog feed. */
+enum { TRACE_PASSES = 2000 };
+
+static void trace_a_run(uint8_t setting, uint8_t trace[TRACE_PASSES])
+{
+    static const profile_t warm = {.name = "WARM", .kind = PROFILE_STEPS, .count = 1, .values = {600, 5}};
+    boot();
+    CHECK(profiles_replace_slot(PROFILE_CUSTOM_SLOTS - 1U, &warm) != STORAGE_SAVE_FAILED);
+    settings_set_last_profile_id(PROFILE_ID_COUNT - 1U);
+    profiles_select_id(PROFILE_ID_COUNT - 1U);
+    settings_set_finish_beep(setting);
+    app_start_profile(host_tick);
+    for (unsigned k = 0; k < TRACE_PASSES; ++k) {
+        IWDG->KR = 0U;
+        uint32_t before = host_tick;
+        pass();
+        CHECK(host_tick == before + 10U); /* Nothing in the pass waited. */
+        trace[k] = (uint8_t)(((GPIOC->ODR & HEAT_CTRL_Pin) ? 1U : 0U) | ((GPIOC->ODR & FAN_CTRL_Pin) ? 2U : 0U) |
+                             ((GPIOB->ODR & OPT_CH3_OUT_Pin) ? 4U : 0U) | (IWDG->KR == 0xaaaaU ? 8U : 0U));
+        if (!profiles_get_status()->active) /* Hot now, so that the fan is asked for while the tune plays. */
+            host_adc[0] = host_adc[2] = 376U;
+    }
+    CHECK(profiles_get_status()->completed && supervisor_stop()->cause == STOP_NONE);
+}
+
+static void a_tune_changes_no_output_and_holds_up_nothing(void)
+{
+    static uint8_t quiet[TRACE_PASSES], with[TRACE_PASSES];
+    trace_a_run(SETTINGS_BEEP_OFF, quiet);
+    unsigned seen = 0U;
+    for (unsigned k = 0; k < TRACE_PASSES; ++k)
+        seen |= quiet[k];
+    CHECK((seen & 11U) == 11U); /* The run heated, cooled and fed the watchdog. */
+    for (unsigned i = 0; i < RULED_COUNT; ++i) {
+        forget();
+        trace_a_run(RULED[i].number, with);
+        CHECK(heard.count >= RULED[i].count); /* The tune did play. */
+        CHECK_BYTES(with, quiet, sizeof quiet);
+    }
+}
+
+/* The alarm sounds in full, and after it has been acknowledged a save and a finish tune sound as ever. */
+static void stop_and_recover(void)
+{
+    host_adc_fail[6] = 1;
+    for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
+        CHECK(i < 1000U);
+        forget();
+        pass();
+    }
+    passes(2000U);
+    CHECK(sounded(3U, SHORT_PASSES));
+
+    host_adc_fail[6] = 0;
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        CHECK(i < 1000U);
+        pass();
+    }
+    forget();
+    tap(OK_START_Pin);
+    passes(100U);
+    CHECK(supervisor_stop()->cause == STOP_NONE && sounded(0U, 0U));
+    open_setup(tap, SET_UNITS);
+    tap(OK_START_Pin);
+    passes(100U);
+    forget();
+    tap(OK_START_Pin); /* Saved. */
+    passes(100U);
+    CHECK(sounded(2U, SHORT_PASSES));
+    settings_set_finish_beep(RULED[R_COIN].number);
+    forget();
+    ui_run_finished(false);
+    hear();
+    passes(200U);
+    CHECK(heard_tune(&RULED[R_COIN], 0U));
+}
+
+static void a_stop_during_a_finish_tune(void)
+{
+    boot();
+    settings_set_finish_beep(RULED[R_ZELDA].number);
+    bake_to_end();
+    passes(20U);
+    CHECK(TIM4->CCR4 != 0U);
+    stop_and_recover();
+}
+
+static void a_stop_during_a_preview(void)
+{
+    boot();
+    open_setup(tap, SET_FINISH_BEEP);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    tap(UP_Pin); /* BEETHOVEN */
+    passes(10U);
+    CHECK(TIM4->CCR4 != 0U && settings_get()->finish_beep == 207U);
+    stop_and_recover();
+}
+
+/* Passes until the buzzer sounds: a preview starts after a short silence. */
+static void until_sounding(void)
+{
+    for (unsigned i = 0; TIM4->CCR4 == 0U; ++i) {
+        CHECK(i < 100U);
+        pass();
+    }
+}
+
+static void the_menu_steps_through_the_tunes_and_plays_them(void)
+{
+    boot();
+    open_setup(tap, SET_FINISH_BEEP);
+    tap(OK_START_Pin);
+    passes(100U); /* Past the key's own beep. */
+    forget();
+    tap(DOWN_Pin); /* Clamped at DEFAULT. */
+    tap(UP_Pin);
+    passes(100U);
+    CHECK(setup_value(2U, "OFF", true) && sounded(0U, 0U));
+
+    for (unsigned i = 0; i < RULED_COUNT; ++i) { /* Up through the tunes, each heard whole. */
+        forget();
+        tap(UP_Pin);
+        CHECK(settings_get()->finish_beep == RULED[i].number && row_names(RULED[i].name, true));
+        passes(2000U);
+        CHECK(heard_tune(&RULED[i], 0U));
+    }
+    forget();
+    tap(UP_Pin);
+    passes(100U);
+    CHECK(setup_value(2U, "0.1S", true) && settings_get()->finish_beep == 1U && sounded(0U, 0U));
+    tap(DOWN_Pin); /* Down onto ZELDA plays it too. */
+    passes(2000U);
+    CHECK(row_names("ZELDA", true) && heard_tune(&RULED[R_ZELDA], 0U));
+
+    tap(DOWN_Pin); /* WM TELL. A step while it sounds plays TETRIS instead, after a gap. */
+    until_sounding();
+    forget();
+    tap(DOWN_Pin);
+    passes(2000U);
+    CHECK(row_names("TETRIS", true) && heard.on[0] == 2U && heard.gap[0] == 6U);
+    CHECK(heard_tune(&RULED[R_TETRIS], 1U));
+
+    tap(UP_Pin); /* WM TELL, ZELDA, then a length, which ends it. */
+    tap(UP_Pin);
+    until_sounding();
+    forget();
+    tap(UP_Pin);
+    passes(2000U);
+    CHECK(settings_get()->finish_beep == 1U && sounded(1U, 2U));
+
+    for (unsigned i = 0; i < RULED_COUNT; ++i) /* Down to BEETHOVEN, then OFF ends it. */
+        tap(DOWN_Pin);
+    CHECK(row_names("BEETHOVEN", true));
+    until_sounding();
+    forget();
+    tap(DOWN_Pin);
+    passes(2000U);
+    CHECK(settings_get()->finish_beep == SETTINGS_BEEP_OFF && sounded(1U, 2U));
+
+    /* A held key: no press is new after the first, and the steps run through the tunes into the lengths. */
+    forget();
+    GPIOB->IDR &= ~UP_Pin;
+    for (unsigned i = 0; settings_get()->finish_beep > 200U; ++i) {
+        CHECK(i < 1000U);
+        pass();
+    }
+    CHECK(heard.count > 1U);
+    forget();
+    key(UP_Pin, false);
+    passes(2000U);
+    CHECK(sounded(0U, 0U));
+
+    settings_set_finish_beep(200U);
+    tap(UP_Pin); /* Clamped at the longest length. */
+    passes(100U);
+    CHECK(settings_get()->finish_beep == 200U && setup_value(2U, "20.0S", true) && sounded(0U, 0U));
+}
+
+static void saving_ends_a_preview_and_beeps(void)
+{
+    boot();
+    open_setup(tap, SET_FINISH_BEEP);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    forget();
+    tap(UP_Pin); /* BEETHOVEN */
+    for (unsigned i = 0; heard.count != 1U || TIM4->CCR4 != 0U; ++i) { /* Into its first gap. */
+        CHECK(i < 100U);
+        pass();
+    }
+    forget();
+    tap(OK_START_Pin);
+    passes(2000U);
+    CHECK(sounded(2U, SHORT_PASSES));
+    settings_init();
+    CHECK(settings_get()->finish_beep == 207U);
 }
 
 int main(void)
@@ -376,6 +726,15 @@ int main(void)
     failed |= test_case("a stop alarm ends a long finish beep and sounds in full",
                         a_stop_alarm_ends_a_long_finish_beep);
     failed |= test_case("a new run ends a long finish beep", a_new_run_ends_a_long_finish_beep);
+    failed |= test_case("the tune table is the ruled one, in name order", the_tune_table_is_sound);
+    failed |= test_case("each tune sounds as ruled, once", each_tune_sounds_as_ruled);
+    failed |= test_case("late passes lose no beep and do not stretch a tune", late_passes_cost_no_beep);
+    failed |= test_case("a tune changes no output and holds up nothing", a_tune_changes_no_output_and_holds_up_nothing);
+    failed |= test_case("a stop during a finish tune sounds the alarm", a_stop_during_a_finish_tune);
+    failed |= test_case("a stop during a preview sounds the alarm", a_stop_during_a_preview);
+    failed |= test_case("the menu steps through the tunes and plays them", the_menu_steps_through_the_tunes_and_plays_them);
+    failed |= test_case("saving ends a preview and beeps as a save", saving_ends_a_preview_and_beeps);
+    failed |= test_case("a number with no tune shows DEFAULT", a_number_with_no_tune_shows_default);
     static const struct { uint16_t pin; const char *name; } keys[] = {
         {OK_START_Pin, "OK"}, {DOWN_Pin, "DOWN"}, {UP_Pin, "UP"},
     };

@@ -8,6 +8,7 @@
 #include "test.h"
 #include "screen.h"
 #include "buzzer.h"
+#include "tunes.h"
 #include "settings_9295408.h" /* Written by gen_settings_image.sh. */
 #include "settings_stage6.h"
 #include <setjmp.h>
@@ -2379,11 +2380,14 @@ typedef struct {
     const char *shown[2][2]; /* C then F; at the lower limit, then the upper. */
 } setup_value_t;
 
-/* The place along DEFAULT, OFF, 0.1 S to 25.0 S. */
+/* The place along DEFAULT, OFF, the ten tunes by name, 0.1 S to 20.0 S. */
 static int read_finish_beep(void)
 {
     int beep = settings_get()->finish_beep;
-    return beep == 0 ? 0 : beep == 251 ? 1 : beep + 1;
+    for (unsigned i = 0; i < tunes_count(); ++i)
+        if (tunes_get(i)->number == beep)
+            return 2 + (int)i;
+    return beep == 0 ? 0 : beep == 251 ? 1 : beep + 11;
 }
 
 static const setup_value_t setup_values[] = {
@@ -2395,7 +2399,7 @@ static const setup_value_t setup_values[] = {
     {SET_RIGHT_OFFSET, set_right_offset, 1, 10, -200, 200, {{"-20.0C", "20.0C"}, {"-36.0F", "36.0F"}}},
     {SET_DEADBAND, set_deadband, 5, 4, 5, 300, {{"0.5C", "30.0C"}, {"0.9F", "54.0F"}}},
     {SET_GRAPH_TEMP, set_graph_temp, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
-    {SET_FINISH_BEEP, read_finish_beep, 1, 10, 0, 251, {{"DEFAULT", "25.0S"}, {"DEFAULT", "25.0S"}}},
+    {SET_FINISH_BEEP, read_finish_beep, 1, 10, 0, 211, {{"DEFAULT", "20.0S"}, {"DEFAULT", "20.0S"}}},
 };
 
 /* Holds the key until the value reaches limit. Every change is the step or, later, the larger step (the last may be

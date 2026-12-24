@@ -1,5 +1,6 @@
-/* What the buzzer sounded: each pulse's length in passes of 10 ms of simulated time. A beep's length is itself the
- * requirement under test, and the time is the simulated tick, so no machine's speed changes it. */
+/* What the buzzer sounded: each pulse's length and the gap after it in passes of 10 ms of simulated time. A beep's
+ * length is itself the requirement under test, and the time is the simulated tick, so no machine's speed changes
+ * it. */
 #ifndef BUZZER_H
 #define BUZZER_H
 #include <stdbool.h>
@@ -7,7 +8,7 @@
 #include "main.h"
 #include "test.h"
 
-static struct { unsigned count, on[16]; bool was; } heard;
+static struct { unsigned count, on[32], gap[32]; bool was; } heard;
 
 static void forget(void) { memset(&heard, 0, sizeof heard); }
 
@@ -21,6 +22,8 @@ static void hear(void)
             ++heard.count;
         }
         ++heard.on[heard.count - 1U];
+    } else if (heard.count) {
+        ++heard.gap[heard.count - 1U];
     }
     heard.was = on;
 }

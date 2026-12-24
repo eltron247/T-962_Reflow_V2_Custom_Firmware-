@@ -76,7 +76,7 @@ def small_checks(ui):
                 text = args[index]
                 literals = re.findall(STRING, text)
                 # The writers pass their own text parameter on; any other variable must be `tiny`.
-                if not literals and text not in ("tiny", "NULL", "((void *)0)", "top", "bottom"):
+                if not literals and text not in ("tiny", "tune->name", "NULL", "((void *)0)", "top", "bottom"):
                     raise ValueError(f"Unaudited small text: {name}(..., {text}, ...)")
                 checks += [f'check_small({literal}, "{name}");' for literal in literals]
         if not calls:
@@ -117,6 +117,11 @@ def check_build(compiler, binary, flags):
     if formats != len(re.findall(r"\bsnprintf\s*\(", ui)):
         raise ValueError("LCD audit could not identify every snprintf format")
 
+    # UI_WriteValue draws a tune's name in the small font. The names are the only strings in tunes.c.
+    names = re.findall(STRINGS, preprocess(compiler, "Src/tunes.c", flags))
+    if not names:
+        raise ValueError("LCD audit found no tune name")
+    checks += [f'check_small({name.strip()}, "tune name");' for name in names]
     profiles = preprocess(compiler, "Src/profiles.c", flags)
     for name in re.findall(rf"\.name\s*=\s*({STRINGS})", profiles):
         checks.append(f'check({name.strip()}, "profile name");')

@@ -6,6 +6,9 @@
 - Heater model constants stored with the settings; `model` serial command; `tools/fit_heat_model.py`.
 - Profiles that start cold preheat the elements first (at most 30 s) before their clock starts.
 - `tune` serial command: a run that measures the oven and saves its heater model constants.
+- FINISH BEEP has ten tunes (beep rhythms), settings 201 to 210, played as a preview when stepped onto. Its longest
+  length is now 20.0 s: a stored 20.1 to 25.0 s is now a tune (201 to 210) or DEFAULT (211 to 250).
+- `tools/tune_wav.py` renders the tunes to WAV files on a PC.
 
 ## v1.0 RC
 - Initial release candidate

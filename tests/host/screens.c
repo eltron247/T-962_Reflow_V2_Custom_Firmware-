@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "supervisor.h"
 #include "tune.h"
+#include "tunes.h"
 #include "../plant.h"
 #include "../tune_ovens.h"
 #include <fcntl.h>
@@ -382,6 +383,25 @@ static void setup_values(unsigned high)
 
 static void setup_low(void) { setup_values(0U); }
 static void setup_high(void) { setup_values(1U); }
+
+/* FINISH BEEP with the longest tune name. */
+static void setup_tune(void)
+{
+    const tune_t *longest = tunes_get(0U);
+    for (unsigned i = 1U; i < tunes_count(); ++i)
+        if (strlen(tunes_get(i)->name) > strlen(longest->name))
+            longest = tunes_get(i);
+    boot();
+    settings_set_finish_beep(longest->number);
+    app_refresh_settings_display();
+    choose_setup();
+    tap(DOWN_Pin);
+    cycles(2);
+    shot("setup, finish beep, longest tune name");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("setup, finish beep, longest tune name edited");
+}
 
 static void editor_steps(void)
 {
@@ -923,6 +943,7 @@ static const struct {
     {"heater model, widest", heater_model_widest, true},
     {"setup, low", setup_low, true},
     {"setup, high", setup_high, true},
+    {"setup, tune", setup_tune, false},
     {"editor, steps", editor_steps, true},
     {"editor, curve", editor_curve, true},
     {"diagnostics", diagnostics, false},
