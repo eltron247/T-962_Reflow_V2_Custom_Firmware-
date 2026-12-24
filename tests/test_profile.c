@@ -1700,6 +1700,37 @@ static void graph_start(void)
     CHECK(!graph_pixel(13, 55 - current_temp * 46 / scale));
 }
 
+/* SELECT PROFILE draws one line for each segment, from the oven's temperature through every segment end. */
+static void preview_passes_every_segment_end(void)
+{
+    static profile_t curve = {.name = "SAW", .kind = PROFILE_CURVE, .count = PROFILE_MAX_VALUES};
+    readings(250);
+    app_init();
+    for (unsigned i = 0; i < curve.count; ++i)
+        curve.values[i] = i % 2U ? 240U : 40U + i;
+    seed_curve(&curve);
+    tap(OK_START_Pin);
+    for (unsigned shown = 0; shown < PROFILE_ID_COUNT; ++shown) {
+        unsigned id = (settings_get_last_profile_id() + shown) % PROFILE_ID_COUNT;
+        const profile_t *profile = profiles_get_by_id(id);
+        CHECK(lcd_text(0, 0, profile->name, false));
+        int start = app_get_status()->temps.oven_avg_c_x10;
+        int peak = profiles_get_highest_target_c_x10(profile);
+        int scale = (peak > 1000 ? peak : 1000) * (100 + settings_get_graph_temp_scale_extra_percent()) / 100;
+        uint32_t total = profiles_get_total_duration_ms(profile), end = 0;
+        CHECK(graph_pixel(13, 55 - start * 46 / scale));
+        for (unsigned i = 0; i < profiles_segment_count(profile); ++i) {
+            profile_step_t segment = profiles_segment(profile, i);
+            end += segment.duration_ms;
+            unsigned x = 13U + end * 93U / total;
+            unsigned y = 55U - (unsigned)(segment.target_c_x10 * 46 / scale);
+            if (x > 45U || y > 14U) /* Not behind the UNTESTED mark. */
+                CHECK(graph_pixel(x, y));
+        }
+        tap(DOWN_Pin);
+    }
+}
+
 static void ok_on_completion(void)
 {
     static const profile_step_t steps[] = {{1800, 5000}};
@@ -1856,6 +1887,7 @@ int main(void)
     failed |= test_case("curve point editing validates and saves the working slot", curve_point_edits);
     failed |= test_case("preview and result graphs start at the oven's temperature", graph_start);
     failed |= test_case("OK on completion preserves the result until the next press", ok_on_completion);
+    failed |= test_case("the preview passes through every segment end", preview_passes_every_segment_end);
     failed |= test_case("25 C is used at start when neither probe is valid", invalid_start);
     failed |= test_case("post-run trace marks a target reached after its segment", late_graph_marker);
     failed |= test_case("missing final peak sample can recover and complete", peak_recovery_completes);

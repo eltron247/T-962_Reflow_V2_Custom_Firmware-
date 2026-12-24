@@ -1728,16 +1728,19 @@ static void UI_DrawSelectGraph(const profile_t *profile, int16_t start_c_x10, bo
     total = 1U;
   UI_DrawGraphFrame(min_c_x10, max_c_x10, total, fahrenheit);
 
-  uint8_t last_y = 0U;
-  for (uint8_t x = UI_PLOT_LEFT; x <= UI_PLOT_RIGHT; ++x)
+  /* The curve is straight between segment ends, so only the ends are evaluated: one line for each segment. */
+  uint8_t last_x = UI_PLOT_LEFT;
+  uint8_t last_y = UI_PlotY(start_c_x10, min_c_x10, max_c_x10);
+  uint32_t end_ms = 0U;
+  uint8_t segments = profiles_segment_count(profile);
+  for (uint8_t i = 0U; i < segments; ++i)
   {
-    uint32_t elapsed_ms = (x - UI_PLOT_LEFT) * total / (UI_PLOT_RIGHT - UI_PLOT_LEFT);
-    uint8_t y = UI_PlotY(profiles_get_curve_target_c_x10(profile, elapsed_ms, start_c_x10),
-                         min_c_x10, max_c_x10);
-    if (x == UI_PLOT_LEFT)
-      LCD_BufferSetPixel(g_ui.lcd_back, x, y);
-    else
-      LCD_BufferDrawLine(g_ui.lcd_back, x - 1U, last_y, x, y);
+    profile_step_t segment = profiles_segment(profile, i);
+    end_ms += segment.duration_ms;
+    uint8_t x = UI_PlotX(end_ms, total);
+    uint8_t y = UI_PlotY(segment.target_c_x10, min_c_x10, max_c_x10);
+    UI_LivePlotLine(last_x, last_y, x, y, false);
+    last_x = x;
     last_y = y;
   }
 }
@@ -1798,6 +1801,7 @@ static void UI_DrawSelectPage(const app_status_t *status)
 static void UI_Render(void)
 {
   g_ui.redraw_pending = false;
+  g_ui.last_lcd_update_ms = HAL_GetTick();
   char line[36];
   const app_status_t *status = app_get_status();
   const settings_data_t *settings = settings_get();
@@ -2572,7 +2576,6 @@ void ui_task(uint32_t now_ms)
     }
     else if (g_ui.redraw_pending || (now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS)
     {
-      g_ui.last_lcd_update_ms = now_ms;
       UI_Render();
     }
     return;
@@ -3154,7 +3157,6 @@ void ui_task(uint32_t now_ms)
   if (g_ui.redraw_pending || (now_ms - g_ui.last_lcd_update_ms) >= UI_LCD_UPDATE_MS ||
       (render_live && g_ui.page == UI_PAGE_PROFILE_STATUS))
   {
-    g_ui.last_lcd_update_ms = now_ms;
     UI_Render();
   }
 }

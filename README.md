@@ -118,8 +118,11 @@ firmware; see NOTICE and LICENSE.
 - The serial writer checks the first 80 ms of each 250 ms temperature interval after UI work
   and again after record preparation. The 74 ms maximum flash-busy allowance leaves 96 ms for
   the writer's CPU work, polling, and the deferred LCD update. A diff redraw uses at most
-  1,056 LCD transfers across the 16 half-pages. The cycle counter accounts for SysTick
-  interrupts coalesced during flash busy. These timings still need board measurement.
+  1,056 LCD transfers across the 16 half-pages. SELECT PROFILE draws its curve one line for
+  each segment: counted for a 48-point curve that fills the graph, one redraw is under 1,300
+  pixel writes, 400 page-mask writes and 150 segment reads (about 15 ms at 8 MHz), so under
+  55 ms with every LCD transfer. The cycle counter accounts for SysTick interrupts coalesced
+  during flash busy. These timings are counted, not measured, and still need board measurement.
 - `model` lists the heater model's five constants. `model <element s> <probe s> <rate> <loss> <convected>`
   replaces them all at once, and `model default` restores the built-in ones. See docs/CONTROL_STRATEGY.md.
 - `tune` runs the oven through a heating and cooling sequence of about 8 minutes, fits those constants and saves
