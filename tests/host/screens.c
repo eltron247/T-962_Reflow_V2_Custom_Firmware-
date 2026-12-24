@@ -31,7 +31,7 @@ static void shot(const char *name)
     snprintf(record.name, sizeof record.name, "%s%s", name, fahrenheit ? " F" : "");
     memcpy(record.lcd, host_lcd, sizeof record.lcd);
     /* A scene that ran into a stop would picture the stop screen under another name. */
-    NEED(supervisor_stop()->cause == STOP_NONE || !strcmp(scene, "latched stop"));
+    NEED(supervisor_stop()->cause == STOP_NONE || !strncmp(scene, "latched stop", 12U));
     NEED(write(out, &record, sizeof record) == (ssize_t)sizeof record);
 }
 
@@ -527,6 +527,84 @@ static void latched_stop(void)
     shot("latched stop");
 }
 
+/* Every built-in: on SELECT PROFILE, and named on MAIN MENU with the cursor on RUN and on SELECT PROFILE. */
+static void every_builtin(void)
+{
+    for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
+        char name[64];
+        const char *profile = profiles_get_by_id(id)->name;
+        boot();
+        unsigned from = settings_get_last_profile_id();
+        tap(OK_START_Pin);
+        taps(DOWN_Pin, (id + PROFILE_ID_COUNT - from) % PROFILE_ID_COUNT);
+        snprintf(name, sizeof name, "built-in %s, select profile", profile);
+        shot(name);
+        tap(OK_START_Pin);
+        snprintf(name, sizeof name, "built-in %s, menu on RUN", profile);
+        shot(name);
+        tap(UP_Pin);
+        snprintf(name, sizeof name, "built-in %s, menu on SELECT", profile);
+        shot(name);
+    }
+}
+
+static void until_stopped(void)
+{
+    for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
+        NEED(i < 1000U);
+        cycles(1);
+    }
+}
+
+static void until_ready(void)
+{
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        NEED(i < 1000U);
+        cycles(1);
+    }
+}
+
+/* Both probes' codes hold still under heat: the stop that waits for a reading to change. */
+static void frozen_stop(void)
+{
+    boot();
+    tap(DOWN_Pin);
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(profiles_get_status()->active);
+    host_adc_flicker = 0;
+    until_stopped();
+    NEED(supervisor_stop()->cause == STOP_PROBE && supervisor_stop()->side == SIDE_BOTH && !supervisor_stop()->ready);
+    shot("stop, both probes frozen");
+    ++host_adc[0];
+    until_ready();
+    cycles(1);
+    shot("stop, both probes frozen, a code changed");
+}
+
+/* A stop landing on a paused run: the run's side column goes. */
+static void stop_during_a_pause(void)
+{
+    boot();
+    tap(DOWN_Pin);
+    cycles(2);
+    tap(OK_START_Pin);
+    oven(160);
+    NEED(profiles_can_pause(host_tick));
+    tap(OK_START_Pin);
+    NEED(profiles_get_status()->paused);
+    cycles(2);
+    shot("stop during a pause, before it");
+    host_adc_fail[6] = 1;
+    until_stopped();
+    NEED(!profiles_get_status()->active && !profiles_get_status()->paused);
+    shot("stop during a pause");
+    host_adc_fail[6] = 0;
+    until_ready();
+    cycles(1);
+    shot("stop during a pause, ready");
+}
+
 static const struct {
     const char *name;
     void (*run)(void);
@@ -556,6 +634,9 @@ static const struct {
     {"diagnostics", diagnostics, false},
     {"factory reset", factory_reset, false},
     {"latched stop", latched_stop, false},
+    {"every built-in", every_builtin, true},
+    {"latched stop, frozen", frozen_stop, false},
+    {"latched stop, during a pause", stop_during_a_pause, false},
 };
 
 int main(int argc, char **argv)

@@ -50,6 +50,7 @@ typedef struct {
     unsigned pages, setup_rows, setup_edits, editor_fields, editor_entered, run_items, run_edits, profile_items;
     unsigned stops;
     unsigned changed[EVENT_COUNT]; /* States where this event changed the screen. */
+    unsigned paused_stops; /* Runs of a stop arriving while a profile was paused. */
     /* What the event alone did, for the runs with a press under way to match. */
     seen_t alone;
     unsigned change_pass;
@@ -401,6 +402,27 @@ static void check_screen_is_current(void)
     EXPECT(!memcmp(shown, host_lcd, sizeof shown));
 }
 
+/* A stop has landed on a paused run: RESUME is gone, and neither the OK that acknowledges nor the next one heats. */
+static void stop_while_paused(void)
+{
+    ++walk->paused_stops;
+    EXPECT(lcd_text(0U, 0U, "STOP", false));
+    /* The stop screen writes every other row only, so RESUME and the rest of the run's side column are gone. */
+    for (unsigned page = 1U; page < 8U; page += 2U)
+        for (unsigned x = 0U; x < 128U; ++x)
+            EXPECT(!host_lcd[page][x]);
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        EXPECT(i < 6000U); /* Only stops a hung test. */
+        pass();
+    }
+    press_ok(NOWHERE);
+    EXPECT(supervisor_stop()->cause == STOP_NONE && !heating());
+    passes(1500U); /* Past every guard. */
+    press_ok(NOWHERE);
+    passes(500U);
+    EXPECT(!heating() && !profiles_get_status()->active);
+}
+
 static void event_run(event_t event, uint16_t pin)
 {
     seen_t before = see();
@@ -430,6 +452,8 @@ static void event_run(event_t event, uint16_t pin)
                after.holding == walk->alone.holding &&
                !memcmp(&after.settings, &walk->alone.settings, sizeof after.settings));
     }
+    if (event == EV_STOP && before.paused)
+        stop_while_paused();
 }
 
 static bool forked_event(event_t event, uint16_t pin, const char *key_name)
@@ -535,11 +559,13 @@ static void the_walk_reaches_everything_and_starts_heat_only_where_it_may(void)
     CHECK(walk->run_edits == (1U << UI_RUN_ITEM_TARGET | 1U << UI_RUN_ITEM_TIME));
     CHECK(walk->profile_items == 15U); /* PAUSE, RESUME and ABORT, paused and not. */
     CHECK(walk->stops != 0U);
+    CHECK(walk->paused_stops != 0U);
     CHECK(walk->starts[FROM_RUN] && walk->starts[FROM_START] && walk->starts[FROM_RESUME] && walk->starts[FROM_SERIAL]);
     for (unsigned event = 0; event < EVENT_COUNT; ++event) {
         CHECK(walk->changed[event]);
         printf("heat walk: %s changed the screen in %u states\n", event_names[event], walk->changed[event]);
     }
+    printf("heat walk: a stop arrived %u times on a paused run\n", walk->paused_stops);
     printf("heat walk: %u states, heat started %u times from RUN, %u from START, %u from RESUME\n", walk->states,
            walk->starts[FROM_RUN], walk->starts[FROM_START], walk->starts[FROM_RESUME]);
     fflush(stdout);
@@ -567,6 +593,7 @@ static void above_setpoint_while_paused(void)
         press_ok(FROM_RUN);
         CHECK(heating());
         passes(20000U); /* Up the first ramp. */
+        CHECK(!profiles_get_status()->preheating && profiles_get_status()->elapsed_ms != 0U);
         press_ok(NOWHERE);
         CHECK(profiles_get_status()->paused && !heating());
         passes(1500U);

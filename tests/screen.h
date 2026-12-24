@@ -31,7 +31,7 @@ static const uint8_t *main_glyph(char c)
         {0x63,0x14,8,0x14,0x63}, {3,4,0x78,4,3}, {0x61,0x51,0x49,0x45,0x43}
     };
     static const uint8_t blank[5], minus[5] = {8,8,8,8,8}, slash[5] = {0x20,0x10,8,4,2},
-                         colon[5] = {0,0x24,0,0x24,0}, dot[5] = {0,0,0x60,0,0},
+                         colon[5] = {0,0x36,0x36,0,0}, dot[5] = {0,0,0x60,0,0},
                          percent[5] = {0x23,0x13,8,0x64,0x62}, plus[5] = {8,8,0x3e,8,8};
     if (c >= '0' && c <= '9')
         return digits[c - '0'];

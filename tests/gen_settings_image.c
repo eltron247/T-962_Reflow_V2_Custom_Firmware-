@@ -45,6 +45,34 @@ static void save_settings(const settings_data_t *data, unsigned generation)
     }
 }
 
+static void print_slots(const char *prefix, const char *name, const char *suffix)
+{
+    printf("static const profile_t %s_%s_%s[%u] = {\n", prefix, name, suffix, (unsigned)PROFILE_CUSTOM_SLOTS);
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
+        const profile_t *slot = profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
+        printf("    {.name = \"%s\", .kind = %u, .count = %u,\n     .values = {", slot->name, slot->kind,
+               slot->count);
+        unsigned used = slot->count * (slot->kind == PROFILE_STEPS ? 2U : 1U);
+        for (unsigned j = 0; j < used; ++j)
+            printf("%s%u", j ? ", " : "", slot->values[j]);
+        printf("}},\n");
+    }
+    printf("};\n");
+}
+
+/* The store up to its last written byte; the rest is erased. Returns that length. */
+static size_t print_store(const char *prefix, const char *name, const char *suffix)
+{
+    size_t end = sizeof host_flash;
+    while (end && host_flash[end - 1] == 0xff)
+        --end;
+    printf("static const uint8_t %s_%s%s[%zu] = {", prefix, name, suffix, end);
+    for (size_t i = 0; i < end; ++i)
+        printf("%s0x%02x,", i % 16 ? " " : "\n    ", host_flash[i]);
+    printf("\n};\n");
+    return end;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -113,25 +141,8 @@ int main(int argc, char **argv)
         printf("%s%luU", i ? ", " : "", (unsigned long)settings_get_heat_model()[i]);
     printf("};\n");
 #endif
-    printf("static const profile_t IMAGE_%s_SLOTS[%u] = {\n", name, (unsigned)PROFILE_CUSTOM_SLOTS);
-    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
-        const profile_t *slot = profiles_get_by_id(PROFILE_BUILTIN_COUNT + i);
-        printf("    {.name = \"%s\", .kind = %u, .count = %u,\n     .values = {", slot->name, slot->kind,
-               slot->count);
-        unsigned used = slot->count * (slot->kind == PROFILE_STEPS ? 2U : 1U);
-        for (unsigned j = 0; j < used; ++j)
-            printf("%s%u", j ? ", " : "", slot->values[j]);
-        printf("}},\n");
-    }
-    printf("};\n");
-
-    size_t end = sizeof host_flash;
-    while (end && host_flash[end - 1] == 0xff)
-        --end;
-    printf("static const uint8_t IMAGE_%s[%zu] = {", name, end); /* The rest of the store is erased. */
-    for (size_t i = 0; i < end; ++i)
-        printf("%s0x%02x,", i % 16 ? " " : "\n    ", host_flash[i]);
-    printf("\n};\n");
+    print_slots("IMAGE", name, "SLOTS");
+    size_t end = print_store("IMAGE", name, "");
 
     /* One record for each profile choice the firmware had, saved by its own setter. */
     printf("/* For each choice 0 to %u: what this firmware called it, and the record it saved for it. */\n",
@@ -167,5 +178,24 @@ int main(int argc, char **argv)
         printf("},\n");
     }
     printf("};\n");
+
+    if (strcmp(name, "STAGE6"))
+        return 0;
+
+    /* A store with points of its own in all eight slots, to load stage6's choices beside. */
+    memset(host_flash, 0xff, sizeof host_flash);
+    profiles_init();
+    for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
+        profile_t own = {.kind = PROFILE_STEPS, .count = 2,
+                         .values = {1000 + 50 * i, 60 + 5 * i, 1800 + 50 * i, 30 + 5 * i}};
+        snprintf(own.name, sizeof own.name, "CUSTOM %u", i + 1U);
+        host_flash_reset_controller();
+        (void)supervisor_init(host_tick);
+        if (profiles_replace_slot((uint8_t)i, &own) != STORAGE_SAVE_WRITTEN)
+            return 1;
+    }
+    profiles_init();
+    print_slots("IMAGE", name, "OWN_SLOTS");
+    print_store("IMAGE", name, "_OWN_STORE");
     return 0;
 }

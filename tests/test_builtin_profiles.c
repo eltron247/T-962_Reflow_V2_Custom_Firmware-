@@ -8,6 +8,7 @@
 #include "supervisor.h"
 #include "test.h"
 #include "settings_9295408.h"
+#include "settings_stage6.h"
 
 /* ---- The table ---- */
 
@@ -234,6 +235,47 @@ static void choices_of_9295408(void)
     CHECK(good);
 }
 
+/* The records stage6's last head saved for each of its choices, beside a profile store it wrote with points of its
+ * own in all eight slots. Saving again leaves the stored number alone. */
+static void choices_of_stage6(void)
+{
+    static const char *const now[] = {
+        "SN63PB37", "SN63PB37", "SAC305", "LOWTEMP SNBI", "SN63PB37",
+        "CUSTOM 1", "CUSTOM 2", "CUSTOM 3", "CUSTOM 4", "CUSTOM 5", "CUSTOM 6", "CUSTOM 7", "CUSTOM 8",
+    };
+    CHECK(sizeof now / sizeof now[0] == sizeof CHOICE_STAGE6 / sizeof CHOICE_STAGE6[0]);
+    for (unsigned a = 0; a < PROFILE_CUSTOM_SLOTS; ++a)
+        for (unsigned b = a + 1U; b < PROFILE_CUSTOM_SLOTS; ++b)
+            CHECK(memcmp(IMAGE_STAGE6_OWN_SLOTS[a].values, IMAGE_STAGE6_OWN_SLOTS[b].values,
+                         sizeof IMAGE_STAGE6_OWN_SLOTS[a].values) != 0);
+    bool good = true;
+    for (unsigned old = 0; old < sizeof now / sizeof now[0]; ++old) {
+        memset(host_flash, 0xff, sizeof host_flash);
+        memcpy(host_flash + (STORAGE_STORE_ADDR - HOST_FLASH_BASE), IMAGE_STAGE6_OWN_STORE,
+               sizeof IMAGE_STAGE6_OWN_STORE);
+        memcpy(host_flash + (SETTINGS_SLOT_A_ADDR - HOST_FLASH_BASE), CHOICE_STAGE6[old], sizeof CHOICE_STAGE6[old]);
+        for (unsigned restart = 0; restart < 2U; ++restart) {
+            boot_oven();
+            good &= gives("stage6 choice", old, settings_get_last_profile_id(), now[old]);
+            const profile_t *loaded = profiles_get_profile();
+            if (strcmp(loaded->name, now[old])) {
+                fprintf(stderr, "stage6 choice %u starts %s\n", old, loaded->name);
+                good = false;
+            }
+            if (old >= 5U) /* The custom slots, with their own points. */
+                CHECK_BYTES(loaded, &IMAGE_STAGE6_OWN_SLOTS[old - 5U], sizeof *loaded);
+            CHECK(settings_get()->last_profile_id == old);
+            if (!restart) { /* A later save of something else. */
+                settings_set_hold_target_c_x10(1300);
+                CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+            } else {
+                CHECK(settings_get()->hold_target_c_x10 == 1300);
+            }
+        }
+    }
+    CHECK(good);
+}
+
 /* Gives the firmware a serial line and runs it until the reply to it has ended. */
 static const char *serial_line(const char *line)
 {
@@ -302,6 +344,7 @@ int main(void)
     failed |= test_case("every stored number loads as its profile, the rest as SAC305", stored_numbers);
     failed |= test_case("every choice survives a save and a restart", save_and_restart);
     failed |= test_case("a choice saved by 9295408 keeps its solder family or its custom slot", choices_of_9295408);
+    failed |= test_case("a choice saved by stage6 loads its profile and a later save keeps it", choices_of_stage6);
     failed |= test_case("a serial select that cannot be saved keeps a 9295408 choice", failed_select_of_list_4);
     return failed;
 }

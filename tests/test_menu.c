@@ -166,6 +166,30 @@ static void run_starts_the_named_profile(void)
     }
 }
 
+/* The two straight ramps are stored under numbers past the custom slots', not under their places in the list. */
+static void a_chosen_ramp_survives_a_restart(void)
+{
+    static const struct { unsigned id; uint8_t stored; } ramps[] = {
+        {PROFILE_BUILTIN_SN63PB37_RAMP, 13U}, {PROFILE_BUILTIN_SAC305_RAMP, 14U}
+    };
+    for (unsigned i = 0; i < sizeof ramps / sizeof ramps[0]; ++i) {
+        boot();
+        unsigned programs = host_flash_programs;
+        choose(ramps[i].id);
+        CHECK(settings_get()->last_profile_id == ramps[i].stored);
+        CHECK(host_flash_programs > programs);
+        boot(); /* Reads the settings back from flash. */
+        CHECK(settings_get()->last_profile_id == ramps[i].stored);
+        check_loaded(ramps[i].id);
+        CHECK(main_menu(MENU_SELECT) && menu_names(ramps[i].id));
+        tap(DOWN_Pin);
+        cycles(2U);
+        tap(OK_START_Pin);
+        CHECK(active() && !strcmp(profiles_get_profile()->name, name_of(ramps[i].id)));
+        abort_run();
+    }
+}
+
 static void a_quick_second_tap_does_not_start(void)
 {
     boot();
@@ -494,6 +518,107 @@ static void a_stop_takes_the_start_screen(void)
     CHECK(main_menu(MENU_SELECT) && !heat());
 }
 
+/* This row of the display holds this text from its left edge and nothing else. */
+static bool row_is(unsigned page, const char *text)
+{
+    if (!lcd_text(page, 0U, text, false))
+        return false;
+    for (unsigned x = 6U * (unsigned)strlen(text); x < 128U; ++x)
+        if (host_lcd[page][x])
+            return false;
+    return true;
+}
+
+static bool stop_screen(const char *cause, const char *side, const char *state)
+{
+    return row_is(0U, "STOP") && row_is(1U, "") && row_is(2U, cause) && row_is(3U, "") && row_is(4U, side) &&
+           row_is(5U, "") && row_is(6U, state) && row_is(7U, "");
+}
+
+/* SAC305 running, its probes' codes holding still unless the test says otherwise. */
+static void running(void)
+{
+    host_model_lost_off = 1; /* These readings do not follow the heat. */
+    boot();
+    choose(PROFILE_BUILTIN_SAC305);
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(active());
+}
+
+static void until_stopped(stop_cause_t cause, stop_side_t side)
+{
+    for (unsigned i = 0; supervisor_stop()->cause == STOP_NONE; ++i) {
+        CHECK(i < 1000U); /* Only stops a hung test. */
+        cycles(1U);
+    }
+    CHECK(supervisor_stop()->cause == cause && supervisor_stop()->side == side);
+    CHECK(!active() && !heat());
+}
+
+static void until_ready(void)
+{
+    for (unsigned i = 0; !supervisor_stop()->ready; ++i) {
+        CHECK(i < 1000U); /* Only stops a hung test. */
+        cycles(1U);
+    }
+}
+
+static void frozen_probes_say_what_the_stop_waits_for(void)
+{
+    running();
+    host_adc_flicker = 0;
+    until_stopped(STOP_PROBE, SIDE_BOTH);
+    CHECK(!supervisor_stop()->ready);
+    CHECK(stop_screen("SENSOR FAULT", "BOTH FROZEN", "WAIT FOR A CHANGE"));
+    for (unsigned i = 0; i < 3U; ++i) { /* OK does nothing until a reading has changed. */
+        cycles(2U);
+        tap(OK_START_Pin);
+        CHECK(supervisor_stop()->cause == STOP_PROBE && !active() && !heat());
+        CHECK(stop_screen("SENSOR FAULT", "BOTH FROZEN", "WAIT FOR A CHANGE"));
+    }
+    ++host_adc[0]; /* One probe moves by a code. */
+    until_ready();
+    cycles(1U);
+    CHECK(stop_screen("SENSOR FAULT", "BOTH FROZEN", "PRESS OK"));
+    tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE && main_menu(MENU_SELECT) && !active() && !heat());
+    cycles(2U);
+    tap(OK_START_Pin);
+    CHECK(browsing() && !active() && !heat());
+}
+
+/* Every other stop reads as before: one probe that failed names its side, and another stop of both sides says BOTH. */
+static void other_stops_read_as_before(void)
+{
+    running();
+    host_adc_fail[0] = 1;
+    until_stopped(STOP_PROBE, SIDE_LEFT);
+    CHECK(!supervisor_stop()->ready);
+    CHECK(stop_screen("SENSOR FAULT", "LEFT", "CAUSE STILL PRESENT"));
+    host_adc_fail[0] = 0;
+    until_ready();
+    cycles(1U);
+    CHECK(stop_screen("SENSOR FAULT", "LEFT", "PRESS OK"));
+    tap(OK_START_Pin);
+
+    /* A hold, warm enough that the hotter side stays under the highest temperature asked for: then the right
+     * reads 65 C above the left. */
+    readings(950);
+    cycles(8U);
+    app_adjust_hold_target_c_x10(450);
+    app_toggle_heat_force(host_tick);
+    cycles(2U);
+    CHECK(app_get_status()->control_enabled);
+    readings(900);
+    uint16_t right = host_adc[2];
+    readings(250);
+    host_adc[2] = right;
+    until_stopped(STOP_DISAGREE, SIDE_BOTH);
+    CHECK(!supervisor_stop()->ready);
+    CHECK(stop_screen("SIDES DISAGREE", "BOTH", "CAUSE STILL PRESENT"));
+}
+
 static void open_about(uint32_t reset)
 {
     power_on(reset);
@@ -554,6 +679,8 @@ int main(void)
                            browsing_selects_nothing);
     failed |= test_case("every profile chosen is the one MAIN MENU names and RUN starts",
                         run_starts_the_named_profile);
+    failed |= test_case("a ramp chosen on SELECT PROFILE is stored as 13 or 14 and survives a restart",
+                        a_chosen_ramp_survives_a_restart);
     failed |= test_case("a quick second tap on a profile does not start it", a_quick_second_tap_does_not_start);
     failed |= test_case("RUN waits after an OK let go elsewhere on MAIN MENU",
                         ok_just_let_go_elsewhere_does_not_start);
@@ -575,6 +702,9 @@ int main(void)
                         start_screen_leaves_by_itself);
     failed |= test_case("a key only leaves the start screen", a_key_only_leaves_the_start_screen);
     failed |= test_case("a latched stop shows instead of the start screen and over it", a_stop_takes_the_start_screen);
+    failed |= test_case("frozen probes show BOTH FROZEN, wait for a change and refuse OK until one",
+                        frozen_probes_say_what_the_stop_waits_for);
+    failed |= test_case("other stops show their side and CAUSE STILL PRESENT as before", other_stops_read_as_before);
     failed |= test_case("ABOUT names the firmware, the last reset and why nothing is saved",
                         about_names_the_firmware_and_the_last_reset);
     failed |= test_case("any key leaves ABOUT and does nothing else", any_key_leaves_about_and_does_nothing_else);

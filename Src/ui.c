@@ -426,7 +426,7 @@ static uint8_t Font5x7_GetColumn(char c, uint8_t col)
     case '0' ... '9': return digits[(uint8_t)(c - '0')][col];
     case ' ': return 0x00;
     case '.': return (col == 2U) ? 0x60U : 0x00U;
-    case ':': return (col == 1U || col == 3U) ? 0x24U : 0x00U;
+    case ':': return (col == 1U || col == 2U) ? 0x36U : 0x00U;
     case '/': return (uint8_t[]){0x20,0x10,0x08,0x04,0x02}[col];
     case '-': return 0x08U;
     case '+': return (uint8_t[]){0x08,0x08,0x3E,0x08,0x08}[col];
@@ -1104,8 +1104,11 @@ static void UI_RenderStop(const supervisor_stop_t *stop)
                         stop->cause == STOP_STUCK ? "STOP - UNPLUG" : "STOP");
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, causes[stop->cause]);
   bool run_stop = stop->cause < STOP_WATCHDOG || stop->cause == STOP_CANNOT_FOLLOW;
-  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, run_stop ? sides[stop->side] : "");
-  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, stop->ready ? "PRESS OK" : "CAUSE STILL PRESENT");
+  /* Both readings froze: OK is refused until one of them changes, and nothing at the oven need be wrong still. */
+  bool frozen = stop->cause == STOP_PROBE && stop->side == SIDE_BOTH;
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, !run_stop ? "" : frozen ? "BOTH FROZEN" : sides[stop->side]);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U,
+                        stop->ready ? "PRESS OK" : frozen ? "WAIT FOR A CHANGE" : "CAUSE STILL PRESENT");
   LCD_FlushDiff();
 }
 
