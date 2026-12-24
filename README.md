@@ -30,7 +30,8 @@ firmware; see NOTICE and LICENSE.
   `tools/fit_heat_model.py` refits them from serial logs. See docs/CONTROL_STRATEGY.md.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0801F000 and 0x0801F400. A save that fails shows NOT SAVED. On a chip that reports
-  less than 128 KB of flash, nothing is saved: every save fails, and the serial log says why at boot.
+  less than 128 KB of flash the firmware writes nothing to it, so saving a changed setting or profile fails, and the
+  serial log says why at boot.
 - CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
   either profile list saves the choice and restores it and its menu position at the next power-on.
 - EDIT shows the graph and marks the selected point. UP/DOWN selects a field and OK enters or leaves
