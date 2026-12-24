@@ -22,7 +22,8 @@ typedef struct
     uint8_t stored_code;
 } builtin_t;
 
-/* The setpoints are at the air sensors and stop at 215 C. docs/PROFILES.md has the source of every number. */
+/* The setpoints are at the air sensors and stop at 215 C. docs/PROFILES.md has the source of every number. A straight
+ * ramp is two steps on one line from 25 C: the first pulls the setpoint of a hot oven down to 100 C. */
 static const builtin_t g_builtins[PROFILE_BUILTIN_COUNT] =
 {
     [PROFILE_BUILTIN_SN63PB37] =
@@ -33,8 +34,8 @@ static const builtin_t g_builtins[PROFILE_BUILTIN_COUNT] =
     },
     [PROFILE_BUILTIN_SN63PB37_RAMP] =
     {
-        .profile = {.name = "SN63PB37 RAMP", .kind = PROFILE_STEPS, .count = 2U,
-                    .values = {2050, 180, 1700, 40}},
+        .profile = {.name = "SN63PB37 RAMP", .kind = PROFILE_STEPS, .count = 3U,
+                    .values = {1000, 75, 2050, 105, 1700, 40}},
         .melting_c_x10 = 1830, .stored_code = 13U,
     },
     [PROFILE_BUILTIN_SAC305] =
@@ -51,8 +52,8 @@ static const builtin_t g_builtins[PROFILE_BUILTIN_COUNT] =
     },
     [PROFILE_BUILTIN_SAC305_RAMP] =
     {
-        .profile = {.name = "SAC305 RAMP", .kind = PROFILE_STEPS, .count = 2U,
-                    .values = {2150, 190, 1800, 40}},
+        .profile = {.name = "SAC305 RAMP", .kind = PROFILE_STEPS, .count = 3U,
+                    .values = {1000, 75, 2150, 115, 1800, 40}},
         .melting_c_x10 = 2170, .stored_code = 14U,
     },
 };

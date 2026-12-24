@@ -3,10 +3,11 @@
  *
  *     make build/host/builtin_ovens && build/host/builtin_ovens
  *
- * It exits 1 if a built-in stops, with the oven's own constants, for anything but the oven's sides or its heat. It
- * prints where one stops more often than the curve that had its place, but does not judge that. The second table
- * pauses each curve at many instants; it is for reading and judges nothing. Time is the simulated tick; a run ends
- * when the profile completes or the supervisor stops it. */
+ * It exits 1 if a built-in started cold stops, with the oven's own constants, for anything but the oven's sides or
+ * its heat. It prints where one stops more often than the curve that had its place, but does not judge that. The
+ * second table pauses each curve at many instants and the third starts each on an oven still warm from a hold; both
+ * are for reading and judge nothing. Time is the simulated tick; a run ends when the profile completes or the
+ * supervisor stops it. */
 #include "parallel.h"
 #include "plant.h"
 #include "settings.h"
@@ -46,19 +47,19 @@ static unsigned plausible_ovens[OVEN_COUNT], plausible_count;
 #define OVENS_RUN 26U
 #define RUNS (OVENS_RUN * 3U * 3U)
 
-/* Puts the application on this oven and starts the old or the new curve of this id. */
-static void start(plant_t *p, const oven_t *oven, float ratio, float mains, bool own, bool new, unsigned id)
+static void load_own_constants(const oven_t *oven)
 {
-    plant_reset(p, oven, ratio, mains);
-    app_init();
-    if (own) {
-        const float given[HEAT_CONSTANTS] = {oven->te, oven->ts < 2.2f ? 2.2f : oven->ts, oven->rate, oven->loss,
-                                             oven->convected};
-        uint32_t millionths[HEAT_CONSTANTS];
-        for (unsigned i = 0; i < HEAT_CONSTANTS; ++i)
-            millionths[i] = (uint32_t)(given[i] * 1000000.0f + 0.5f);
-        CHECK(settings_set_heat_model(millionths));
-    }
+    const float given[HEAT_CONSTANTS] = {oven->te, oven->ts < 2.2f ? 2.2f : oven->ts, oven->rate, oven->loss,
+                                         oven->convected};
+    uint32_t millionths[HEAT_CONSTANTS];
+    for (unsigned i = 0; i < HEAT_CONSTANTS; ++i)
+        millionths[i] = (uint32_t)(given[i] * 1000000.0f + 0.5f);
+    CHECK(settings_set_heat_model(millionths));
+}
+
+/* Starts the old or the new curve of this id on the oven as it is. */
+static void start_curve(bool new, unsigned id)
+{
     if (new) {
         profiles_select_builtin((profile_builtin_id_t)id);
     } else {
@@ -69,6 +70,16 @@ static void start(plant_t *p, const oven_t *oven, float ratio, float mains, bool
     }
     app_toggle_profile(host_tick);
     CHECK(profiles_get_status()->active);
+}
+
+/* Puts the application on this oven, cold, and starts the curve. */
+static void start(plant_t *p, const oven_t *oven, float ratio, float mains, bool own, bool new, unsigned id)
+{
+    plant_reset(p, oven, ratio, mains);
+    app_init();
+    if (own)
+        load_own_constants(oven);
+    start_curve(new, id);
 }
 
 static bool going(void) { return app_get_status()->control_enabled && supervisor_stop()->cause == STOP_NONE; }
@@ -279,6 +290,85 @@ static void pauses(void)
         }
 }
 
+/* ---- A warm oven ---- */
+
+/* The sweep of "a run started on a warm oven" in test_heat_model.c, with every curve: a 150 C hold that ends well, a
+ * gap with the heater off, then the curve. The drift the hold learned is kept, as the firmware does after such a run.
+ * The fan's loss varies too. */
+static const float FAN_LOSSES[] = {0.008f, 0.010f, 0.022f};
+static const unsigned GAPS_S[] = {10, 60, 300, 1200};
+#define FANS 3U
+#define GAPS 4U
+#define WARM_RUNS (RUNS * FANS)
+
+typedef struct { uint8_t cause; bool counted; } warm_t;
+
+/* Index: constants, set (old, new), profile, gap, then fan and the oven, sides and line voltage. */
+static void warm_run(unsigned index, void *out)
+{
+    warm_t *result = out;
+    unsigned one = index % WARM_RUNS, of_oven = one % RUNS;
+    unsigned gap = index / WARM_RUNS % GAPS;
+    unsigned id = index / (WARM_RUNS * GAPS) % BUILTINS;
+    bool new = index / (WARM_RUNS * GAPS * BUILTINS) % 2U;
+    bool own = index / (WARM_RUNS * GAPS * BUILTINS * 2U);
+    oven_t oven = OVENS[plausible_ovens[of_oven / 9U]];
+    oven.fan_loss = FAN_LOSSES[one / RUNS];
+    plant_t p;
+    plant_reset(&p, &oven, RATIOS[of_oven / 3U % 3U], MAINS[of_oven % 3U]);
+    app_init();
+    if (own)
+        load_own_constants(&oven);
+    host_adc_flicker = 1;
+    start_hold_at(150);
+    for (unsigned k = 0; k < 2400 && supervisor_stop()->cause == STOP_NONE; ++k)
+        plant_cycle(&p);
+    if (supervisor_stop()->cause != STOP_NONE)
+        return; /* The hold has to have ended well. */
+    app_toggle_heat_force(host_tick);
+    for (unsigned k = 0; k < 4U * GAPS_S[gap]; ++k)
+        plant_cycle(&p);
+    if (supervisor_stop()->cause != STOP_NONE)
+        return;
+    start_curve(new, id);
+    for (unsigned k = 0; going(); ++k) {
+        CHECK(k < 14400); /* Only stops a hung simulation. */
+        plant_cycle(&p);
+    }
+    CHECK(profiles_get_status()->completed || supervisor_stop()->cause != STOP_NONE);
+    *result = (warm_t){supervisor_stop()->cause, true};
+}
+
+static void warm_starts(void)
+{
+    warm_t *all = run_parallel(2U * 2U * BUILTINS * GAPS * WARM_RUNS, sizeof *all, warm_run);
+    printf("  after a 150 C hold that ended well, drift kept, by the gap after the hold: NO_RISE, all stops, stops at "
+           "side ratio 1.15 or 1.25 / runs\n");
+    printf("  constants id set profile       ");
+    for (unsigned gap = 0; gap < GAPS; ++gap)
+        printf("  %13u s  ", GAPS_S[gap]);
+    printf("\n");
+    for (unsigned own = 0; own <= 1; ++own)
+        for (unsigned id = 0; id < BUILTINS; ++id)
+            for (unsigned new = 0; new <= 1; ++new) {
+                printf("  %-9s %u  %-3s %-14s", own ? "own" : "built-in", id, new ? "new" : "old",
+                       new ? NEW[id].name : OLD[id].name);
+                for (unsigned gap = 0; gap < GAPS; ++gap) {
+                    const warm_t *r = all + (((own * 2U + new) * BUILTINS + id) * GAPS + gap) * WARM_RUNS;
+                    unsigned runs = 0, lost = 0, stops = 0, even = 0;
+                    for (unsigned i = 0; i < WARM_RUNS; ++i) {
+                        runs += r[i].counted;
+                        lost += r[i].counted && r[i].cause == STOP_NO_RISE;
+                        stops += r[i].counted && r[i].cause != STOP_NONE;
+                        even += r[i].counted && r[i].cause != STOP_NONE && RATIOS[i % RUNS / 3U % 3U] < 1.3f;
+                    }
+                    CHECK(runs > 0);
+                    printf("  %3u,%4u,%4u/%u", lost, stops, even, runs);
+                }
+                printf("\n");
+            }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -289,5 +379,6 @@ int main(void)
     CHECK(plausible_count == OVENS_RUN);
     int failed = test_case("built-ins on the simulated ovens against the five before", simulated_ovens);
     failed |= test_case("a pause at any instant, old and new curves", pauses);
+    failed |= test_case("a start on a warm oven, old and new curves", warm_starts);
     return failed;
 }

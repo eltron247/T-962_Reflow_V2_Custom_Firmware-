@@ -19,13 +19,45 @@ sensors by enough, and nobody has measured that.
 | List | Name | Pastes | Melts | Setpoints, C at seconds from the start | Steps (C/seconds) |
 | --- | --- | --- | --- | --- | --- |
 | 0 | SN63PB37 | Sn63/Pb37, Sn62/Pb36/Ag2, Sn60/Pb40 | 183 C | 130 at 90, 160 at 170, 205 at 215, 170 at 255 | 130/90, 160/80, 205/45, 170/40 |
-| 1 | SN63PB37 RAMP | as above | 183 C | 205 at 180, 170 at 220 | 205/180, 170/40 |
+| 1 | SN63PB37 RAMP | as above | 183 C | 100 at 75, 205 at 180, 170 at 220 | 100/75, 205/105, 170/40 |
 | 2 | SAC305 (default) | Sn96.5/Ag3/Cu0.5 | 217 C | 150 at 100, 170 at 180, 215 at 225, 180 at 265 | 150/100, 170/80, 215/45, 180/40 |
 | 3 | LOWTEMP SNBI | Sn42/Bi58, Bi57.6/Ag0.4, Bi57/Ag1 | 138 C | 90 at 90, 130 at 180, 138 at 210, 165 at 240, 138 at 270 | 90/90, 130/90, 138/30, 165/30, 138/30 |
-| 4 | SAC305 RAMP | as SAC305 | 217 C | 215 at 190, 180 at 230 | 215/190, 180/40 |
+| 4 | SAC305 RAMP | as SAC305 | 217 C | 100 at 75, 215 at 190, 180 at 230 | 100/75, 215/115, 180/40 |
 
 The first ramp starts at the oven's own temperature. Rates and times above the melting point given below for our
 curves are worked out from this table with a 25 C start.
+
+Each RAMP's climb is one straight line in two steps: from 25 C the setpoint rises at 1.0 C/s all the way to the peak,
+passing 100 C at 75 s. The first step is there for a hot oven.
+
+## Starting on a hot oven
+
+Every curve starts at the temperature the oven has, and its first step goes from there to 90 C (LOWTEMP SNBI), 100 C
+(the RAMPs), 130 C (SN63PB37) or 150 C (SAC305). On a hotter oven the setpoint therefore falls first. These are
+setpoints in curve time, worked out from the table:
+
+| Curve | From 230 C: above 215 C for | From 260 C: above 215 C for |
+| --- | --- | --- |
+| SN63PB37 | 14 s | 31 s |
+| SN63PB37 RAMP, SAC305 RAMP | 9 s | 21 s |
+| SAC305 | 19 s | 41 s |
+| LOWTEMP SNBI | 10 s | 24 s |
+
+260 C is the highest the manual hold and a custom profile take. On the two leaded curves the setpoint is at or below
+183 C after at most 43 s from 230 C and 54 s from 260 C. How fast a hot oven really cools has not been measured, so
+expect the oven, and a board in it, to stay hot for longer than the setpoint does. The 215 C cap is on the built-in
+steps, not on where an oven starts: on a start above 215 C the setpoint is above 215 C until the first step has
+brought it down.
+
+On the RAMPs the first step also changes a start that is warm, not hot:
+
+- **Between 25 and 100 C** the setpoint climbs to 100 C more slowly than 1.0 C/s: from 60 C, at about 0.5 C/s. After
+  75 s it climbs at 1.0 C/s on the same line as from 25 C. So it stays below the single straight line from 60 C to the
+  peak (at 75 s, 100 C against about 120 C for SN63PB37 RAMP) and meets that line only at the peak.
+- **Between 100 C and the peak** the setpoint first falls to 100 C in 75 s and then climbs. A run started on an oven
+  at 150 C begins by letting it cool.
+
+From 75 s on the RAMP setpoint is the same whatever the start temperature was.
 
 ## Reading the sources
 
@@ -78,7 +110,8 @@ from 140-150 C (Indium recommended, and optional) to 120-200 C (MG picture), 20 
 Why: the soak lies inside both Loctite's and Indium's windows. 205 C is the lowest peak any of these sheets
 recommends (Indium6.5R and Loctite). It is under the range Kester, AIM and NC-SMQ92J recommend, which starts at
 210 C; a board that runs 5 C or more above the sensors would be inside theirs too. The straight ramp is for
-small, even boards and rests on Indium, which makes the soak optional and gives an average ramp to the peak.
+small, even boards and rests on Indium, which makes the soak optional and gives an average ramp to the peak. Its
+step at 100 C is on the straight line and is ours, for a hot oven.
 
 ## Lead-free: SAC305 and SAC305 RAMP
 
@@ -88,23 +121,23 @@ Sn96.5/Ag3/Cu0.5. The sources give 217 to 220 C for melting.
 
 | Sheet | Ramp, C/s | Soak | Time above 217 C | Peak, C |
 | --- | --- | --- | --- | --- |
-| Chip Quik SMD291SNL, AMTECH-made "SynTECH-LF" sheet | under 2.0 | 140-200 C, 60-90 s | 30-60 s | 230-249 |
+| Chip Quik SMD291SNL, AMTECH-made "SynTECH-LF" sheet | under 2.0 | 140-200 C, 60-90 s | 30-60 s (its "reflow time"; liquidus marked at 219 C) | 230-249 |
 | Chip Quik SMD291SNL, own sheet | - | 150-175 C over 90 s (from its points) | 60 s (from its points) | 249 |
-| Kester NP505-HR | under 2.5 | 60-120 s typical (range only drawn) | 45-90 s ("reflow zone") | 235-250 |
+| Kester NP505-HR | under 2.5 | 60-120 s typical (range only drawn) | 45-90 s (its "reflow zone"; no liquidus stated) | 235-250 |
 | Indium8.9HF | 1.0-1.5 (0.5-2.5) | optional, 140-160 C, 20-60 s (140-170 C, 30-120 s) | 45-60 s (30-100) | 230-260 (230-262) |
 | Indium5.1AT | 0.5-2.5 (0.5-1 ideal) | ramp to spike preferred; optional 20-30 s just under melting, or 200-210 C up to 2 min | 30-100 s (45-60 ideal) | about 232-247 ideal (our sum from 15-30 C over melting) |
 | AIM lead-free supplement | 1-3 | 150-200 C, 30-90 s, or none for ramp to spike | 30-90 s | 230-250 |
 | AIM NC520 | 2 max | 150-175 C, 15-45 s (short) or 60-90 s (long) | 45-60 s (short), 45-75 s (long) | 230-245 |
 | Loctite GC 10 | - | 150-200 C window (text) | - | ~243-262 (four drawn curves) |
-| MG 4900P | 2.5 max | picture: ~120 to 200 C, ~90 to 270 s | - | ~225 (picture) |
+| MG 4900P | 2.5 max (text, for forced-air convection with 8 or more zones) | picture: ~120 to 200 C, ~90 to 270 s | - | ~225 (picture) |
 
 Chip Quik's own SMD291SNL sheet draws (seconds, C): (0, 25), (90, 150), (180, 175), (210, 217), (240, 249),
 (270, 217). Its two sheets for that one part number disagree on the soak range and the shape.
 
-**Where they disagree:** peak ceiling 245 to 262 C; time above liquidus 30 to 100 s overall, with AMTECH capping it
-at 60; soak windows 140-160, 150-175, 140-200, 150-200 and 200-210 C; ramp ceiling 2 to 3 C/s; cooling ceiling 4 to
-6 C/s. The peak floor is mostly 230 C (Kester starts at 235). MG's ~225 C drawn curve is the only one below 230 C,
-and it is not offered as an option for heat-sensitive boards.
+**Where they disagree:** peak ceiling 245 to 262 C; time above liquidus 30 to 100 s overall, with AMTECH's "reflow
+time" ending at 60; soak windows 140-160, 150-175, 140-200, 150-200 and 200-210 C; ramp ceiling 2 to 3 C/s; cooling
+ceiling 4 to 6 C/s. The peak floor is mostly 230 C (Kester starts at 235). MG's ~225 C drawn curve is the only one
+below 230 C, and it is not offered as an option for heat-sensitive boards.
 
 J-STD-020 sets moisture classification limits measured on the top of a package: 245 to 260 C for lead-free parts
 and 220 or 235 C for tin-lead parts, by package size. A user must not exceed them; they are not an assembly recipe.
@@ -159,11 +192,12 @@ Chip Quik's points (seconds, C) are (0, 25), (90, 90), (180, 130), (210, 138), (
 | Peak | 165 C at 240 s | 165 C at 240 s |
 | Back to melting | 138 C at 270 s (60 s above) | 138 C at 270 s (60 s above) |
 
-Why: this is Chip Quik's published curve, the lowest peak of the sheets apart from the bottom of MG's range, and
-the low end fits a board that runs hotter than the sensors. Other makers would have it higher: MG from 160,
-BBIEN 165 to 175, Indium about 170 to 175, and **Kester starts at 175 C, so for its Bi57/Ag1 paste this profile is
-under the maker's range unless the board runs that much hotter.** A value near 175 C would sit inside more of the
-ranges; we chose the low end. The earlier LOWTEMP built-in peaked at 180 C.
+Why: this is Chip Quik's published curve. Its 165 C is at the low end of what the sheets publish, though not under
+all of them: MG's range starts at 160 C, and Indium's "25 to 45 C above melting" is 163 to 183 C (its text says 175 C
+is shown, its drawing reaches about 170 C). BBIEN gives 165 to 175 C. A low peak fits a board that runs hotter than
+the sensors. **Kester starts at 175 C, so for its Bi57/Ag1 paste this profile is under the maker's range unless the
+board runs that much hotter.** A value near 175 C would sit inside more of the ranges; we chose the low end. The
+earlier LOWTEMP built-in peaked at 180 C.
 
 ## What would lift the 215 C cap
 
@@ -224,8 +258,8 @@ follows each curve, not what a board reaches.
 **All stop counts here, in every table, are provisional** until bench runs (the 75 C hold and the tuning run) measure
 the real oven's side ratio, the right side's heat over the left's.
 
-Every run in the first two tables starts from a cold oven. For SAC305 on an oven still warm from the last run, see
-"SAC305 started on a warm oven" below; "What this leaves open" in docs/CONTROL_STRATEGY.md has other restarts.
+Every run in the first two tables starts from a cold oven. For an oven still warm from the last run, see "Started on
+a warm oven" below; "What this leaves open" in docs/CONTROL_STRATEGY.md has other restarts.
 
 Each curve ran 234 times: 26 ovens, the right side given 1.15, 1.25 or 1.40 times the heat of the left, and heating
 power of 0.81, 1.00 or 1.15 of rated (line voltage). "Built-in" constants are the heat model the firmware ships
@@ -239,23 +273,23 @@ stop; the hot side maximum covers all runs. All in C.
 | built-in | old SN63PB37 | 50 (3 no rise, 35 disagree, 12 cannot follow) | -9.1 / -30.0 / +0.6 | 15.4 / 36.6 | 11.5 / 33.6 |
 | built-in | SN63PB37 | 50 (8 no rise, 42 disagree) | -5.9 / -31.7 / +0.1 | 9.0 / 32.7 | 13.9 / 31.3 |
 | built-in | old SN60PB40 | 70 (3, 55, 12) | -8.6 / -29.3 / +0.4 | 13.6 / 34.6 | 11.1 / 31.7 |
-| built-in | SN63PB37 RAMP | 52 (5, 44, 3) | -6.5 / -30.4 / 0.0 | 9.5 / 32.5 | 13.5 / 29.0 |
+| built-in | SN63PB37 RAMP | 46 (43 disagree, 3 cannot follow) | -6.4 / -29.9 / +0.1 | 9.5 / 32.2 | 13.2 / 29.7 |
 | built-in | old SAC305 | 77 (3 no rise, 65 disagree, 9 cannot follow) | -7.4 / -36.2 / +1.2 | 11.8 / 39.5 | 11.8 / 32.2 |
 | built-in | SAC305 | **78** (9 no rise, 69 disagree) | -5.6 / -36.6 / -0.2 | 10.0 / 37.3 | 12.6 / 28.6 |
 | built-in | old LOWTEMP | 5 (no rise) | -5.1 / -20.7 / +1.1 | 8.1 / 22.7 | 14.1 / 34.1 |
 | built-in | LOWTEMP SNBI | 4 (no rise) | -4.5 / -10.4 / -0.6 | 7.1 / 12.1 | 13.2 / 29.6 |
 | built-in | old NC191AX50 | 80 (8 no rise, 72 disagree) | -3.9 / -36.3 / -0.5 | 15.3 / 37.1 | 13.9 / 24.2 |
-| built-in | SAC305 RAMP | 76 (1 no rise, 72 disagree, 3 cannot follow) | -6.4 / -36.8 / +0.3 | 9.1 / 38.6 | 12.2 / 28.4 |
+| built-in | SAC305 RAMP | 74 (1 no rise, 70 disagree, 3 cannot follow) | -6.3 / -36.2 / +0.6 | 9.2 / 38.0 | 12.9 / 28.2 |
 | own | old SN63PB37 | 58 (49 disagree, 9 cannot follow) | -4.9 / -34.9 / -0.5 | 12.8 / 39.4 | 13.9 / 32.1 |
 | own | SN63PB37 | **66** (disagree) | -2.7 / -30.1 / -0.3 | 6.0 / 30.9 | 15.4 / 30.9 |
 | own | old SN60PB40 | 68 (61, 7) | -4.4 / -37.2 / -0.5 | 10.4 / 40.0 | 13.9 / 29.9 |
-| own | SN63PB37 RAMP | 66 (disagree) | -2.9 / -37.3 / -0.4 | 5.9 / 38.7 | 15.7 / 29.3 |
+| own | SN63PB37 RAMP | 67 (disagree) | -2.8 / -37.4 / -0.3 | 5.8 / 38.8 | 15.6 / 29.1 |
 | own | old SAC305 | 75 (67 disagree, 8 cannot follow) | -3.8 / -37.7 / +0.6 | 8.2 / 40.0 | 14.0 / 30.0 |
 | own | SAC305 | 72 (disagree) | -2.8 / -34.7 / -0.7 | 6.4 / 35.3 | 15.0 / 27.1 |
 | own | old LOWTEMP | 0 | -2.4 / -20.0 / 0.0 | 5.4 / 21.9 | 17.0 / 32.3 |
 | own | LOWTEMP SNBI | 0 | -2.3 / -8.8 / -0.9 | 4.7 / 11.2 | 15.3 / 28.4 |
 | own | old NC191AX50 | 74 (disagree) | -1.7 / -35.3 / -0.1 | 15.3 / 35.9 | 15.1 / 24.5 |
-| own | SAC305 RAMP | **75** (72 disagree, 3 cannot follow) | -2.9 / -35.4 / -0.1 | 5.9 / 37.1 | 15.4 / 28.1 |
+| own | SAC305 RAMP | **75** (72 disagree, 3 cannot follow) | -2.8 / -35.5 / -0.2 | 5.9 / 37.2 | 15.5 / 27.7 |
 
 What this shows:
 
@@ -269,7 +303,8 @@ What this shows:
     stop only with the new curve there, and 9 only with the old one across all three ratios).
   - With built-in constants, some stops are not explained by the oven: NO RISE at 1.15 of rated power on old and new
     curves, and CANNOT FOLLOW at 0.81 on the old SN63PB37 and SN60PB40. There are more of them with SN63PB37 (8
-    against 6) and SAC305 (9 against 3). With the oven's own constants there are none from cold.
+    against 6) and SAC305 (9 against 3), and fewer with the two RAMPs (0 against 6, and 1 against 8). With the oven's
+    own constants there are none from cold.
   - No curve or limit was adjusted to change these numbers.
 
 ### A pause in the middle of a ramp
@@ -289,41 +324,67 @@ power, on 26 ovens:
 | SAC305 | 26 (above target) | 5 | 20 to 100 s |
 | old LOWTEMP, LOWTEMP SNBI | 0 | 0 | - |
 | old NC191AX50 | 25 (above target) | 11 | 30 to 140 s |
-| SAC305 RAMP | 30 (above target) | 3 | 30 to 130 s |
+| SAC305 RAMP | 33 (32 above target, 1 cannot follow) | 4 | 30 to 140 s |
 
 The straight ramps stop more often under a pause than the curves they replace, though on fewer ovens.
 
-To repeat the first two tables: `make build/host/builtin_ovens && build/host/builtin_ovens` (source:
+To repeat the tables here: `make build/host/builtin_ovens && build/host/builtin_ovens` (source:
 `tests/builtin_ovens.c`). It prints where a curve stops more often than the one it replaces, and exits with an
 error only if a new curve, with own constants, stops for something the oven's limit does not explain.
 
-### SAC305 started on a warm oven
+### Started on a warm oven
 
-**Started on a warm oven, the new SAC305 stops falsely with NO RISE more often than the old one.** Each run here is a
-150 C hold that ends well, then SAC305 started 10 s to 20 minutes after the hold is turned off. The second run starts
-from the drift the hold learned, as the firmware does after a run that ended well.
+**Several new curves stop falsely with NO RISE on a warm oven more often than the ones they replace.** Each run here
+is a 150 C hold that ends well, then a curve started 10 s to 20 minutes after the hold is turned off. The second run
+starts from the drift the hold learned, as the firmware does after a run that ended well. A hold stands in for the run
+before; a tuning run before the profile was not simulated. Each cell is **NO RISE stops / all stops**, of 627 runs
+with built-in constants and 687 with own constants.
 
 | Constants | Curve | 10 s after | 1 min | 5 min | 20 min |
 | --- | --- | --- | --- | --- | --- |
-| built-in | old SAC305 | 70 of 627 | 0 of 627 | 0 of 627 | 0 of 627 |
-| built-in | SAC305 | 80 of 627 | 8 of 627 | 7 of 627 | 8 of 627 |
-| own | old SAC305 | 0 of 687 | 0 of 687 | 0 of 687 | 0 of 687 |
-| own | SAC305 | 0 of 687 | 9 of 687 | 0 of 687 | 0 of 687 |
+| built-in | old SN63PB37 | 61 / 175 | 0 / 121 | 0 / 123 | 0 / 117 |
+| built-in | SN63PB37 | 79 / 183 | 5 / 110 | 8 / 117 | 7 / 116 |
+| built-in | old SN60PB40 | 59 / 214 | 0 / 168 | 0 / 175 | 0 / 177 |
+| built-in | SN63PB37 RAMP | 46 / 155 | 0 / 109 | 0 / 104 | 0 / 117 |
+| built-in | old SAC305 | 70 / 242 | 0 / 195 | 0 / 193 | 0 / 192 |
+| built-in | SAC305 | 80 / 236 | 8 / 187 | 7 / 184 | 8 / 185 |
+| built-in | old LOWTEMP | 53 / 53 | 0 / 0 | 3 / 3 | 2 / 2 |
+| built-in | LOWTEMP SNBI | 49 / 49 | 0 / 0 | 2 / 2 | 0 / 0 |
+| built-in | old NC191AX50 | 8 / 192 | 5 / 191 | 6 / 191 | 8 / 191 |
+| built-in | SAC305 RAMP | 44 / 230 | 6 / 193 | 7 / 194 | 7 / 193 |
+| own | old SN63PB37 | 0 / 155 | 0 / 156 | 0 / 159 | 0 / 157 |
+| own | SN63PB37 | 0 / 185 | 0 / 186 | 0 / 181 | 0 / 182 |
+| own | old SN60PB40 | 0 / 194 | 0 / 190 | 0 / 195 | 0 / 195 |
+| own | SN63PB37 RAMP | 7 / 189 | 0 / 188 | 0 / 182 | 0 / 185 |
+| own | old SAC305 | 0 / 211 | 0 / 203 | 0 / 213 | 0 / 213 |
+| own | SAC305 | 0 / 201 | 9 / 208 | 0 / 201 | 0 / 201 |
+| own | old LOWTEMP | 1 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| own | LOWTEMP SNBI | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| own | old NC191AX50 | 0 / 207 | 0 / 207 | 0 / 207 | 0 / 207 |
+| own | SAC305 RAMP | 7 / 226 | 0 / 210 | 0 / 210 | 0 / 210 |
 
-- With own constants the new curve has no such stop from cold, or 10 s, 5 or 20 minutes after the hold. It has 9 at
-  1 minute.
-- With built-in constants, every case at 5 and 20 minutes is one simulated oven at 1.15 of rated power. From cold,
-  too, the new curve stops this way more often than the old one (9 against 3 of 234, above).
+- **SN63PB37**, the profile meant to be run first:
+  - With own constants neither the old nor the new curve has a NO RISE stop. The new curve stops 22 to 30 more times
+    of 687. All its stops are at side ratio 1.40; at 1.15 and 1.25 it has none, where the old one has 17 or 18 at each
+    gap.
+  - With built-in constants it stops falsely more often than the old one: 79 against 61 at 10 s, and 5, 8 and 7
+    against none at 1, 5 and 20 minutes. All stops together are about as many as before.
+- With own constants the new curves have NO RISE stops in three places: SAC305 9 at 1 minute, and each RAMP 7 at 10 s.
+  All are at 0.81 of rated power with the weakest fan loss (0.008 /s), on simulated ovens that lose the least heat
+  (0.0015 /s) and have enough of it for the peak. The oven's limits do not explain them: they are false stops. With own
+  constants the old curves have one NO RISE stop between them (LOWTEMP, 10 s). Why the RAMPs stop was not traced.
+- With built-in constants every case of SAC305 at 5 and 20 minutes is one simulated oven at 1.15 of rated power. From
+  cold, too, the new SAC305 stops this way more often than the old one (9 against 3 of 234, above).
 - The heater is off after each of these stops.
-- Why: the new curve asks for 150 C at 100 s, where the old one asked for 120 C at 90 s. It heats harder on the first
-  ramp and is stopped by the same NO RISE rule that stops a repeated 150 C hold on these ovens (7, 8 and 15 of 627 at
-  1, 5 and 20 minutes with built-in constants). This cost is accepted; the curve was not changed to remove it.
+- Why, for SAC305: the new curve asks for 150 C at 100 s, where the old one asked for 120 C at 90 s. It heats harder
+  on the first ramp and is stopped by the same NO RISE rule that stops a repeated 150 C hold on these ovens (7, 8 and
+  15 of 627 at 1, 5 and 20 minutes with built-in constants). This cost is accepted; the curve was not changed to remove
+  it.
 
 The runs are 26 ovens, the right side given 1.15, 1.25 or 1.40 times the heat of the left, heating power of 0.81,
 1.00 or 1.15 of rated, and fan losses of 0.008, 0.010 and 0.022 /s. Only runs whose hold ended well are counted.
-`make test` prints the built-in counts for SAC305 (`tests/test_heat_model.c`); those for the old curve are the same
-test on commit eb6b277, which has the old curves. The counts with own constants came from a one-off driver that is
-not in the repository.
+`tests/builtin_ovens.c` prints these counts, with the stops at side ratio 1.15 or 1.25 apart; `make test` holds the
+built-in NO RISE counts for SAC305 under a bound (`tests/test_heat_model.c`).
 
 ## Sources
 

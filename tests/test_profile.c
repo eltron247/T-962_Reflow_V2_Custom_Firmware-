@@ -931,13 +931,11 @@ static void simulate_profile(uint32_t duration_ms, bool expect_markers)
 static void built_in_profiles(void)
 {
     static const uint32_t durations[] = {255000U, 220000U, 265000U, 270000U, 230000U};
-    /* A straight ramp's only rising target is its peak, and this oven ends the peak a few degrees under it. */
-    static const bool markers[] = {true, false, true, true, false};
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         readings(250);
         app_init();
         profiles_select_builtin(id);
-        simulate_profile(durations[id], markers[id]);
+        simulate_profile(durations[id], true);
     }
 }
 

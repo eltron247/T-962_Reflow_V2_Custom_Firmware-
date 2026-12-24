@@ -110,8 +110,8 @@ static void builtin_curve_steps(void)
             .steps = {{1300, 90000U}, {1600, 80000U}, {2050, 45000U}, {1700, 40000U}}
         },
         [PROFILE_BUILTIN_SN63PB37_RAMP] = {
-            .step_count = 2,
-            .steps = {{2050, 180000U}, {1700, 40000U}}
+            .step_count = 3,
+            .steps = {{1000, 75000U}, {2050, 105000U}, {1700, 40000U}}
         },
         [PROFILE_BUILTIN_SAC305] = {
             .step_count = 4,
@@ -122,8 +122,8 @@ static void builtin_curve_steps(void)
             .steps = {{900, 90000U}, {1300, 90000U}, {1380, 30000U}, {1650, 30000U}, {1380, 30000U}}
         },
         [PROFILE_BUILTIN_SAC305_RAMP] = {
-            .step_count = 2,
-            .steps = {{2150, 190000U}, {1800, 40000U}}
+            .step_count = 3,
+            .steps = {{1000, 75000U}, {2150, 115000U}, {1800, 40000U}}
         }
     };
 

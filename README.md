@@ -188,7 +188,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 - **Run the tuning before running any profile:** the serial command `tune`, from a cold oven (there is no menu entry),
   and check that it replies `# tune saved`. The built-in heater model constants come from one heated run and may not
   fit your oven. With them, some simulated ovens stop a built-in profile with NO RISE although nothing is wrong. With
-  each oven's own constants, no simulated profile run started cold stopped that way.
+  ideal constants for each simulated oven (the values it was built from, not what `tune` fits), no simulated profile
+  run started cold stopped that way.
 - **A pause in the middle of a ramp can end the run.** This is a known open limit. Pause turns the heater off, but
   the elements still hold heat. On some simulated ovens a side then coasts, with the heater off, more than 30 C above
   the highest temperature asked for, and the run stops with ABOVE TARGET.
@@ -213,7 +214,7 @@ Point CROSS at the toolchain's prefix:
     make test                                     # host tests, no hardware needed
     make clean
 
-The program must stay under 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it and
+The program must be at most 60 KB. The last 4 KB of a 64 KB part are kept free for storage: settings use 2 KB of it and
 the custom profile record uses the other 2 KB.
 
 ## Attended watchdog check
