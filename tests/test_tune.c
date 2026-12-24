@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "tune.h"
 #include "tune_ovens.h"
+#include "ui.h"
 
 static const float MAINS[] = {0.9f, 1.0f, 1.1f};
 #define FIRST_MINUTE_BOUND 8.0f
@@ -597,6 +598,62 @@ static void the_fit_stays_out_of_the_way(void)
     CHECK(built_in_model());
 }
 
+/* Flash that will not erase leaves the old constants in use and stored, and the report says so. */
+static void constants_that_cannot_be_stored_are_not_used(void)
+{
+    static const uint32_t mine[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
+    plant_t p;
+    boot_view(&p, 12, 1.0f);
+    CHECK(settings_set_heat_model(mine) && settings_save() != SETTINGS_SAVE_FAILED);
+    remember_flash();
+    wire_len = 0;
+    tuning_run(&p);
+    host_flash_fail_erase = 1;
+    finish_fit(&p);
+    CHECK(strstr(wire, "# tune not saved, fit error "));
+    CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0 && flash_unchanged());
+    host_flash_fail_erase = 0;
+    app_init();
+    CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0);
+}
+
+/* A button press and release, with the passes of the main loop that debounce it. The oven stands still. */
+static void tap(uint16_t pin)
+{
+    for (unsigned i = 0; i < 8; ++i) {
+        if (i < 4)
+            GPIOB->IDR &= ~pin;
+        else
+            GPIOB->IDR |= pin;
+        host_tick += 10U;
+        app_task(host_tick);
+        drain();
+    }
+}
+
+/* An edit open on the screen holds the save back; closing it lets the save happen. */
+static void an_open_edit_holds_the_save_back(void)
+{
+    plant_t p;
+    boot_view(&p, 12, 1.0f);
+    send(&p, "\r\n");
+    send(&p, "select profile 5\r\n"); /* The first custom slot, so that OK opens the custom list. */
+    tuning_run(&p);
+    tap(OK_START_Pin); /* BACK, from the finished run's screen. */
+    tap(OK_START_Pin); /* Custom list. */
+    tap(OK_START_Pin); /* RUN, EDIT, BACK. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* The editor. */
+    tap(DOWN_Pin);
+    tap(OK_START_Pin); /* Edit the temperature. */
+    CHECK(ui_editing() && tune_fitting());
+    cycles(&p, 4000);
+    CHECK(tune_fitting() && built_in_model());
+    tap(OK_START_Pin);
+    CHECK(!ui_editing());
+    CHECK(finish_fit(&p) < 40U && !built_in_model()); /* Only the save was left. */
+}
+
 /* The panel can start a profile while a tune runs; the profile replaces it like any hold. */
 static void a_profile_from_the_panel_ends_the_tune(void)
 {
@@ -616,14 +673,17 @@ static void a_profile_from_the_panel_ends_the_tune(void)
 static void the_tuning_run_has_its_own_time_limit(void)
 {
     supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .control_complete = true};
-    supervisor_init(0);
-    supervisor_begin_tune(0, TUNE_TARGET_C_X10);
-    for (uint32_t now = 250; now < SUPERVISOR_TUNE_MS; now += 250) {
+    plant_t p;
+    boot_view(&p, 12, 1.0f);
+    uint32_t start = host_tick;
+    CHECK(app_start_tune(start));
+    /* The limit the start set, fed to the supervisor alone: no tuning run lasts that long by itself. */
+    for (uint32_t elapsed = 250; elapsed < SUPERVISOR_TUNE_MS; elapsed += 250) {
         c.code[0] ^= 1U;
-        supervisor_step(now, &c);
+        supervisor_step(start + elapsed, &c);
     }
     CHECK(supervisor_stop()->cause == STOP_NONE);
-    supervisor_step(SUPERVISOR_TUNE_MS, &c);
+    supervisor_step(start + SUPERVISOR_TUNE_MS, &c);
     CHECK(supervisor_stop()->cause == STOP_TIME);
 }
 
@@ -692,6 +752,8 @@ int main(void)
     failed |= test_case("a profile started during a tune ends it", a_profile_from_the_panel_ends_the_tune);
     failed |= test_case("an unfinished tuning run saves nothing", an_unfinished_run_saves_nothing);
     failed |= test_case("a bad fit saves nothing and says why", a_bad_fit_saves_nothing);
+    failed |= test_case("constants that cannot be stored are not used", constants_that_cannot_be_stored_are_not_used);
+    failed |= test_case("an open edit holds the save back", an_open_edit_holds_the_save_back);
     failed |= test_case("a probe freezing during tuning changes nothing saved", a_probe_that_freezes_during_tuning);
     failed |= test_case("the fit stays out of the way of runs and hand-set constants", the_fit_stays_out_of_the_way);
     failed |= test_case("the tuning run has its own 12 minute limit", the_tuning_run_has_its_own_time_limit);
