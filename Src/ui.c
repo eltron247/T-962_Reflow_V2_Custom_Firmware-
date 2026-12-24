@@ -1567,7 +1567,8 @@ static void UI_DrawTunePage(const app_status_t *status)
     case UI_TUNE_RUNNING:
     {
       LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, "MEASURING");
-      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, status->heat_output_on ? "HEATER ON" :
+      LCD_BufferWriteString(g_ui.lcd_back, 0U, 2U, supervisor_sides_apart() ? "SIDES APART" :
+                            status->heat_output_on ? "HEATER ON" :
                             status->control_fan_request ? "FAN COOLING" : "HEATER OFF");
       UI_DrawTuneTemps(status);
       unsigned seconds = (unsigned)((HAL_GetTick() - g_ui.tune_start_ms) / 1000U);

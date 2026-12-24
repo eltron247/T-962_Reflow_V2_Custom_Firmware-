@@ -928,6 +928,32 @@ static void a_new_tune_clears_an_unsent_report(void)
     CHECK(app_get_status()->tuning && !strstr(wire, "# tune"));
 }
 
+/* The tune's last stage runs the fan, so its running page raises the alert too. The readings are set once the fan is
+ * on: the left falls 1 C a cycle and the right hardly at all. */
+static void sides_apart_show_on_the_running_page(void)
+{
+    plant_t p;
+    boot_oven(&p, 0U, 1.0f);
+    open_tune();
+    press_start();
+    for (unsigned i = 0; !fan_pin(); ++i) {
+        CHECK(i < 4000U && app_get_status()->tuning);
+        cycle(&p);
+    }
+    CHECK(!row(2U, "SIDES APART"));
+    host_model_lost_off = 1;
+    for (unsigned i = 0; !supervisor_sides_apart(); ++i) {
+        CHECK(i < 200U && fan_pin() && app_get_status()->tuning);
+        host_adc[0] = (uint16_t)(host_adc[0] - 7U);
+        host_adc[2] = (uint16_t)(host_adc[2] - 1U);
+        sensors_filter_reset();
+        pass();
+        host_tick += 240U;
+    }
+    passes(2U);
+    CHECK(title() && row(2U, "SIDES APART") && !heat_pin());
+}
+
 int main(void)
 {
     int failed = test_case("AUTO TUNE opens with the cursor on BACK", the_page_opens_on_back);
@@ -957,5 +983,6 @@ int main(void)
     failed |= test_case("a finished fit's report survives `model default`", the_report_survives_serial_model_default);
     failed |= test_case("a finished fit's report survives a latched stop", the_report_survives_a_latched_stop);
     failed |= test_case("a new tune clears an unsent report", a_new_tune_clears_an_unsent_report);
+    failed |= test_case("sides apart in the fan stage show on the running page", sides_apart_show_on_the_running_page);
     return failed;
 }

@@ -24,6 +24,9 @@
 #define FALL_SIDE_MS 20000U      /* For each side: the right went 8 s without a new low. */
 #define FALL_AVERAGE_MS 8000U    /* The average: 3 s in the fall, 4.9 s when the fan came back after 8 s off. */
 #define GAP_CLOSE_MS 30000U      /* Without the fan the gap must go on closing. No log shows how fast it does. */
+/* A side whose raw code stays put is not falling. The longest a printed reading over 60 C stood in the logged
+ * cooldowns with the fan on: left 3.9 s, right 7 s. */
+#define FALL_STILL_MS SUPERVISOR_STILL_HEAT_MS
 
 _Static_assert(MAX_PROFILE_MS >= PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U,
                "supervisor duration must cover all steps");
@@ -54,6 +57,8 @@ typedef struct {
 static fall_t side_fall[2], average_fall, gap_fall;
 static int16_t side_lowest[2];
 static bool fan_fall, fan_saw_close, gap_closing, excused;
+static uint16_t side_code[2];
+static uint32_t side_code_since[2];
 
 void safety_early_heat_off(void)
 {
@@ -106,6 +111,7 @@ bool supervisor_init(uint32_t now)
     still = (supervisor_still_t){0};
     still_restart = true;
     fan_fall = excused = false;
+    side_code_since[0] = side_code_since[1] = now;
     last_cycle = off_start = run_start = now;
 
     if ((reset & RCC_CSR_SFTRSTF) && (record & ~0xffU) == CRASH_MAGIC &&
@@ -350,6 +356,10 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
 
     for (unsigned i = 0; i < 2; ++i) {
         stop_side_t side = i == 0 ? SIDE_LEFT : SIDE_RIGHT;
+        if (c->code[i] != side_code[i]) { /* Kept in every cycle: its age counts from before an excuse. */
+            side_code[i] = c->code[i];
+            side_code_since[i] = now;
+        }
         if (c->cj_valid && c->valid[i] && c->peak[i] > 2800)
             latch(STOP_OVERTEMP, side);
         bad[i] = c->valid[i] ? 0 : bad[i] + (bad[i] < 3);
@@ -389,6 +399,8 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
             }
         }
         bool cooling = fan_excuses(now, c, average);
+        if (excused && (now - side_code_since[0] >= FALL_STILL_MS || now - side_code_since[1] >= FALL_STILL_MS))
+            latch(STOP_DISAGREE, SIDE_BOTH);
         disagreement = readable && sides_disagree(c) && !cooling
             ? disagreement + (disagreement < 3) : 0;
         if (disagreement >= 3)
