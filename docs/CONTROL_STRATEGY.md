@@ -88,8 +88,8 @@ those 30 s added to it. There is nothing to set or confirm. There is no preheat 
 enough or the curve's first 30 s need no heat. Every stop applies; pause holds it with the heater off, and the 30 s
 do not run while paused.
 
-On a simulated cold oven a SAC305 preheat takes about 13 s, and the error over the first minute of the profile
-falls from a median 11.0 C to 3.7 C.
+On a simulated cold oven a SAC305 preheat takes about 14.5 s, and the error over the first minute of the profile
+falls from a median 11.8 C to 4.2 C.
 
 ## Constants, and where they came from
 
@@ -238,7 +238,7 @@ Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and
 At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
 
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
-worst still about 10 C on a few ovens; SAC305 peaks a median 3.8 C and LOWTEMP 2.4 C under their peaks.
+worst still about 10 C on a few ovens; SAC305 peaks a median 2.8 C and LOWTEMP SNBI 2.3 C under their peaks.
 
 Some simulated ovens stop with `NO_RISE` although nothing is wrong. With the built-in constants that is 4%, 9% and
 15% of holds at 100, 150 and 200 C; with the oven's own constants 3 of 234 holds at 200 C and none below, so

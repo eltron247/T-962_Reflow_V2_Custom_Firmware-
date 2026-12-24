@@ -1,0 +1,336 @@
+# Built-in reflow profiles
+
+**All five are UNTESTED.** None has run on an oven. They have run only on simulated ovens (the last part of this
+file). The README says which one is meant to be run before qualification.
+
+## What the numbers mean
+
+A paste data sheet gives the temperature of the **board**. The firmware's setpoint is the temperature at the oven's
+**air sensors**. The two are not the same, and the difference has not been measured on a T-962 V2. We assume the
+board runs hotter than the sensors under these elements. That is an assumption, not a measurement. Because of it:
+
+- each setpoint curve sits at the low end of the published ranges, not in the middle;
+- no built-in asks for more than 215 C at the sensors.
+
+The cap has a plain consequence for lead-free paste: **the SAC305 setpoints peak at 215 C, below the 217 C at which
+SAC305 melts.** A board that only reaches the setpoint will not reflow. It reflows only if it runs hotter than the
+sensors by enough, and nobody has measured that.
+
+| List | Name | Pastes | Melts | Setpoints, C at seconds from the start | Steps (C/seconds) |
+| --- | --- | --- | --- | --- | --- |
+| 0 | SN63PB37 | Sn63/Pb37, Sn62/Pb36/Ag2, Sn60/Pb40 | 183 C | 130 at 90, 160 at 170, 205 at 215, 170 at 255 | 130/90, 160/80, 205/45, 170/40 |
+| 1 | SN63PB37 RAMP | as above | 183 C | 205 at 180, 170 at 220 | 205/180, 170/40 |
+| 2 | SAC305 (default) | Sn96.5/Ag3/Cu0.5 | 217 C | 150 at 100, 170 at 180, 215 at 225, 180 at 265 | 150/100, 170/80, 215/45, 180/40 |
+| 3 | LOWTEMP SNBI | Sn42/Bi58, Bi57.6/Ag0.4, Bi57/Ag1 | 138 C | 90 at 90, 130 at 180, 138 at 210, 165 at 240, 138 at 270 | 90/90, 130/90, 138/30, 165/30, 138/30 |
+| 4 | SAC305 RAMP | as SAC305 | 217 C | 215 at 190, 180 at 230 | 215/190, 180/40 |
+
+The first ramp starts at the oven's own temperature. Rates and times above the melting point given below for our
+curves are worked out from this table with a 25 C start.
+
+## Reading the sources
+
+All documents were read on 2026-12-24.
+
+- Several are distributor, mirror or Internet Archive copies, not the maker's current file. Chip Quik's own site
+  refused access (403), so its sheets are older copies. A newer revision of any sheet is not ruled out.
+- "~" and "picture" mean the value was read off a drawn curve and is approximate.
+- Most sheets do not say where the temperature is measured. Indium states a thermocouple, MG a "PCB" temperature,
+  and AIM advises thermocoupled boards.
+- "-" means the sheet states no value.
+
+## Leaded: SN63PB37 and SN63PB37 RAMP
+
+Kester, AIM, Indium and Loctite each print one profile that covers both Sn63 and Sn62, so there is one leaded
+alloy entry. **Using it for Sn60/Pb40 is our inference:** we found no maker's separate Sn60 paste profile. AMTECH
+lists Sn60/Pb40 paste (melting 183 to 191 C), Sn62/Pb36/Ag2 (179 C) and Sn63/Pb37 (183 C), but the profile figure
+visible in that document is for lead-free solder, so it supports no leaded numbers. Note that Sn60 is not fully
+molten until 191 C, while the oven counts 183 C as its melting point. That was a short search, so it does not prove
+that nobody publishes an Sn60 profile.
+
+### What the sheets publish
+
+| Sheet | Ramp, C/s | Soak | Time above 183 C | Peak, C |
+| --- | --- | --- | --- | --- |
+| Kester EP256 | under 1.8 | 30-60 s typical, 120 max; drawn ~150 to 183 C | 45-75 s (newer sheet adds 90 max) | 210-225 (2009), 210-230 (newer) |
+| AIM NC254 | 1.5-2 max | 150-170 C: 30-60 s (short), 60-90 s (long) | 30-60 s short, 60-90 s long | ~210-220 (table), ~210-228 (picture) |
+| Indium6.5R | 1.0-1.5 average to peak (0.5-2.5 acceptable) | optional, 140-150 C, 20-60 s (130-170 C, 20-120 s) | 45-60 s (30-100) | 205-215 (205-235) |
+| Indium NC-SMQ92J | 0.5-1 average (0.5-2.5) | optional, 140-150 C, 30-90 s (130-170 C, 30-120 s) | 45-60 s (30-100) | 210-230 (195-233) |
+| Loctite MP 218 | 2 max | 130-165 C, 60-120 s | 30-75 s | 205-225 |
+| MG 4860P | 2.5 max | picture: ~120-200 C, 90-270 s | ~75 s (picture) | ~225 at ~300 s (picture) |
+| Chip Quik NC191AX50 | - | picture: 100 to 150 C over 30-120 s | 90 s (picture) | 235 |
+
+Cooling: AIM allows at most 4 C/s; Indium recommends 2-6 C/s (0.5-6 acceptable).
+
+**Where they disagree:** peak 205 to 235 C; time above liquidus 30 to 100 s across the stated limits; soak anywhere
+from 140-150 C (Indium recommended, and optional) to 120-200 C (MG picture), 20 to 120 s and longer; highest ramp
+1.8 to 2.5 C/s; cooling limit 4 or 6 C/s.
+
+### Our choice, beside the board values
+
+| Stage | SN63PB37 setpoint | SN63PB37 RAMP setpoint | Published board values |
+| --- | --- | --- | --- |
+| First ramp | 1.2 C/s to 130 C | 1.0 C/s straight to the peak | 1.0-1.5 average (Indium); ceilings 1.8 to 2.5 |
+| Soak | 130 to 160 C over 80 s | none | Loctite 130-165 C, Indium 130-170 C, optional at Indium |
+| Peak | 205 C at 215 s | 205 C at 180 s | 205 (lowest floor) to 235 C |
+| Above 183 C | about 47 s | about 47 s | 30 to 100 s |
+| Cooling asked | to 170 C at 0.9 C/s | to 170 C at 0.9 C/s | at most 4 (AIM) or 6 (Indium) |
+
+Why: the soak lies inside both Loctite's and Indium's windows. 205 C is the lowest peak any of these sheets
+recommends (Indium6.5R and Loctite). It is under the range Kester, AIM and NC-SMQ92J recommend, which starts at
+210 C; a board that runs 5 C or more above the sensors would be inside theirs too. The straight ramp is for
+small, even boards and rests on Indium, which makes the soak optional and gives an average ramp to the peak.
+
+## Lead-free: SAC305 and SAC305 RAMP
+
+Sn96.5/Ag3/Cu0.5. The sources give 217 to 220 C for melting.
+
+### What the sheets publish
+
+| Sheet | Ramp, C/s | Soak | Time above 217 C | Peak, C |
+| --- | --- | --- | --- | --- |
+| Chip Quik SMD291SNL, AMTECH-made "SynTECH-LF" sheet | under 2.0 | 140-200 C, 60-90 s | 30-60 s | 230-249 |
+| Chip Quik SMD291SNL, own sheet | - | 150-175 C over 90 s (from its points) | 60 s (from its points) | 249 |
+| Kester NP505-HR | under 2.5 | 60-120 s typical (range only drawn) | 45-90 s ("reflow zone") | 235-250 |
+| Indium8.9HF | 1.0-1.5 (0.5-2.5) | optional, 140-160 C, 20-60 s (140-170 C, 30-120 s) | 45-60 s (30-100) | 230-260 (230-262) |
+| Indium5.1AT | 0.5-2.5 (0.5-1 ideal) | ramp to spike preferred; optional 20-30 s just under melting, or 200-210 C up to 2 min | 30-100 s (45-60 ideal) | about 232-247 ideal (our sum from 15-30 C over melting) |
+| AIM lead-free supplement | 1-3 | 150-200 C, 30-90 s, or none for ramp to spike | 30-90 s | 230-250 |
+| AIM NC520 | 2 max | 150-175 C, 15-45 s (short) or 60-90 s (long) | 45-60 s (short), 45-75 s (long) | 230-245 |
+| Loctite GC 10 | - | 150-200 C window (text) | - | ~243-262 (four drawn curves) |
+| MG 4900P | 2.5 max | picture: ~120 to 200 C, ~90 to 270 s | - | ~225 (picture) |
+
+Chip Quik's own SMD291SNL sheet draws (seconds, C): (0, 25), (90, 150), (180, 175), (210, 217), (240, 249),
+(270, 217). Its two sheets for that one part number disagree on the soak range and the shape.
+
+**Where they disagree:** peak ceiling 245 to 262 C; time above liquidus 30 to 100 s overall, with AMTECH capping it
+at 60; soak windows 140-160, 150-175, 140-200, 150-200 and 200-210 C; ramp ceiling 2 to 3 C/s; cooling ceiling 4 to
+6 C/s. The peak floor is mostly 230 C (Kester starts at 235). MG's ~225 C drawn curve is the only one below 230 C,
+and it is not offered as an option for heat-sensitive boards.
+
+J-STD-020 sets moisture classification limits measured on the top of a package: 245 to 260 C for lead-free parts
+and 220 or 235 C for tin-lead parts, by package size. A user must not exceed them; they are not an assembly recipe.
+These figures come from a third-party reproduction of revision E; revision F was not read.
+
+### Our choice, beside the board curve
+
+The "board curve" is what we would ask for if the setpoint were the board temperature: the same shape with a peak
+inside the published ranges. The oven runs the capped curve.
+
+| Point | SAC305 board curve | SAC305 setpoint | SAC305 RAMP board curve | SAC305 RAMP setpoint |
+| --- | --- | --- | --- | --- |
+| End of first ramp | 150 C at 100 s | 150 C at 100 s | - | - |
+| End of soak | 170 C at 180 s | 170 C at 180 s | - | - |
+| Peak | 240 C at 250 s | **215 C** at 225 s | 240 C at 215 s | **215 C** at 190 s |
+| After the peak | 200 C at 290 s | 180 C at 265 s | 200 C at 255 s | 180 C at 230 s |
+| Above 217 C | about 46 s | never | about 46 s | never |
+
+Why: two shapes, because Indium and AIM publish both a soak and a straight ramp, for boards with mixed thermal mass
+and for small, even boards. AIM recommends the straight ramp for most boards; Indium5.1AT prefers it; Indium8.9HF
+says to try it first. No sheet we read publishes a separate low-peak SAC305 profile (about 230 to 238 C), and under
+the cap it would equal the normal one, so there is none.
+
+## Low temperature: LOWTEMP SNBI
+
+Sn42/Bi58, Sn42/Bi57.6/Ag0.4 and Sn42/Bi57/Ag1, melting at about 138 C. Chip Quik publishes the same temperature
+and time labels for Sn42/Bi58 and Bi57.6/Ag0.4 (we compared the labels, not the drawn line). Indium covers all
+three with one sheet and one profile. So there is one entry.
+
+### What the sheets publish
+
+| Sheet and paste | Ramp, C/s | Soak | Time above 138 C | Peak, C |
+| --- | --- | --- | --- | --- |
+| Chip Quik, Bi57.6/Ag0.4 and Sn42/Bi58 (picture) | ~0.7 to preheat | 90 to 130 C over 90 s | 60 s | 165 |
+| Indium5.7LT-1 (profile drawn for Bi57/Ag1) | 0.5-1, linear | none | ~3.5 min (picture) | 25-45 C above melting; text says 175 shown, drawn ~170 |
+| Kester NP505-LT, Bi57/Ag1 | 0.7-2.0 | 110-125 C, 80-100 s | 80-100 s, target 90 | 175-190 |
+| MG 4902P, Bi57/Ag1 | 2.5 max (figure: preheat 1 max) | 110-139 C, ~55 s (picture) | 60-90 s | 160-180 (drawn ~184) |
+| BBIEN LF-05, Sn42/Bi58 | 1-3 | 80-130 C, 60-120 s | 40-80 s (the sheet prints 180 C here, probably a typo for 138) | 170 plus or minus 5 |
+
+Chip Quik's points (seconds, C) are (0, 25), (90, 90), (180, 130), (210, 138), (240, 165), (270, 138).
+
+**Where they disagree:** peak 165 to 190 C; time above liquidus from 40 s to about 3.5 minutes; soak from none to
+80-130 C; ramp ceiling from 0.5-1 to 2-3 C/s.
+
+### Our choice, beside the published curve
+
+| Point | Chip Quik's published curve | Our setpoint |
+| --- | --- | --- |
+| Preheat | 90 C at 90 s | 90 C at 90 s |
+| Soak end | 130 C at 180 s | 130 C at 180 s |
+| Melting | 138 C at 210 s | 138 C at 210 s |
+| Peak | 165 C at 240 s | 165 C at 240 s |
+| Back to melting | 138 C at 270 s (60 s above) | 138 C at 270 s (60 s above) |
+
+Why: this is Chip Quik's published curve, the lowest peak of the sheets apart from the bottom of MG's range, and
+the low end fits a board that runs hotter than the sensors. Other makers would have it higher: MG from 160,
+BBIEN 165 to 175, Indium about 170 to 175, and **Kester starts at 175 C, so for its Bi57/Ag1 paste this profile is
+under the maker's range unless the board runs that much hotter.** A value near 175 C would sit inside more of the
+ranges; we chose the low end. The earlier LOWTEMP built-in peaked at 180 C.
+
+## What would lift the 215 C cap
+
+A thermocouple on a real board, logged against both oven sensors through a run with the capped curve. That gives the
+difference between board and sensors near the peak, and how it varies across the drawer. With those two numbers the
+project owner can decide whether the setpoints may follow the board curve, or how far.
+
+## What was left out
+
+- **Chip Quik NC191AX50** (the earlier built-in). It is Sn63/Pb37 paste, so SN63PB37 covers it. Its 235 C peak is at
+  or above every other maker's top, its first ramp of 2.5 C/s is over Kester's, AIM's and Loctite's limits, and held
+  to 215 C it is nearly a duplicate. To run Chip Quik's curve anyway, enter it as a custom profile; see below.
+- **A separate SN60PB40 entry** (the other earlier built-in): no maker's profile for it was found.
+- **A low-peak SAC305 profile:** nobody we read publishes one.
+- **A second low-temperature shape:** only Indium publishes a straight ramp.
+- **A mid-temperature profile (Sn64/Bi35/Ag1):** only two weak sources were found
+  ([BBIEN LF-03](https://www.bbiensolder.com/Content/ue/net/upload//6361377008611094967869172.pdf) and a
+  [JF Solder web page](https://jfsolder.com/product-3-3-mid-temperature-solder-paste-en/146124/)), and the second has
+  visibly scrambled columns. Use a custom profile.
+- **A drying bake:** the shortest user bake found is 3 h at 125 C, in a
+  [third-party reproduction of the J-STD-033 tables](https://eesemi.com/baketables.htm) with no revision stated. A
+  profile holds at most 80 minutes; the manual hold with its timer already does this.
+
+### Chip Quik NC191AX50 as a custom profile
+
+The sheet's labeled points, as board temperatures: 25 C at 0 s, 100 C at 30 s, 150 C at 120 s, 183 C at 150 s,
+235 C at 210 s, 183 C at 240 s. As serial steps for slot 1:
+
+    import steps 1 100.0/30,150.0/90,183.0/30,235.0/60,183.0/30
+
+Those are **board** temperatures. Entered as setpoints, 235 C is well above the 215 C the built-ins stop at, and
+nothing here has been tested on an oven. Writing 215.0 in place of 235.0 gives the curve of the earlier built-in.
+The run summary takes a custom profile's melting point from its peak, so it shows 217 C with a peak of 230 C or
+more, although this paste is leaded and melts at 183 C.
+
+## After an update from the earlier firmware
+
+| The oven had chosen | It now runs |
+| --- | --- |
+| SN63PB37 | SN63PB37, new curve |
+| SN60PB40 or NC191AX50 | SN63PB37 (same solder family, lower peak) |
+| SAC305 | SAC305, new curve |
+| LOWTEMP | LOWTEMP SNBI, new curve, with a lower peak |
+| CUSTOM 1 to 8 | the same custom slot |
+
+Custom slots that were saved do not change. A slot that was never saved is a copy of SAC305, so it follows the new
+curve only on an oven with no saved customs, or after a factory reset: saving any one slot writes all eight, so an
+oven that has done that keeps the old SAC305 copy in the untouched slots. Going back to the older firmware, a saved
+choice of SN63PB37 RAMP or SAC305 RAMP shows as SAC305.
+
+## Results on the simulated ovens
+
+These compare the five curves above with the five they replace, under the same control code. **They are
+simulations**: ovens fitted to one heated run of a real oven, with no board in them. They say how the control
+follows each curve, not what a board reaches.
+
+Each curve ran 234 times: 26 ovens, the right side given 1.15, 1.25 or 1.40 times the heat of the left, and heating
+power of 0.81, 1.00 or 1.15 of rated (line voltage). "Built-in" constants are the heat model the firmware ships
+with; "own" constants are what an ideal measurement of each oven would give. Peak error is the highest average
+shown, less the curve's peak. Lag is the most the average was under the setpoint up to the peak. Hot side is the
+hotter side's highest air temperature less the peak. Peak error, lag and the hot side median cover runs that did not
+stop; the hot side maximum covers all runs. All in C.
+
+| Constants | Curve | Stops of 234 (causes) | Peak error median / min / max | Lag median / max | Hot side median / max |
+| --- | --- | --- | --- | --- | --- |
+| built-in | old SN63PB37 | 50 (3 no rise, 35 disagree, 12 cannot follow) | -9.1 / -30.0 / +0.6 | 15.4 / 36.6 | 11.5 / 33.6 |
+| built-in | SN63PB37 | 50 (8 no rise, 42 disagree) | -5.9 / -31.7 / +0.1 | 9.0 / 32.7 | 13.9 / 31.3 |
+| built-in | old SN60PB40 | 70 (3, 55, 12) | -8.6 / -29.3 / +0.4 | 13.6 / 34.6 | 11.1 / 31.7 |
+| built-in | SN63PB37 RAMP | 52 (5, 44, 3) | -6.5 / -30.4 / 0.0 | 9.5 / 32.5 | 13.5 / 29.0 |
+| built-in | old SAC305 | 77 (3 no rise, 65 disagree, 9 cannot follow) | -7.4 / -36.2 / +1.2 | 11.8 / 39.5 | 11.8 / 32.2 |
+| built-in | SAC305 | **78** (9 no rise, 69 disagree) | -5.6 / -36.6 / -0.2 | 10.0 / 37.3 | 12.6 / 28.6 |
+| built-in | old LOWTEMP | 5 (no rise) | -5.1 / -20.7 / +1.1 | 8.1 / 22.7 | 14.1 / 34.1 |
+| built-in | LOWTEMP SNBI | 4 (no rise) | -4.5 / -10.4 / -0.6 | 7.1 / 12.1 | 13.2 / 29.6 |
+| built-in | old NC191AX50 | 80 (8 no rise, 72 disagree) | -3.9 / -36.3 / -0.5 | 15.3 / 37.1 | 13.9 / 24.2 |
+| built-in | SAC305 RAMP | 76 (1 no rise, 72 disagree, 3 cannot follow) | -6.4 / -36.8 / +0.3 | 9.1 / 38.6 | 12.2 / 28.4 |
+| own | old SN63PB37 | 58 (49 disagree, 9 cannot follow) | -4.9 / -34.9 / -0.5 | 12.8 / 39.4 | 13.9 / 32.1 |
+| own | SN63PB37 | **66** (disagree) | -2.7 / -30.1 / -0.3 | 6.0 / 30.9 | 15.4 / 30.9 |
+| own | old SN60PB40 | 68 (61, 7) | -4.4 / -37.2 / -0.5 | 10.4 / 40.0 | 13.9 / 29.9 |
+| own | SN63PB37 RAMP | 66 (disagree) | -2.9 / -37.3 / -0.4 | 5.9 / 38.7 | 15.7 / 29.3 |
+| own | old SAC305 | 75 (67 disagree, 8 cannot follow) | -3.8 / -37.7 / +0.6 | 8.2 / 40.0 | 14.0 / 30.0 |
+| own | SAC305 | 72 (disagree) | -2.8 / -34.7 / -0.7 | 6.4 / 35.3 | 15.0 / 27.1 |
+| own | old LOWTEMP | 0 | -2.4 / -20.0 / 0.0 | 5.4 / 21.9 | 17.0 / 32.3 |
+| own | LOWTEMP SNBI | 0 | -2.3 / -8.8 / -0.9 | 4.7 / 11.2 | 15.3 / 28.4 |
+| own | old NC191AX50 | 74 (disagree) | -1.7 / -35.3 / -0.1 | 15.3 / 35.9 | 15.1 / 24.5 |
+| own | SAC305 RAMP | **75** (72 disagree, 3 cannot follow) | -2.9 / -35.4 / -0.1 | 5.9 / 37.1 | 15.4 / 28.1 |
+
+What this shows:
+
+- The new curves are followed more closely: the median lag is smaller in every pair.
+- A run can finish well under its peak without stopping: up to 37 C under on some simulated ovens. A profile stops
+  with CANNOT FOLLOW only beyond 40 C.
+- **Three new curves stop more often than the ones they replace** (bold): SAC305 with built-in constants by one run,
+  SN63PB37 with own constants by eight, and SAC305 RAMP with own constants by one.
+  - With own constants every stop is the oven's limit: sides 1.40 apart, or an oven too weak for the peak at that
+    line voltage. SN63PB37's extra stops are all the 60 C between-sides limit at side ratio 1.40 (17 runs stop only
+    with the new curve there, and 9 only with the old one across all three ratios).
+  - With built-in constants, some stops are not explained by the oven: NO RISE at 1.15 of rated power on old and new
+    curves, and CANNOT FOLLOW at 0.81 on the old SN63PB37 and SN60PB40. There are more of them with SN63PB37 (8
+    against 6) and SAC305 (9 against 3). With the oven's own constants there are none.
+  - No curve or limit was adjusted to change these numbers.
+
+### A pause in the middle of a ramp
+
+Pausing turns the heater off, but the elements still hold heat. On some simulated ovens a side then coasts more than
+30 C above the highest temperature asked for, and the run stops with ABOVE TARGET. The old curves do this too. Each
+curve was paused for 100 s, asked for at every 10 s from 10 to 230 s, with own constants, side ratio 1.25, rated
+power, on 26 ovens:
+
+| Curve | Stops (one per oven and instant) | Ovens affected | Stopping pauses were asked at |
+| --- | --- | --- | --- |
+| old SN63PB37 | 24 (23 above target, 1 cannot follow) | 9 | 30 to 190 s |
+| SN63PB37 | 19 (above target) | 4 | 30 to 80 s |
+| old SN60PB40 | 22 (21 above target, 1 cannot follow) | 8 | 30 to 190 s |
+| SN63PB37 RAMP | 31 (above target) | 3 | 30 to 130 s |
+| old SAC305 | 26 (24 above target, 2 cannot follow) | 7 | 30 to 190 s |
+| SAC305 | 26 (above target) | 5 | 20 to 100 s |
+| old LOWTEMP, LOWTEMP SNBI | 0 | 0 | - |
+| old NC191AX50 | 25 (above target) | 11 | 30 to 140 s |
+| SAC305 RAMP | 30 (above target) | 3 | 30 to 130 s |
+
+The straight ramps stop more often under a pause than the curves they replace, though on fewer ovens.
+
+To repeat both tables: `make build/host/builtin_ovens && build/host/builtin_ovens` (source:
+`tests/builtin_ovens.c`). It exits with an error while a curve stops more often than the one it replaces.
+
+## Sources
+
+Revision as printed on the copy read; every one read on 2026-12-24.
+
+Leaded:
+
+- [Kester EP256, rev 21Sep09](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/876/EP256_Global_(21Sep09)%5B1%5D.pdf)
+- [Kester EP256, newer undated sheet](https://cdn.shopify.com/s/files/1/2225/4317/files/TDS_EP256_Solder_Paste.pdf)
+- [AIM NC254, Sn62 and Sn63, no revision date noted](https://farnell.com/datasheets/1770478.pdf)
+- [Indium6.5R, Form 100151 R2, 2025](https://assets.testequity.com/te1/Documents/pdf/Indium/Indium_6.5RSeries_DataSheet_0425.pdf)
+- [Indium NC-SMQ92J, Form 97703 R13, 2018](https://assets.testequity.com/te1/Documents/pdf/Indium.ncsmq92j.datasheet.pdf)
+- [Loctite MP 218, September 2016](https://www.farnell.com/datasheets/2892082.pdf)
+- [MG Chemicals 4860P, ver. 4.0, 24 September 2025](https://mgchemicals.com/downloads/tds/tds-4860p.pdf)
+- [Chip Quik NC191AX50, rev 1.1, 2020 (Internet Archive copy of 2024-07-14)](https://web.archive.org/web/20240714070515id_/http://www.chipquik.com/datasheets/NC191AX50.pdf)
+- [Chip Quik SMD291AX, rev 1.5 (Internet Archive copy)](https://web.archive.org/web/20250805135700id_/http://www.chipquik.com/datasheets/SMD291AX.pdf)
+  and [TS391AX, rev 1.2 (distributor copy)](https://akizukidenshi.com/goodsaffix/TS391AX.pdf): the same curve labels
+  as NC191AX50, so these are not three independent confirmations.
+- [AMTECH NC-559-ASM, rev June 14, 2022](https://static.mercateo.com/76/4ec93a8d8fb44f73b3366f501184b2d8/pdf/Technisches%20Datenblatt%20NC-559-ASM-TF.pdf)
+  (alloys and melting points only)
+
+SAC305:
+
+- [Chip Quik SMD291SNL, AMTECH-made sheet, Rev 05/10 (mirror)](https://www.electrokit.com/upload/product/41012/41012958/SMD291SNLSMD291SNL10-DS.pdf)
+- [Chip Quik SMD291SNL, rev 1.0, 1994-2015 (mirror)](https://static.datasheets.com/doc/9197116-chip-quik-smd291snl-ds.pdf)
+- [Kester NP505-HR, issue 20 October 2021 (distributor copy)](https://gotopac.com/mwdownloads/download/link/id/1849)
+- [Indium8.9HF, T5/T6, 99211 R6, 2026](https://www.indium.com/wp-content/uploads/2025/01/Indium8.9HF-T5-and-T6-Powders-PDS-99211-R6-1.pdf)
+  and [T3/T4, 98485 R26, 2024](https://www.indium.com/wp-content/uploads/2025/01/Indium8.9HF-Pb-Free-Solder-Paste-PDS-98485-G-A4-R26.pdf)
+- [Indium5.1AT, 98153 R9, 2020](https://www.indium.com/wp-content/uploads/2025/03/Indium5.1AT-Pb-Free-Solder-Paste-PDS-98153-A4-R9-1.pdf)
+- [AIM lead-free reflow profile supplement, Rev 4](https://www.aimsolder.com/wp-content/uploads/reflow_profile_supplement_-_lead-free_solder_paste.pdf)
+- [AIM NC520 SAC305, Rev 7, 11/15 (distributor copy)](https://res.cloudinary.com/iwh/image/upload/q_auto,g_center/assets/1/26/AIM-Solder_NC520-SAC305_Technical-Data-Sheet_0324.pdf)
+- [Loctite GC 10, March 2019](https://www.farnell.com/datasheets/2828212.pdf)
+- [MG Chemicals 4900P, ver. 4.0, 02 October 2025](https://www.mgchemicals.com/downloads/tds/tds-4900p.pdf)
+- [J-STD-020 revision E values as reproduced by Mercury Systems, Rev. 3, 7 August 2025](https://www.mrcy.com/download_file/5829beb4-99ba-4288-b426-cde76d6991c6/1984)
+
+Low temperature:
+
+- Chip Quik, Bi57.6/Ag0.4 (distributor copies):
+  [SMDLTLFP60T4, rev 1.3, 2022](https://datasheet.sic-components.com/SMDLTLFP60T4.pdf),
+  [TS991LT500T4C, rev 1.1](https://mouser.com/datasheet/2/73/TS991LT500T4C-3535558.pdf),
+  [TS391LT, rev 1.0, 2017](https://datasheet.chipsmall.com/TS391LT/525968.pdf)
+- [Chip Quik, Sn42/Bi58, smdltlfp10t5, rev 1.0 (distributor copy)](https://pim.galco.com/Manufacturer/Chip%20Quik/TechDocument/Data%20Sheet/sold_remall_smdltlfp10t5_dat.pdf)
+- [Indium5.7LT-1, Form 99375 R5, 2023](https://www.indium.com/wp-content/uploads/2025/01/Indium5.7LT-1-Low-Temp-Solder-Paste-PDS-99375-R5.pdf)
+- [Kester NP505-LT, issue 07 January 2021 (distributor mirror)](https://mx.gotopac.com/mwdownloads/download/link/id/1850)
+- [MG Chemicals 4902P, ver. 3.1, 29 April 2026](https://mgchemicals.com/downloads/tds/tds-4902p.pdf)
+- [BBIEN LF-05, no revision seen](https://www.bbiensolder.com/Content/ue/net/upload//6361359048470273636300300.pdf)

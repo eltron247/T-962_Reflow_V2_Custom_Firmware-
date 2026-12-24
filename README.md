@@ -12,6 +12,7 @@ firmware; see NOTICE and LICENSE.
 ## What works (on a computer, with simulated hardware)
 
 - Five built-in reflow profiles, eight custom profiles and a manual temperature hold, on three buttons and the LCD.
+  docs/PROFILES.md gives the source of every built-in's numbers.
 - One safety supervisor is the only code that turns the heater on. It latches a stop, turns the heater off, runs the
   fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
@@ -59,9 +60,9 @@ firmware; see NOTICE and LICENSE.
   measured oven average, the melting point used and whole seconds at or above it. After a normal finish,
   the summary keeps tracking both values from valid samples until the average falls below melting and more than
   2 C below the peak.
-  The graph spans the run, including waits and pauses. The melting point is 217 C for
-  SAC305, 138 C for LOWTEMP and 183 C for SN63PB37, SN60PB40 and NC191AX50. Custom profiles use 217 C for peak
-  targets of 230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
+  The graph spans the run, including waits and pauses. The melting point is 217 C for SAC305 and SAC305 RAMP,
+  138 C for LOWTEMP SNBI and 183 C for SN63PB37 and SN63PB37 RAMP. Custom profiles use 217 C for peak targets of
+  230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
   more than 10 minutes total triggers TIME LIMIT.
 - MAN HOLD TIME can be set to OFF (0) or 1 to 720 minutes. The countdown starts when a valid oven average is
@@ -190,8 +191,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
   timing, the serial port, the sensors and calibration.
 - The model-based heat control has only run in simulation.
-- The files under docs/, except CONTROL_STRATEGY.md, describe the original firmware and have not been updated. Where
-  they differ, this file and the code are right.
+- The files under docs/, except CONTROL_STRATEGY.md and PROFILES.md, describe the original firmware and have not
+  been updated. Where they differ, this file and the code are right.
 
 ## Build and test
 
