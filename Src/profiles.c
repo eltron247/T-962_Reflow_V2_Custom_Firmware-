@@ -9,6 +9,8 @@
 #define PROFILE_WAIT_LAG_C_X10 150
 #define PROFILE_STOP_LAG_C_X10 400
 #define PROFILE_FLASH_VERSION 2U
+/* A preheat is sized by the curve's rise over this much of its start. */
+#define PREHEAT_RISE_MS 30000U
 
 _Static_assert(PROFILE_CUSTOM_SLOTS * sizeof(profile_t) + 3U * sizeof(uint32_t) ==
                PROFILE_FLASH_BODY_SIZE, "profile record layout changed");
@@ -316,13 +318,15 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
     if (g_wait_limit_c_x10 > PROFILE_MAX_WAIT_TEMP_C_X10)
         g_wait_limit_c_x10 = PROFILE_MAX_WAIT_TEMP_C_X10;
     update_setpoint(0U);
-    g_status.preheating = profiles_segment(g_selected, 0U).target_c_x10 > start_c_x10;
+    g_status.preheating = profiles_first_rise_c_s() > 0.0f;
 }
 
 float profiles_first_rise_c_s(void)
 {
-    profile_step_t first = profiles_segment(g_selected, 0U);
-    return (float)(first.target_c_x10 - g_status.start_c_x10) * 100.0f / (float)first.duration_ms;
+    /* The curve's average rise over its first 30 s: one short first segment does not set it. */
+    int rise_c_x10 = curve_point(g_selected, PREHEAT_RISE_MS, g_status.start_c_x10).target_c_x10 -
+                     g_status.start_c_x10;
+    return (float)rise_c_x10 * (100.0f / PREHEAT_RISE_MS);
 }
 
 void profiles_end_preheat(uint32_t now_ms)

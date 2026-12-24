@@ -81,11 +81,12 @@ window are gone. The fan rules are unchanged, and the heater and fan are never o
 ## Preheat
 
 The elements take tens of seconds to warm, so a profile that starts cold falls behind at once. A profile whose
-first segment rises therefore starts with full heat until the model's element output can deliver 0.8 of that rise
-(rise per second against element output times heat rate), at most 30 s. The screen shows `PREHEAT`. The profile's
-clock, graph and summary start when it ends, and the supervisor's time limit has those 30 s added to it. There is
-nothing to set or confirm. There is no preheat when the elements are already hot enough or the first segment needs
-no heat. Every stop applies; pause holds it with the heater off, and the 30 s do not run while paused.
+curve rises therefore starts with full heat until the model's element output can deliver 0.8 of the rise the curve
+averages over its first 30 s (rise per second against element output times heat rate), at most 30 s. The screen
+shows `PREHEAT`. The profile's clock, graph and summary start when it ends, and the supervisor's time limit has
+those 30 s added to it. There is nothing to set or confirm. There is no preheat when the elements are already hot
+enough or the curve's first 30 s need no heat. Every stop applies; pause holds it with the heater off, and the 30 s
+do not run while paused.
 
 On a simulated cold oven a SAC305 preheat takes about 13 s, and the error over the first minute of the profile
 falls from a median 11.0 C to 3.7 C.

@@ -99,6 +99,8 @@ static void preheat_waits_for_the_elements(void)
     }
     /* It ended because the elements were ready, not because the time ran out. */
     CHECK(before < 0.8f * need && last >= 0.8f * need && host_tick - start < PROFILE_PREHEAT_MAX_MS);
+    /* SAC305's preheat on this oven stays about 13 s. */
+    CHECK(host_tick - start > 10000U && host_tick - start < 16000U);
     printf("  preheat of a cold oven for SAC305: %.1f s\n", (host_tick - start) * 0.001);
     uint32_t began = host_tick;
     cycles(&p, 40);
@@ -106,6 +108,33 @@ static void preheat_waits_for_the_elements(void)
     CHECK(app_get_run_trace()->live_latest.elapsed_ds == profile->elapsed_ms / 100);
     for (unsigned x = 45; x < 87; ++x)
         CHECK(host_lcd[6][x] == 0);
+}
+
+/* The preheat is sized by the curve's first 30 s, not by its first point: this one asks for 2.5 C/s for 10 s and
+ * then holds 50 C. */
+static void a_short_first_rise_does_not_size_the_preheat(void)
+{
+    plant_t p;
+    boot(&p, 23, 1.0f);
+    profiles_select_slot(0);
+    profile_t *profile = (profile_t *)profiles_get_profile();
+    *profile = (profile_t){.name = "LOW", .kind = PROFILE_CURVE, .count = 13U};
+    for (unsigned i = 0; i < profile->count; ++i)
+        profile->values[i] = 50;
+    app_start_profile(host_tick);
+    float need = profiles_first_rise_c_s();
+    CHECK(need > 0.7f && need < 1.0f); /* (50 - 25) C in 30 s. */
+    uint32_t start = host_tick;
+    while (profiles_get_status()->preheating)
+        cycle(&p);
+    float preheat = (host_tick - start) * 0.001f, top = 0.0f;
+    for (unsigned k = 0; k < 480; ++k) {
+        cycle(&p);
+        if (shown_average() > top)
+            top = shown_average();
+    }
+    printf("  preheat for a 50, 50, 50 C curve: %.1f s, peak %.1f C\n", preheat, top);
+    CHECK(supervisor_stop()->cause == STOP_NONE && preheat < 16.0f && top < 60.0f);
 }
 
 static void preheat_gives_up_after_30_s(void)
@@ -653,6 +682,7 @@ int main(void)
     setvbuf(stdout, NULL, _IOLBF, 0);
     int failed = test_case("preheat ends when the elements are ready, before the profile clock starts",
                            preheat_waits_for_the_elements);
+    failed |= test_case("a short first rise does not size the preheat", a_short_first_rise_does_not_size_the_preheat);
     failed |= test_case("preheat gives up after 30 s", preheat_gives_up_after_30_s);
     failed |= test_case("no preheat with hot elements or a falling first segment", no_preheat_when_it_is_not_needed);
     failed |= test_case("stops, stop command and pause act during preheat", stops_act_during_preheat);

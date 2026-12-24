@@ -79,7 +79,7 @@ void profiles_abort(void);
 uint8_t profiles_can_pause(uint32_t now_ms);
 void profiles_toggle_pause(uint32_t now_ms);
 void profiles_update(uint32_t now_ms, uint8_t average_valid, int16_t current_temp_c_x10);
-/* The rise the first segment asks for, C/s; zero or less when it asks for no heat. */
+/* The average rise the curve asks for over its first 30 s, C/s; zero or less when it asks for no heat. */
 float profiles_first_rise_c_s(void);
 /* The elements are ready: the profile clock starts now. */
 void profiles_end_preheat(uint32_t now_ms);
