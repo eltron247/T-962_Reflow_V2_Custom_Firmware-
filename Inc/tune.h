@@ -11,6 +11,18 @@
 
 #define TUNE_TARGET_C_X10 1400    /* The run's target for the supervisor. */
 #define TUNE_START_MAX_C_X10 400  /* Both sides must be under this to start. */
+#define TUNE_ACCEPT_C_X10    25   /* The largest fit error, RMS, whose constants are kept. */
+
+/* What became of the last tuning run. */
+typedef enum
+{
+    TUNE_NO_RESULT,   /* None since start-up, or it is still running or fitting. */
+    TUNE_SAVED,
+    TUNE_TOO_ROUGH,   /* Kept the old constants: the fit's error is over TUNE_ACCEPT_C_X10. */
+    TUNE_PROBE_STUCK, /* Kept the old constants. */
+    TUNE_NOT_SAVED,   /* The flash write failed. */
+    TUNE_CUT_SHORT    /* The run or its fit was ended before it finished. */
+} tune_outcome_t;
 
 /* Starts a new record. Forgets any fit still in progress. */
 void tune_begin(void);
@@ -26,6 +38,9 @@ bool tune_fitting(void);
 /* A bounded amount of fitting. Call once per control cycle while no run is active. may_save says whether the
  * settings can be written now; a finished fit waits until they can. */
 void tune_fit_task(bool may_save);
+/* For the screen: reading it takes nothing from the serial report. After a finished fit, found (if not NULL) gets
+ * the constants the fit found. */
+tune_outcome_t tune_outcome(uint32_t found[HEAT_CONSTANTS]);
 /* Writes the next report line, if one is waiting. */
 bool tune_report_pending(void);
 bool tune_report(char *out, size_t size);

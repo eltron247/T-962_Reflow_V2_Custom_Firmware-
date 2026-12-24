@@ -55,8 +55,12 @@ static struct
 static void fit_cancel(void);
 static void fit_start(void);
 
+static tune_outcome_t g_outcome;
+
 void tune_cancel(void)
 {
+    if (g_run.phase != OFF || tune_fitting())
+        g_outcome = TUNE_CUT_SHORT;
     g_run.phase = OFF;
     fit_cancel();
 }
@@ -64,6 +68,7 @@ void tune_cancel(void)
 void tune_begin(void)
 {
     tune_cancel();
+    g_outcome = TUNE_NO_RESULT;
     memset(&g_run, 0, sizeof g_run);
     g_run.phase = REST;
 }
@@ -175,6 +180,8 @@ void tune_end(void)
 {
     if (g_run.phase == DONE)
         fit_start();
+    else if (g_run.phase != OFF)
+        g_outcome = TUNE_CUT_SHORT;
     g_run.phase = OFF;
 }
 
@@ -187,7 +194,7 @@ enum { P_TE, P_LAG, P_RATE, P_LOSS, P_CV, PARAMS }; /* heat_constants_t order. *
 
 #define ITERATIONS 18U
 #define TRIES 5U
-#define ACCEPT 6.25f /* 2.5 C RMS, squared. */
+#define ACCEPT ((float)(TUNE_ACCEPT_C_X10 * TUNE_ACCEPT_C_X10) / 100.0f) /* The error in C, squared. */
 #define SAVE_TRIES 40U
 
 /* Rows handled per call, so that a call stays well inside a control cycle: with and without slopes. */
@@ -412,8 +419,17 @@ static void save(void)
             g_result.verdict = NOT_SAVED;
         }
     }
+    static const tune_outcome_t outcomes[] = {TUNE_SAVED, TUNE_TOO_ROUGH, TUNE_PROBE_STUCK, TUNE_NOT_SAVED};
+    g_outcome = outcomes[g_result.verdict];
     g_lines = LINE_OLD | LINE_NEW | LINE_VERDICT;
     g_fit.step = IDLE;
+}
+
+tune_outcome_t tune_outcome(uint32_t found[HEAT_CONSTANTS])
+{
+    if (found != NULL && g_outcome >= TUNE_SAVED && g_outcome <= TUNE_NOT_SAVED)
+        memcpy(found, g_result.new_model, sizeof g_result.new_model);
+    return g_outcome;
 }
 
 void tune_fit_task(bool may_save)

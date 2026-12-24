@@ -573,14 +573,8 @@ static storage_save_result_t save_change(void)
     }
 
     if (write_kind == WRITE_MODEL) {
-        uint32_t previous[HEAT_CONSTANTS];
-        memcpy(previous, settings_get_heat_model(), sizeof previous);
-        (void)settings_set_heat_model(write_model); /* Range checked when the line was read. */
-        storage_save_result_t result = settings_save();
-        if (result == STORAGE_SAVE_FAILED) {
-            (void)settings_set_heat_model(previous);
-        } else {
-            tune_cancel(); /* A fit still running must not replace what was just set. */
+        storage_save_result_t result = app_save_heat_model(write_model);
+        if (result != STORAGE_SAVE_FAILED) {
             format_model();
             reply = ONE_LINE;
             prepared = true;

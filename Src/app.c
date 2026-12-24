@@ -786,6 +786,22 @@ settings_save_result_t app_save_settings(void)
     return settings_save();
 }
 
+settings_save_result_t app_save_heat_model(const uint32_t millionths[HEAT_CONSTANTS])
+{
+    if (profiles_get_status()->active || control_get_status()->enabled)
+        return SETTINGS_SAVE_FAILED;
+    uint32_t previous[HEAT_CONSTANTS];
+    memcpy(previous, settings_get_heat_model(), sizeof previous);
+    if (!settings_set_heat_model(millionths))
+        return SETTINGS_SAVE_FAILED;
+    settings_save_result_t result = settings_save();
+    if (result == SETTINGS_SAVE_FAILED)
+        (void)settings_set_heat_model(previous);
+    else
+        tune_cancel(); /* A fit still running must not replace what was just set. */
+    return result;
+}
+
 void app_restore_settings(const settings_data_t *snapshot)
 {
     settings_restore(snapshot);

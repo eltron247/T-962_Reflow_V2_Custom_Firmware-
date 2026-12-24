@@ -136,6 +136,9 @@ void app_adjust_left_cal_gain_x1000(int16_t delta_x1000);
 void app_adjust_right_cal_offset_c_x10(int16_t delta_c_x10);
 void app_adjust_right_cal_gain_x1000(int16_t delta_x1000);
 settings_save_result_t app_save_settings(void);
+/* All five heater constants at once, for serial `model` and the panel's RESTORE DEFAULTS. Refused during a run;
+ * a save that fails leaves the old five; a saved set drops a fit still under way. */
+settings_save_result_t app_save_heat_model(const uint32_t millionths[HEAT_CONSTANTS]);
 void app_refresh_settings_display(void);
 void app_restore_settings(const settings_data_t *snapshot);
 void app_toggle_profile(uint32_t now_ms);

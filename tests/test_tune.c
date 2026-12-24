@@ -474,6 +474,8 @@ static void an_unfinished_run_saves_nothing(void)
         for (unsigned k = 0; k < 4000 && app_get_status()->tuning; ++k)
             cycle(&p);
         CHECK(!app_get_status()->tuning && !heat_pin());
+        if (way == CANCEL_EARLY || way == CANCEL_LATE || way == OVERHEAT || way == BOTH_STUCK)
+            CHECK(tune_outcome(NULL) == TUNE_CUT_SHORT);
         if (way == OVERHEAT || way == BOTH_STUCK)
             CHECK(supervisor_stop()->cause != STOP_NONE);
         /* A stuck probe that no stop sees ends in a fit that is refused, and says so. */
@@ -582,6 +584,7 @@ static void a_probe_that_never_left_rest_saves_nothing(void)
         finish_fit(&p);
         CHECK(supervisor_stop()->cause == STOP_NONE); /* No stop saw it. */
         CHECK(strstr(wire, "# tune kept old: a probe stuck, ") && flash_unchanged());
+        CHECK(tune_outcome(NULL) == TUNE_PROBE_STUCK);
     }
 }
 
@@ -627,6 +630,7 @@ static void a_bad_fit_saves_nothing(void)
     CHECK(supervisor_stop()->cause == STOP_NONE);
     finish_fit(&p);
     CHECK(strstr(wire, "# tune kept old: error over 2.5 C, fit error "));
+    CHECK(tune_outcome(NULL) == TUNE_TOO_ROUGH);
     CHECK(built_in_model() && flash_unchanged());
 }
 
@@ -697,10 +701,80 @@ static void constants_that_cannot_be_stored_are_not_used(void)
     host_flash_fail_erase = 1;
     finish_fit(&p);
     CHECK(strstr(wire, "# tune not saved, fit error "));
+    CHECK(tune_outcome(NULL) == TUNE_NOT_SAVED);
     CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0 && flash_unchanged());
     host_flash_fail_erase = 0;
     app_init();
     CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0);
+}
+
+/* The screen's view of a finished run: it takes nothing from the report, and a later stop or a hand-set model does
+ * not turn a finished fit into a cut one. A fit that is dropped before it finishes is a cut one. */
+static void the_outcome_is_read_without_taking_the_report(void)
+{
+    uint32_t found[HEAT_CONSTANTS] = {0};
+    plant_t p;
+    boot_view(&p, 12, 1.0f);
+    CHECK(tune_outcome(found) == TUNE_NO_RESULT);
+    wire_len = 0;
+    tuning_run(&p);
+    CHECK(tune_fitting() && tune_outcome(found) == TUNE_NO_RESULT && found[0] == 0U);
+    while (tune_fitting()) {
+        cycle(&p);
+        CHECK(tune_outcome(NULL) == (tune_fitting() ? TUNE_NO_RESULT : TUNE_SAVED));
+    }
+    for (unsigned i = 0; i < 8U; ++i) { /* Read again and again while the report goes out. */
+        CHECK(tune_outcome(found) == TUNE_SAVED);
+        cycle(&p);
+    }
+    finish_fit(&p);
+    CHECK(strstr(wire, "# tune old model ") && strstr(wire, "# tune new model ") && strstr(wire, "# tune saved, "));
+    CHECK(memcmp(found, settings_get_heat_model(), sizeof found) == 0);
+    send(&p, "\r\n");
+    send(&p, "model default\r\n");
+    CHECK(built_in_model() && tune_outcome(found) == TUNE_SAVED);
+    p.code[0] = 2000; /* A stop, long after the run. */
+    cycles(&p, 40);
+    CHECK(supervisor_stop()->cause != STOP_NONE && tune_outcome(NULL) == TUNE_SAVED);
+
+    boot_view(&p, 12, 1.0f);
+    tuning_run(&p);
+    CHECK(tune_fitting());
+    p.code[0] = 2000; /* A stop after the run, before the fit has finished. */
+    cycles(&p, 40);
+    CHECK(!tune_fitting() && tune_outcome(NULL) == TUNE_CUT_SHORT);
+}
+
+/* RESTORE DEFAULTS and serial `model` save through one function: refused during a run, the old five kept in use and
+ * stored when the write fails, and a fit under way dropped only by a set that was saved. */
+static void the_model_is_saved_whole_or_not_at_all(void)
+{
+    static const uint32_t mine[HEAT_CONSTANTS] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
+    plant_t p;
+    boot_view(&p, 12, 1.0f);
+    CHECK(app_save_heat_model(mine) == SETTINGS_SAVE_WRITTEN);
+    remember_flash();
+
+    start_hold_at(100);
+    CHECK(app_save_heat_model(settings_default_heat_model()) == SETTINGS_SAVE_FAILED);
+    CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0 && flash_unchanged());
+    app_stop_hold(host_tick);
+    cycles(&p, 8);
+
+    boot_view(&p, 12, 1.0f);
+    CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0);
+    tuning_run(&p);
+    host_flash_fail_erase = 1;
+    CHECK(app_save_heat_model(settings_default_heat_model()) == SETTINGS_SAVE_FAILED);
+    CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0 && flash_unchanged() && tune_fitting());
+    host_flash_fail_erase = 0;
+    app_init();
+    CHECK(memcmp(settings_get_heat_model(), mine, sizeof mine) == 0); /* The stored set, too. */
+
+    boot_view(&p, 12, 1.0f);
+    tuning_run(&p);
+    CHECK(app_save_heat_model(settings_default_heat_model()) == SETTINGS_SAVE_WRITTEN);
+    CHECK(built_in_model() && !tune_fitting() && tune_outcome(NULL) == TUNE_CUT_SHORT);
 }
 
 /* A button press and release, with the passes of the main loop that debounce it. The oven stands still. */
@@ -842,6 +916,9 @@ int main(void)
     failed |= test_case("a bad fit saves nothing and says why", a_bad_fit_saves_nothing);
     failed |= test_case("constants that cannot be stored are not used", constants_that_cannot_be_stored_are_not_used);
     failed |= test_case("an open edit holds the save back", an_open_edit_holds_the_save_back);
+    failed |= test_case("the screen reads the outcome without taking the report",
+                        the_outcome_is_read_without_taking_the_report);
+    failed |= test_case("the heater model is saved whole or not at all", the_model_is_saved_whole_or_not_at_all);
     failed |= test_case("a probe freezing during tuning changes nothing saved", a_probe_that_freezes_during_tuning);
     failed |= test_case("the fit stays out of the way of runs and hand-set constants", the_fit_stays_out_of_the_way);
     failed |= test_case("the tuning run has its own 12 minute limit", the_tuning_run_has_its_own_time_limit);
