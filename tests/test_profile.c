@@ -159,12 +159,12 @@ static void curve_arithmetic(void)
     const profile_status_t *profile = profiles_get_status();
     uint32_t start = UINT32_MAX - 2000U;
     profiles_start(start, 800);
-    CHECK(profile->current_target_c_x10 == 800 && profile->aim_c_x10 == 1000);
+    CHECK(profile->current_target_c_x10 == 800 && profile->aim_c_x10 == 960);
     CHECK(profiles_get_curve_target_c_x10(curve, 0, 950) == 950);
     CHECK(profiles_get_curve_target_c_x10(curve, 10000, 800) == 1000);
     CHECK(profiles_get_curve_target_c_x10(curve, 50001, 800) == 1300);
     profiles_update(start + 15000, 1, 1150);
-    CHECK(profile->current_target_c_x10 == 1100 && profile->aim_c_x10 == 1400);
+    CHECK(profile->current_target_c_x10 == 1100 && profile->aim_c_x10 == 1320);
     CHECK(profile->current_step == 0 && profile->step_elapsed_ms == 15000 && profile->step_remaining_ms == 5000);
     profiles_update(start + 20000, 1, 1200);
     CHECK(profile->current_step == 1 && profile->step_elapsed_ms == 0 && profile->step_remaining_ms == 15000);
@@ -278,7 +278,7 @@ static void pause_buttons(void)
     tap(OK_START_Pin);
     CHECK(!profiles_get_status()->paused);
     for (unsigned i = 0; i < 25; ++i)
-        oven_step(&temp, 250, 3500, 2500);
+        oven_step(&temp, 250, 1000, 2500);
     CHECK(heat() && !profiles_can_pause(host_tick));
     CHECK_BYTES(host_lcd[6], blank, sizeof blank);
     check_action(96, glyph_a, true);
@@ -470,26 +470,33 @@ static void heat_start_chords(void)
     }
 }
 
+/* Minutes apart, so the rise rate is nil and the prediction is the average. */
+static void drifted_update(int16_t temp, const profile_status_t *profile)
+{
+    host_tick += 600000U;
+    control_update(host_tick, temp, temp, 0, 0, profile);
+}
+
 static void profile_hysteresis(void)
 {
     profile_status_t profile = {.active = 1, .rising = 1, .heat_allowed = 1, .aim_c_x10 = 1000};
     settings_init();
     control_init();
     control_set_enabled(1);
-    control_update(990, 990, 0, 0, &profile);
+    drifted_update(990, &profile);
     CHECK(!control_get_status()->heat_request);
-    control_update(989, 989, 0, 0, &profile);
+    drifted_update(989, &profile);
     CHECK(control_get_status()->heat_request && control_get_status()->heat_duty_percent == 100);
     profile.aim_c_x10 = 1001;
-    control_update(997, 997, 0, 0, &profile);
+    drifted_update(997, &profile);
     CHECK(control_get_status()->heat_request);
-    control_update(1001, 1001, 0, 0, &profile);
+    drifted_update(1001, &profile);
     CHECK(!control_get_status()->heat_request);
     profile.aim_c_x10 = 1009;
-    control_update(1001, 1001, 0, 0, &profile);
+    drifted_update(1001, &profile);
     CHECK(!control_get_status()->heat_request);
     profile.heat_allowed = 0;
-    control_update(950, 950, 0, 0, &profile);
+    drifted_update(950, &profile);
     CHECK(!control_get_status()->heat_request);
 }
 
@@ -540,14 +547,14 @@ static void falling_fan(void)
     settings_init();
     control_init();
     control_set_enabled(1);
-    control_update(1430, 1430, 0, 0, &profile);
+    control_update(host_tick, 1430, 1430, 0, 0, &profile);
     CHECK(!control_get_status()->fan_request);
-    control_update(1431, 1431, 0, 0, &profile);
+    control_update(host_tick, 1431, 1431, 0, 0, &profile);
     CHECK(control_get_status()->fan_request);
     profile.current_target_c_x10 = profile.aim_c_x10 = 1399;
-    control_update(1400, 1400, 0, 0, &profile);
+    control_update(host_tick, 1400, 1400, 0, 0, &profile);
     CHECK(control_get_status()->fan_request);
-    control_update(1399, 1399, 0, 0, &profile);
+    control_update(host_tick, 1399, 1399, 0, 0, &profile);
     CHECK(!control_get_status()->fan_request);
 }
 
@@ -724,7 +731,7 @@ static void manual_hold(void)
     app_adjust_deadband_c_x10(10);
     settings_set_profile_fan_duty_percent(0);
     app_toggle_heat_force(host_tick);
-    readings(995);
+    readings(985);
     cycles(24);
     CHECK(heat() && !fan());
     readings(1100);
@@ -1231,7 +1238,7 @@ static void check_summary_samples(int16_t melt, uint32_t duration,
     if (header) {
         cycles(1);
         if (melt == 1830)
-            check_lcd_line(5, duration == 5000U ? "183/190C 0:04" : "361/374F 0:09");
+            check_lcd_line(5, duration == 5000U ? "183/190C 0:04" : "361/373F 0:09");
         while (profiles_get_status()->active) {
             CHECK(trace->live_latest.elapsed_ds <= duration / 100U);
             cycles(1);

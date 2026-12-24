@@ -14,6 +14,9 @@
 #define PROFILE_MAX_STEP_SECONDS 600U
 #define PROFILE_WAIT_MAX_MS 120000U
 #define PROFILE_AMBIENT_C_X10 250
+/* Heat already in the oven keeps arriving about this long after the heater goes off. A rising curve is read
+ * this far ahead, and control compares it with the average predicted for the same moment. */
+#define HEAT_LEAD_MS 8000U
 
 typedef struct
 {

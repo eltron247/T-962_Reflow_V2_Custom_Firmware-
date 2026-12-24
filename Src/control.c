@@ -7,12 +7,65 @@
 #define CONTROL_DEFAULT_COOL_MARGIN_C_X10  100
 #define CONTROL_HEAT_RAMP_FULL_C_X10      200
 #define CONTROL_HEAT_RAMP_MIN_DUTY_PCT     20
+#define CONTROL_HEAT_HYSTERESIS_C_X10      10
+/* The rise is measured over this long, so one ADC count of noise moves the prediction by less than the
+ * hysteresis. A shorter history counts as at least the minimum span, so noise cannot look like a steep rise. */
+#define CONTROL_RATE_WINDOW_MS           4000U
+#define CONTROL_RATE_MIN_SPAN_MS         2000U
+#define CONTROL_HISTORY_SAMPLES            20U /* More than the window holds at one sample per 250 ms. */
 
 static control_status_t g_control;
-static uint8_t g_profile_heat, g_profile_fan;
+static struct
+{
+    uint32_t ms;
+    int16_t c_x10;
+} g_history[CONTROL_HISTORY_SAMPLES];
+static uint8_t g_history_next, g_history_count;
+static uint8_t g_heat, g_profile_fan;
 static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
 static int16_t g_hold_override_c_x10;
+
+/* The average HEAT_LEAD_MS from now if it keeps rising as it has. Falling counts as level, so the result is
+ * never below the average. With no history it is the average. */
+static int32_t control_predict(uint32_t now_ms, int16_t average_c_x10)
+{
+    int32_t predicted = average_c_x10;
+
+    /* Compare with the newest sample a whole window old, or the oldest while the history is shorter. */
+    for (uint8_t back = 1U; back <= g_history_count; ++back)
+    {
+        unsigned at = (g_history_next + CONTROL_HISTORY_SAMPLES - back) % CONTROL_HISTORY_SAMPLES;
+        uint32_t span_ms = now_ms - g_history[at].ms;
+        if (span_ms >= CONTROL_RATE_WINDOW_MS || back == g_history_count)
+        {
+            int32_t rise = average_c_x10 - g_history[at].c_x10;
+            if (span_ms < CONTROL_RATE_MIN_SPAN_MS)
+                span_ms = CONTROL_RATE_MIN_SPAN_MS;
+            if (rise > 0)
+                predicted += rise * (int32_t)HEAT_LEAD_MS / (int32_t)span_ms;
+            break;
+        }
+    }
+
+    g_history[g_history_next].ms = now_ms;
+    g_history[g_history_next].c_x10 = average_c_x10;
+    g_history_next = (uint8_t)((g_history_next + 1U) % CONTROL_HISTORY_SAMPLES);
+    if (g_history_count < CONTROL_HISTORY_SAMPLES)
+        ++g_history_count;
+    return predicted;
+}
+
+/* Off when the prediction reaches the target. On again only more than the hysteresis below it; the
+ * prediction is never below the average, so the average is then below that too. */
+static uint8_t control_heat(uint8_t on, int32_t predicted_c_x10, int16_t target_c_x10)
+{
+    if (predicted_c_x10 >= target_c_x10)
+        return 0U;
+    if (predicted_c_x10 < target_c_x10 - CONTROL_HEAT_HYSTERESIS_C_X10)
+        return 1U;
+    return on;
+}
 
 void control_init(void)
 {
@@ -27,7 +80,8 @@ void control_init(void)
     g_control.heat_request = 0U;
     g_control.fan_request = 0U;
     g_control.heat_duty_percent = 0U;
-    g_profile_heat = g_profile_fan = 0U;
+    g_heat = g_profile_fan = 0U;
+    g_history_count = 0U;
     g_fan_overshoot_latch = 0U;
     g_last_target_c_x10 = g_control.target_c_x10;
 
@@ -48,6 +102,9 @@ void control_init(void)
 void control_set_enabled(uint8_t enabled)
 {
     g_control.enabled = (enabled != 0U) ? 1U : 0U;
+    /* Every run start, resume and stop begins without a rise rate. */
+    g_history_count = 0U;
+    g_heat = 0U;
     if (g_control.enabled == 0U)
     {
         if (g_hold_override_c_x10)
@@ -56,7 +113,7 @@ void control_set_enabled(uint8_t enabled)
         g_control.heat_request = 0U;
         g_control.fan_request = 0U;
         g_control.heat_duty_percent = 0U;
-        g_profile_heat = g_profile_fan = 0U;
+        g_profile_fan = 0U;
         g_fan_overshoot_latch = 0U;
     }
 }
@@ -73,7 +130,8 @@ int16_t control_hold_target(void)
     return g_hold_override_c_x10 ? g_hold_override_c_x10 : settings_get()->hold_target_c_x10;
 }
 
-void control_update(int16_t left_c_x10,
+void control_update(uint32_t now_ms,
+                    int16_t left_c_x10,
                     int16_t right_c_x10,
                     uint32_t fault_bits,
                     uint8_t fault_critical,
@@ -82,7 +140,12 @@ void control_update(int16_t left_c_x10,
     const settings_data_t *settings = settings_get();
     uint8_t left_valid = ((fault_bits & FAULT_LEFT_SENSOR) == 0U) ? 1U : 0U;
     uint8_t right_valid = ((fault_bits & FAULT_RIGHT_SENSOR) == 0U) ? 1U : 0U;
+    uint8_t readable = left_valid != 0U && right_valid != 0U && (fault_bits & FAULT_CJ_SENSOR) == 0U;
     int16_t control_temp = 0;
+
+    /* A rise measured across a bad reading would mean nothing. */
+    if (readable == 0U)
+        g_history_count = 0U;
 
     g_control.target_c_x10 = control_hold_target();
     g_control.deadband_c_x10 = settings->control_deadband_c_x10;
@@ -134,7 +197,7 @@ void control_update(int16_t left_c_x10,
     else
     {
         g_control.control_temp_c_x10 = 0;
-        g_profile_heat = g_profile_fan = 0U;
+        g_heat = g_profile_fan = 0U;
         return;
     }
 
@@ -146,23 +209,22 @@ void control_update(int16_t left_c_x10,
         return;
     }
 
+    /* Heat follows the prediction. The fan rules below use the plain average. */
+    int32_t predicted = readable != 0U ? control_predict(now_ms, control_temp) : control_temp;
+
     if (profile->active)
     {
-        int16_t aim = profile->aim_c_x10;
         int16_t target = profile->current_target_c_x10;
-        if (!profile->heat_allowed || control_temp >= aim)
-            g_profile_heat = 0U;
-        else if (control_temp < aim - 10)
-            g_profile_heat = 1U;
+        g_heat = profile->heat_allowed ? control_heat(g_heat, predicted, profile->aim_c_x10) : 0U;
 
         if (profile->rising || control_temp <= target)
             g_profile_fan = 0U;
         else if (control_temp > target + 30)
             g_profile_fan = 1U;
 
-        g_control.heat_request = g_profile_heat;
+        g_control.heat_request = g_heat;
         g_control.fan_request = g_profile_fan;
-        g_control.heat_duty_percent = g_profile_heat ? 100U : 0U;
+        g_control.heat_duty_percent = g_heat ? 100U : 0U;
         return;
     }
 
@@ -182,22 +244,15 @@ void control_update(int16_t left_c_x10,
             g_fan_overshoot_latch = 1U;
         }
 
-        if (control_temp < g_control.target_c_x10)
+        g_heat = control_heat(g_heat, predicted, g_control.target_c_x10);
+        g_control.heat_request = g_heat;
+        g_control.heat_duty_percent = g_heat ? 100U : 0U;
+
+        if (control_temp <= fan_off_threshold_c_x10)
         {
-            /* Manual hold requests heat whenever it is below the target. */
-            g_control.heat_request = 1U;
-            g_control.fan_request = 0U;
-            g_control.heat_duty_percent = 100U;
-            g_fan_overshoot_latch = 0U;
-        }
-        else if (control_temp <= fan_off_threshold_c_x10)
-        {
-            /* Heating deadband / coast zone: target through target + deadband.
-             * Fan is never allowed here.
+            /* Coast zone and below: fan is never allowed here. Heat needs a prediction below the target,
+             * so an average in the fan range never has both.
              */
-            g_control.heat_request = 0U;
-            g_control.fan_request = 0U;
-            g_control.heat_duty_percent = 0U;
             g_fan_overshoot_latch = 0U;
         }
         else if (g_fan_overshoot_latch != 0U)
@@ -205,15 +260,7 @@ void control_update(int16_t left_c_x10,
             /* Overshoot control only: fan starts at target + 2x deadband and
              * remains requested only until it falls to target + 1x deadband.
              */
-            g_control.heat_request = 0U;
             g_control.fan_request = 1U;
-            g_control.heat_duty_percent = 0U;
-        }
-        else
-        {
-            g_control.heat_request = 0U;
-            g_control.fan_request = 0U;
-            g_control.heat_duty_percent = 0U;
         }
     }
 }

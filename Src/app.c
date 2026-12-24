@@ -507,7 +507,8 @@ static void app_update_temperature_snapshot(void)
     }
 
     bool bake_finished = app_update_bake(now_ms, cycle.cj_valid && !cycle.cj_hot);
-    control_update(g_app.temps.left_c_x10,
+    control_update(now_ms,
+                   g_app.temps.left_c_x10,
                    g_app.temps.right_c_x10,
                    g_app.fault_bits,
                    g_app.fault_critical, profile);

@@ -4,7 +4,6 @@
 #define PROFILE_TARGET_MIN_C_X10   300
 #define PROFILE_TARGET_MAX_C_X10   2600
 #define PROFILE_DURATION_MIN_S     5
-#define PROFILE_LOOKAHEAD_MS 10000U
 #define PROFILE_MAX_WAIT_TEMP_C_X10 1500
 #define PROFILE_WAIT_PEAK_MARGIN_C_X10 600
 #define PROFILE_WAIT_LAG_C_X10 150
@@ -278,7 +277,7 @@ static void update_setpoint(uint32_t elapsed_ms)
     g_status.heat_allowed = elapsed_ms < g_peak_ms;
     if (point.rising && elapsed_ms < g_peak_ms)
     {
-        uint32_t ahead_ms = elapsed_ms + PROFILE_LOOKAHEAD_MS;
+        uint32_t ahead_ms = elapsed_ms + HEAT_LEAD_MS;
         if (ahead_ms > g_peak_ms)
             ahead_ms = g_peak_ms;
         g_status.aim_c_x10 = curve_point(g_selected, ahead_ms, g_status.start_c_x10).target_c_x10;

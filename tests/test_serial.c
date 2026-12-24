@@ -1955,7 +1955,10 @@ static void serial_bake_target(void)
     oven_temperature(1470);
     serial_cycles(1);
     CHECK(app_get_status()->bake_warming_up);
-    oven_temperature(1490);
+    oven_temperature(1530); /* Above the band, then fall into it: a falling oven gets heat at once. */
+    serial_cycles(20); /* Longer than the rise rate window, so the jump up here is forgotten. */
+    CHECK(app_get_status()->bake_warming_up && !output(HEAT_CTRL_Pin));
+    oven_temperature(1485);
     serial_cycles(1);
     CHECK(!app_get_status()->bake_warming_up && app_get_status()->bake_remaining_s == 3U);
     CHECK(output(HEAT_CTRL_Pin));
@@ -2591,6 +2594,70 @@ static void serial_held_key_transitions(void)
     }
 }
 
+/* An OK press that starts on the very pass that changes the screen belongs to the screen before it.
+ * Run samples, with OK going down on each and up again 10 ms later, too short to debounce, until done. */
+static void press_ok_as_it_happens(bool (*done)(void))
+{
+    uint32_t sample = host_tick;
+    for (;;) {
+        GPIOB->IDR &= ~OK_START_Pin;
+        task_at(sample += 250U);
+        drain();
+        clear_wire();
+        if (done())
+            return; /* OK is still down. */
+        GPIOB->IDR |= OK_START_Pin;
+        task_at(host_tick + 10U);
+        drain();
+        clear_wire();
+    }
+}
+
+static bool stop_latched(void) { return supervisor_stop()->cause != STOP_NONE; }
+static bool profile_ended(void) { return !profiles_get_status()->active; }
+
+static void serial_ok_as_stop_latches(void)
+{
+    page_setup("b"); /* The oven never warms, so NOT HEATING latches, and could be acknowledged at once. */
+    press_ok_as_it_happens(stop_latched);
+    CHECK(supervisor_stop()->cause == STOP_NO_RISE && supervisor_stop()->ready);
+    serial_button(OK_START_Pin, true);
+    CHECK(supervisor_stop()->cause == STOP_NO_RISE && host_lcd[0][0] == 0x46); /* STOP */
+    serial_button(OK_START_Pin, false);
+    CHECK(supervisor_stop()->cause == STOP_NO_RISE);
+    serial_tap(OK_START_Pin);
+    CHECK(supervisor_stop()->cause == STOP_NONE);
+}
+
+static void serial_ok_as_reflow_completes(void)
+{
+    page_setup("c"); /* Custom slot 1. */
+    run_command("import profile 1 1,1\n", "# ok\n");
+    run_command("reflow\n", "# reflow CUSTOM 1\n# ok\n");
+    serial_cycles(1);
+    press_ok_as_it_happens(profile_ended);
+    CHECK(profiles_get_status()->completed && host_lcd[0][0] == 0x7f); /* PK */
+    serial_button(OK_START_Pin, true);
+    CHECK(host_lcd[0][0] == 0x7f);
+    serial_button(OK_START_Pin, false);
+    CHECK(host_lcd[0][0] == 0x7f);
+    serial_tap(OK_START_Pin);
+    CHECK(host_lcd[0][0] != 0x7f); /* A fresh OK leaves the graph. */
+}
+
+static void serial_screen_change_restarts_start_guard(void)
+{
+    page_setup("oo"); /* A profile preview with START selected. */
+    serial_cycles(4); /* Well clear of the guard from the last press. */
+    run_command("select profile 1\n", "# ok\n");
+    unsigned heat = host_heat_on_writes;
+    serial_tap(OK_START_Pin);
+    CHECK(!profiles_get_status()->active && host_heat_on_writes == heat);
+    serial_cycles(2);
+    serial_tap(OK_START_Pin);
+    CHECK(profiles_get_status()->active);
+}
+
 int main(void)
 {
     int failed = test_case("serial stream, Celsius, modes, pause, stop, ack and EEPROM", run_working);
@@ -2642,5 +2709,8 @@ int main(void)
     failed |= test_case("held keys allow stop acknowledgement and leave Home stable", serial_held_fault_screen);
     failed |= test_case("held keys allow STOP HOLD, ABORT and PAUSE but block resume", serial_held_key_stops);
     failed |= test_case("held keys across serial changes and timed bake completion", serial_held_key_transitions);
+    failed |= test_case("OK landing as a stop latches does not acknowledge it", serial_ok_as_stop_latches);
+    failed |= test_case("OK landing as a reflow completes leaves its graph up", serial_ok_as_reflow_completes);
+    failed |= test_case("a screen change restarts the START guard", serial_screen_change_restarts_start_guard);
     return failed;
 }

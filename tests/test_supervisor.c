@@ -77,7 +77,7 @@ static const struct {
     {"above setpoint", STOP_ABOVE_TARGET, SIDE_LEFT, 250, 1580, 1580, 48},
     {"no rise", STOP_NO_RISE, SIDE_BOTH, 250, 250, 250, 241},
     {"stuck heater", STOP_STUCK, SIDE_LEFT, 1350, 1580, 1350, 48},
-    {"disagreement", STOP_DISAGREE, SIDE_BOTH, 250, 250, 800, 48},
+    {"disagreement", STOP_DISAGREE, SIDE_BOTH, 950, 250, 900, 48}, /* Warm start: 900 stays under the ceiling. */
     {"ADC failure", STOP_PROBE, SIDE_RIGHT, 250, 250, 250, 3},
     {"ADC out of range", STOP_PROBE, SIDE_RIGHT, 250, 250, 250, 3},
     {"CJ conversion", STOP_CJ, SIDE_CJ, 250, 250, 250, 3},
@@ -372,6 +372,44 @@ static void heat_requires_timed_run(void)
 
     supervisor_end_run();
     CHECK(!supervisor_step(750, &c) && !heat());
+}
+
+/* Sides disagree: more than 60 C apart for 3 cycles in a row, with or without calibration. */
+static void disagreement_limit(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
+        .heat_request = true, .control_complete = true, .target = 2000};
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    uint32_t now = 0;
+    static const int apart[] = {450, 600}; /* A normal gap and the limit itself. */
+    for (unsigned i = 0; i < sizeof apart / sizeof apart[0]; ++i) {
+        c.calibrated[0] = c.uncalibrated[0] = 800;
+        c.calibrated[1] = c.uncalibrated[1] = (int16_t)(800 + apart[i]);
+        for (unsigned cycle = 0; cycle < 20U; ++cycle)
+            CHECK(supervisor_step(now += 250, &c) && supervisor_stop()->cause == STOP_NONE);
+    }
+    supervisor_cycle_t wide = c;
+    wide.calibrated[1] = wide.uncalibrated[1] = 1410; /* 61 C */
+    CHECK(supervisor_step(now += 250, &wide));
+    CHECK(supervisor_step(now += 250, &wide));
+    CHECK(supervisor_step(now += 250, &c)); /* One good cycle starts the count again. */
+    CHECK(supervisor_step(now += 250, &wide));
+    CHECK(supervisor_step(now += 250, &wide) && supervisor_stop()->cause == STOP_NONE);
+    CHECK(!supervisor_step(now += 250, &wide) && !heat());
+    CHECK(supervisor_stop()->cause == STOP_DISAGREE && !supervisor_stop()->ready);
+    CHECK(!supervisor_step(now += 250, &c) && supervisor_stop()->ready);
+}
+
+static void disagreement_uncalibrated(void)
+{
+    supervisor_cycle_t c = {.valid = {true, true}, .cj_valid = true, .heating = true,
+        .heat_request = true, .control_complete = true, .target = 2000,
+        .calibrated = {800, 800}, .uncalibrated = {800, 1410}};
+    supervisor_init(0);
+    supervisor_begin_run(0, c.target, 0);
+    CHECK(supervisor_step(250, &c) && supervisor_step(500, &c));
+    CHECK(!supervisor_step(750, &c) && supervisor_stop()->cause == STOP_DISAGREE);
 }
 
 static void rise_after_dip(void)
@@ -892,6 +930,8 @@ int main(void)
     failed |= test_case("stuck heater warming from idle", idle_stuck);
     failed |= test_case("heat requires an active timed run", heat_requires_timed_run);
     failed |= test_case("heater recovery after a dip", rise_after_dip);
+    failed |= test_case("sides may be 60 C apart, 61 C for 3 cycles stops", disagreement_limit);
+    failed |= test_case("the uncalibrated sides are held to 60 C too", disagreement_uncalibrated);
     failed |= test_case("dead heater in cooling oven", cooling_with_dead_heater);
     failed |= test_case("fresh OK, clear cause, and deliberate restart", acknowledge);
     failed |= test_case("normal hold", normal_hold);

@@ -15,12 +15,17 @@ firmware; see NOTICE and LICENSE.
 - One safety supervisor is the only code that turns the heater on. It latches a stop, turns the heater off, runs the
   fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
-  sides disagree; a sensor or the cold junction fails; the oven cannot follow the profile; or a run lasts too long.
+  sides read more than 60 C apart for three samples in a row; a sensor or the cold junction fails; the oven cannot
+  follow the profile; or a run lasts too long.
   At the last highest point, a profile stops with CANNOT FOLLOW if the oven average is more than 40 C below the
   peak. If both probes are unavailable at that point, heat stays off and the profile waits for a valid reading
   before it can complete. Persistent probe failure displays SENSOR FAULT and logs `# stop PROBE`.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
   oven starts idle and shows why.
+- The oven keeps warming after the heater goes off, so heat is decided on the average predicted 8 seconds ahead:
+  the average plus 8 times its rise per second over the last 4 seconds, where falling counts as level. Heat goes off
+  when the prediction reaches the target and comes back when it is more than 1 C below. The fan and the safety stops
+  use the measured temperatures, not the prediction. The figures come from one heated run and are not tuned.
 - Settings (calibration, units, hold target and the rest) are kept across power-off in two copies in the
   microcontroller's flash, at 0x0800F000 and 0x0800F400. A save that fails shows NOT SAVED.
 - CUSTOM lists all eight slots. Choose a name with OK, then choose RUN, EDIT or BACK. Selecting a name in
@@ -35,9 +40,10 @@ firmware; see NOTICE and LICENSE.
   The LCD displays profile names in capitals.
 - Each profile step ramps in a straight line to its target over its configured time. Equal targets hold steady.
   The first ramp starts at the oven's measured average, or 25 C if no average is available. The serial Set column
-  shows the current curve temperature. While rising, the heater aims 10 seconds ahead, limited to the
-  last highest point. Heat cuts off there and stays off through the end. The fan uses the profile duty setting on
-  flat or falling segments when more than 3 C above the curve, and runs until the average returns to the curve.
+  shows the current curve temperature. While rising, the heater aims 8 seconds ahead, the same moment the
+  predicted average is for, limited to the last highest point. Heat cuts off there and stays off through the end.
+  The fan uses the profile duty setting on flat or falling segments when more than 3 C above the curve, and runs
+  until the average returns to the curve.
 - The live run graph shows the measured oven average as a solid line and the heater aim and remaining profile
   curve as a dotted line. The line below shows measured/aim temperature in C or F and remaining profile time
   in minutes and seconds.

@@ -1,4 +1,5 @@
 #include "app.h"
+#include "supervisor.h"
 #include "stm32f1xx_hal.h"
 #include "test.h"
 
@@ -62,7 +63,9 @@ static int disconnected_run(int profile)
         readings(250, working);
         step();
     }
-    return !heat() && peak < 850;
+    /* The sides-disagree stop must end it. The left reads 25 C, so the limit is met at a right of 85 C; the
+     * sensor filter and the three cycles add under 10 C at this simulated 3.2 C/s. */
+    return !heat() && supervisor_stop()->cause == STOP_DISAGREE && peak < 950;
 }
 
 static void disconnected_probe(void)

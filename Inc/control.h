@@ -20,7 +20,8 @@ void control_init(void);
 void control_start_hold(int16_t target_override_c_x10);
 int16_t control_hold_target(void);
 void control_set_enabled(uint8_t enabled);
-void control_update(int16_t left_c_x10,
+void control_update(uint32_t now_ms,
+                    int16_t left_c_x10,
                     int16_t right_c_x10,
                     uint32_t fault_bits,
                     uint8_t fault_critical,

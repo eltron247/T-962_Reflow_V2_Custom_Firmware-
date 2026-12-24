@@ -170,8 +170,8 @@ void supervisor_end_run(void)
 
 static bool sides_disagree(const supervisor_cycle_t *c)
 {
-    return abs(c->calibrated[0] - c->calibrated[1]) > 400 ||
-           abs(c->uncalibrated[0] - c->uncalibrated[1]) > 400;
+    return abs(c->calibrated[0] - c->calibrated[1]) > 600 ||
+           abs(c->uncalibrated[0] - c->uncalibrated[1]) > 600;
 }
 
 static bool stuck(const supervisor_cycle_t *c, unsigned side)
