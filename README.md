@@ -12,6 +12,7 @@ firmware; see NOTICE and LICENSE.
 ## What works (on a computer, with simulated hardware)
 
 - Five built-in reflow profiles, eight custom profiles and a manual temperature hold, on three buttons and the LCD.
+  docs/PROFILES.md gives the source of every built-in's numbers.
 - One safety supervisor is the only code that turns the heater on. It latches a stop, turns the heater off, runs the
   fan and asks for an acknowledgement when: a side reads above 280 C; the oven runs 30 C above the highest temperature asked for in this run; it
   does not heat while the heater is on; it warms by 20 C while the heater is off (heater stuck on, unplug); the two
@@ -83,8 +84,8 @@ firmware; see NOTICE and LICENSE.
   highest measured oven average, the melting point used and whole seconds at or above it, and keeps following both
   from valid samples until the average falls below melting and more than 2 C below the peak. UP, DOWN or OK returns
   to MAIN MENU; a key already held when the screen appears is ignored. The melting point is 217 C for
-  SAC305, 138 C for LOWTEMP and 183 C for SN63PB37, SN60PB40 and NC191AX50. Custom profiles use 217 C for peak
-  targets of 230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
+  SAC305 and SAC305 RAMP, 138 C for LOWTEMP SNBI and 183 C for SN63PB37 and SN63PB37 RAMP. Custom profiles use
+  217 C for peak targets of 230 C or higher, 183 C from 190 C to just under 230 C, and 138 C below 190 C.
 - The supervisor allows the scheduled profile duration plus 120 seconds and the time actually paused. Pausing for
   more than 10 minutes total triggers TIME LIMIT.
 - BAKE/MANUAL MODE shows on one page SETPOINT, TIMER (OFF, or 1 to 720 minutes; holding UP or DOWN moves faster),
@@ -213,14 +214,22 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 - **All built-in profiles are marked UNTESTED on the screen and await qualification.** Their peak setpoints
   are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37 profile (205 C) is meant to be
   run, and only attended.
+- **Run the tuning before running any profile:** the serial command `tune`, from a cold oven (there is no menu entry),
+  and check that it replies `# tune saved`. The built-in heater model constants come from one heated run and may not
+  fit your oven. With them, some simulated ovens stop a built-in profile with NO RISE although nothing is wrong. With
+  ideal constants for each simulated oven (the values it was built from, not what `tune` fits), no simulated profile
+  run started cold stopped that way.
+- **A pause in the middle of a ramp can end the run.** This is a known open limit. Pause turns the heater off, but
+  the elements still hold heat. On some simulated ovens a side then coasts, with the heater off, more than 30 C above
+  the highest temperature asked for, and the run stops with ABOVE TARGET.
 - The temperature shown is at the air sensors, not on the board.
 - The serial pins, PA9 (TX) and PA10 (RX), have not been confirmed on a real T-962 V2 board. Measure the
   connector's voltage and isolation before connecting anything to it.
 - Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
   timing, the serial port, the sensors and calibration.
 - The model-based heat control has only run in simulation.
-- The files under docs/, except CONTROL_STRATEGY.md, describe the original firmware and have not been updated. Where
-  they differ, this file and the code are right.
+- The files under docs/, except CONTROL_STRATEGY.md and PROFILES.md, describe the original firmware and have not
+  been updated. Where they differ, this file and the code are right.
 
 ## Build and test
 

@@ -471,11 +471,11 @@ static void custom_profile_start_names(void)
     CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
     boot(RCC_CSR_PORRSTF, false);
     profiles_select_slot(0U);
-    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1205);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1505);
     check_profile_start_name(START "CUSTOM 1\n");
 
     CHECK(profiles_restore_defaults() == STORAGE_SAVE_WRITTEN);
-    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1200);
+    CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1500);
     check_profile_start_name(START "CUSTOM 1\n");
 
     profiles_select_builtin(PROFILE_BUILTIN_SAC305);
@@ -917,7 +917,7 @@ static void diagnostics(void)
     CHECK(!strcmp(wire,
         "# T-962 V2 firmware v1.0 RC commit unknown\n# ok\n"
         "# left -0.5 right -0.3 actual -0.4 cold junction -0.5 set 0.0 heat 0 fan 0 power 0 drift 0.00 unchanged 0.0 heated 0.0 mode STANDBY stop none\n# ok\n"
-        "# 0 SN63PB37\n# 1 SN60PB40\n# 2 SAC305\n# 3 LOWTEMP\n# 4 NC191AX50\n"
+        "# 0 SN63PB37\n# 1 SN63PB37 RAMP\n# 2 SAC305\n# 3 LOWTEMP SNBI\n# 4 SAC305 RAMP\n"
         "# 5 CUSTOM 1\n# 6 CUSTOM 2\n# 7 CUSTOM 3\n# 8 CUSTOM 4\n"
         "# 9 CUSTOM 5\n# 10 CUSTOM 6\n# 11 CUSTOM 7\n# 12 CUSTOM 8\n# ok\n"
         "# 0 hold target C 75.0 (30.0..260.0)\n# 1 bake minutes 0 (0..720)\n"
@@ -1015,8 +1015,8 @@ static void diagnostic_grammar(void)
         clear_wire();
     }
     send("dump profile 0000\n");
-    expect_reply("# profile SN63PB37 STEPS\n# step 1 110.0 C 90 s\n# step 2 140.0 C 90 s\n"
-                 "# step 3 205.0 C 35 s\n# step 4 170.0 C 50 s\n# ok\n");
+    expect_reply("# profile SN63PB37 STEPS\n# step 1 130.0 C 90 s\n# step 2 160.0 C 80 s\n"
+                 "# step 3 205.0 C 45 s\n# step 4 170.0 C 40 s\n# ok\n");
 }
 
 static void seed_serial_profiles(profile_t slots[PROFILE_CUSTOM_SLOTS])
@@ -1117,8 +1117,8 @@ static void profile_exports(void)
     check_export("export profile 8\n", 4U, out);
     CHECK(out[0] == 25U && out[45] == 125U && out[46] == 130U && out[47] == 135U);
     check_export("export profile 0\n", 1U, out);
-    CHECK(out[0] == 25U && out[1] == 34U && out[9] == 110U && out[18] == 140U &&
-          out[21] == 189U && out[22] == 205U && out[23] == 198U && out[27] == 170U && out[28] == 0U);
+    CHECK(out[0] == 25U && out[1] == 37U && out[9] == 130U && out[17] == 160U &&
+          out[21] == 196U && out[22] == 205U && out[23] == 196U && out[26] == 170U && out[27] == 0U);
     check_export("export profile 9\n", 5U, out);
     CHECK_BYTES(out, slots[4].values, sizeof out);
     check_export("export profile 12\n", 8U, out);
@@ -1212,12 +1212,12 @@ static void backup_snapshot(void)
     CHECK(profiles_set_step(0, 2010, 32));
     CHECK(profiles_save() == STORAGE_SAVE_WRITTEN);
     passes(20);
-    CHECK(strstr(wire, "import steps 8 120.0/90,150.0/90,215.0/45,180.0/60\n"
+    CHECK(strstr(wire, "import steps 8 150.0/100,170.0/80,215.0/45,180.0/40\n"
                        "name profile 8 CUSTOM 8\n# ok\n"));
     clear_wire();
     send("backup\n");
     passes(20);
-    CHECK(strstr(wire, "import steps 8 201.0/32,150.0/90,215.0/45,180.0/60\n"));
+    CHECK(strstr(wire, "import steps 8 201.0/32,170.0/80,215.0/45,180.0/40\n"));
 }
 
 static const char *check_dump_chunk(const char *p, unsigned offset)
@@ -2677,7 +2677,7 @@ static void serial_held_key_transitions(void)
                 passes(1); /* Parse before the save pass. */
                 GPIOB->IDR &= ~stuck_keys[key];
                 task_at(host_tick + 250U);
-                expect_reply(change == 3 ? "Selected profile 1: SN60PB40\n# ok\n" :
+                expect_reply(change == 3 ? "Selected profile 1: SN63PB37 RAMP\n# ok\n" :
                              reset_minutes ? "# 1 bake minutes 0\n# ok\n" :
                                              "# 1 bake minutes 7\n# ok\n");
             } else {
@@ -2936,7 +2936,7 @@ static void serial_changes_under_run(void)
     static const struct {
         const char *input, *reply;
     } changes[] = {
-        {"select profile 1\n", "Selected profile 1: SN60PB40\n# ok\n"},
+        {"select profile 1\n", "Selected profile 1: SN63PB37 RAMP\n# ok\n"},
         {"import profile 1 90,95\n", "# ok\n"},
         {"name profile 1 NEW NAME\n", "# ok\n"},
     };

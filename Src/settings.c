@@ -44,7 +44,7 @@ void settings_set_defaults(void)
     g_settings.case_fan_cj_setpoint_c_x10 = SETTINGS_DEFAULT_CASE_FAN_CJ_C_X10;
     g_settings.graph_temp_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TEMP_SCALE_EXTRA_PCT;
     g_settings.graph_time_scale_extra_percent = SETTINGS_DEFAULT_GRAPH_TIME_SCALE_EXTRA_PCT;
-    g_settings.last_profile_id = (uint8_t)PROFILE_BUILTIN_SAC305;
+    g_settings.last_profile_id = profiles_stored_code(PROFILE_BUILTIN_SAC305);
 }
 
 
@@ -72,7 +72,7 @@ static void settings_load_checked(const settings_data_t *data)
     LOAD_FIELD(case_fan_cj_setpoint_c_x10, SETTINGS_MIN_CASE_FAN_CJ_C_X10, SETTINGS_MAX_CASE_FAN_CJ_C_X10);
     LOAD_FIELD(graph_temp_scale_extra_percent, 0, SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT);
     LOAD_FIELD(graph_time_scale_extra_percent, 0, SETTINGS_MAX_GRAPH_SCALE_EXTRA_PCT);
-    LOAD_FIELD(last_profile_id, 0, PROFILE_ID_COUNT - 1);
+    LOAD_FIELD(last_profile_id, 0, PROFILE_STORED_CODE_MAX);
 #undef LOAD_FIELD
 }
 
@@ -217,7 +217,7 @@ uint8_t settings_get_graph_time_scale_extra_percent(void)
 
 uint8_t settings_get_last_profile_id(void)
 {
-    return g_settings.last_profile_id;
+    return profiles_id_from_stored(g_settings.last_profile_id);
 }
 
 void settings_set_last_profile_id(uint8_t id)
@@ -227,7 +227,7 @@ void settings_set_last_profile_id(uint8_t id)
         id = (uint8_t)PROFILE_BUILTIN_SAC305;
     }
 
-    g_settings.last_profile_id = id;
+    g_settings.last_profile_id = profiles_stored_code(id);
 }
 
 

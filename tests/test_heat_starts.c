@@ -94,6 +94,9 @@ static void oven(void)
     if (c_x10 < 250)
         c_x10 = 250;
     c_x10 += oven_overshoot_c_x10;
+    /* A working probe's code flickers, and a heating run stops on one that holds still. Idle it holds still here,
+     * so that a screen can be compared with a fresh drawing of it. */
+    host_adc_flicker = profiles_get_status()->active || control_get_status()->enabled;
     host_adc[0] = host_adc[2] = (uint16_t)(((c_x10 - 250) * 1000 / 1814 * 4095 + 3299) / 3300);
 }
 

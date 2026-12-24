@@ -53,7 +53,9 @@ reading `y` (the average of both probes) with fixed Kalman gains, `e = y - z`:
 | `d`, during a run with the fan off only (limited to plus or minus the heat rate) | 0.012664 |
 
 Because the model keeps following while idle and cooling, a warm restart starts from elements it knows are hot.
-Drift belongs to a run: it is zeroed when heating stops being allowed and when it starts again. With the fan on it
+Drift acts only in a run. When heating stops being allowed it is set aside and zeroed; what is set aside fades with
+a 300 s time constant, and the next run starts from it, as its drift and as the level the model-lost rule counts
+from. A supervisor stop or a model reset clears it. With the fan on the drift
 keeps its value and the model is not judged lost: the fan loss is a guess, far too strong for a real fan after its
 first minute, and drift learned against it unwound afterwards as heat going missing. With a probe
 unreadable the model runs on its own, uncorrected, and the heater stays off.
@@ -88,8 +90,8 @@ those 30 s added to it. There is nothing to set or confirm. There is no preheat 
 enough or the curve's first 30 s need no heat. Every stop applies; pause holds it with the heater off, and the 30 s
 do not run while paused.
 
-On a simulated cold oven a SAC305 preheat takes about 13 s, and the error over the first minute of the profile
-falls from a median 11.0 C to 3.7 C.
+On a simulated cold oven a SAC305 preheat takes about 14.5 s, and the error over the first minute of the profile
+falls from a median 11.8 C to 4.2 C.
 
 ## Constants, and where they came from
 
@@ -168,18 +170,25 @@ completed run, with the heater off, it fits the five constants to the average of
 starts (Levenberg-Marquardt, starting from the built-in set, inside the loadable ranges, with a slow wall mass held
 fixed). It does a little in every control cycle: at most about 170,000 instructions, counted under qemu, which is
 roughly 30 ms of the 250 ms cycle at 8 MHz, estimated from that count and not timed on the board. A run or hold
-started meanwhile pauses the fit. Setting constants by hand, a factory reset or switching off discards it.
+started meanwhile pauses the fit, and an edit open on the screen holds the save back. A stop that latches after the
+run, setting constants by hand, a factory reset or switching off discards it.
 
 The result goes to the serial port only:
 
     # tune old model element ... probe ... rate ... loss ... convected ...
     # tune new model element ... probe ... rate ... loss ... convected ...
     # tune saved, fit error 0.64 C
+    # ok
+
+Nothing asks for these lines; they end with `# ok` like the reply to a command.
 
 All five are saved together, by the same path as `model`, if the fit error is at most 2.5 C RMS. Otherwise the old
-ones stay and the last line says why: `kept old: error over 2.5 C`, `kept old: a probe stuck` (one side, at least 10
-C above rest, stayed within 0.5 C while the other moved 15 C) or `not saved` (the flash write failed; the old ones
-stay). `model default` undoes a tune.
+ones stay and the last line says why: `kept old: error over 2.5 C`, `kept old: a probe stuck` (one side stayed within
+0.5 C while the other moved 15 C) or `not saved` (the flash write failed; the old ones stay). `model default` undoes a
+tune.
+
+A saved constant can sit at an end of its range, where the run does not tell it apart from the others: in 52 of the
+78 simulated runs at least one did (element lag 18 times, probe lag 21, convected share 24).
 
 To see more than the five constants, such as how the two sides differ and how fast the fan cools, log the run and
 give the log to `tools/fit_heat_model.py` (below), which fits each side. The log must start with at least 5 s of
@@ -192,10 +201,13 @@ runs for the unbroken minute that its "not heating" rule needs:
 
 - **Readings frozen.** During a run, if neither probe's raw ADC code has changed at all for 90 seconds, or while
   15 seconds of heat were given, it stops with `PROBE BOTH`. This uses no model and no stored constant. A single
-  code of flicker on either side restarts both counts, as does the start or resume of a run. The `values` command
-  reports the longest such time (`unchanged`) and the most heat given in one (`heated`) of the current or last
-  run: the margins of the two limits. In the first measured run the codes stayed still for up to 52 s at rest and
-  the right one first moved 8 s after heat on.
+  code of flicker on either side restarts both counts, as does the start of a run. A pause does not: the 90 seconds
+  stand still during it and the heat already given stays counted, so pausing and resuming gets no more heat. The
+  stop can be acknowledged only once either code has differed, at any time since the stop, from the value it froze
+  at (a `PROBE` stop for an unreadable probe, which names its side, only needs the probe to read again). The `values`
+  command reports the longest such time (`unchanged`) and the most heat given in one (`heated`) of the current or
+  last run: the margins of the two limits. In the first measured run the codes stayed still for up to 52 s at rest
+  and the right one first moved 8 s after heat on.
 - **Model lost.** While the reading stays within 5 C, the drift falling by more than 0.35 C/s from its highest
   means the heat given is not showing up. It stops with `NO_RISE`.
 
@@ -215,15 +227,30 @@ Holds of 15 minutes, built-in constants, against the on/off control it replaces 
 | 150 C | 6.5 / 16.2 C | 0.2 / 10.5 C | 12.4 C | 0.3 C |
 | 200 C | 3.9 / 14.0 C | 0.2 / 10.1 C | 11.0 C | 0.2 C |
 
+Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and runs stopped of 234):
+
+| Fan loss | Hold | On/off | model | Stopped, on/off | model |
+| --- | --- | --- | --- | --- | --- |
+| 0.008 /s | 75 C | 12.9 / 23.9 C | 0.8 / 11.4 C | 53 | 0 |
+| 0.008 /s | 100 C | 11.1 / 21.5 C | 0.2 / 11.3 C | 60 | 9 |
+| 0.008 /s | 150 C | 6.2 / 17.2 C | 0.2 / 10.8 C | 79 | 25 |
+| 0.008 /s | 200 C | 3.5 / 14.0 C | 0.2 / 10.2 C | 120 | 77 |
+| 0.010 /s | 75 C | 12.7 / 22.9 C | 0.8 / 11.3 C | 47 | 0 |
+| 0.010 /s | 100 C | 11.0 / 20.9 C | 0.2 / 11.1 C | 54 | 9 |
+| 0.010 /s | 150 C | 6.3 / 18.3 C | 0.2 / 10.7 C | 76 | 25 |
+| 0.010 /s | 200 C | 3.7 / 14.7 C | 0.2 / 9.8 C | 118 | 78 |
+
+At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
+
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
-worst still about 10 C on a few ovens; SAC305 peaks a median 3.8 C and LOWTEMP 2.4 C under their peaks.
+worst still about 10 C on a few ovens; SAC305 peaks a median 2.8 C and LOWTEMP SNBI 2.3 C under their peaks.
 
 Some simulated ovens stop with `NO_RISE` although nothing is wrong. With the built-in constants that is 4%, 9% and
 15% of holds at 100, 150 and 200 C; with the oven's own constants 3 of 234 holds at 200 C and none below, so
 measure them.
 
-A hold started on an oven still warm from the last one stops this way far more often; see "What this leaves
-open".
+A run started on an oven still warm from the last one stops this way more often, above all within a minute; see
+"What this leaves open".
 
 The fan was a second cause, now removed. The model learned drift against its own strong fan loss, and a fan weaker
 than that stopped most runs after the target was lowered, with either kind of constants. Lowering 150 to 100 C on
@@ -258,6 +285,9 @@ Holds on the tuned ovens, before and after:
 | 150 C | 5.1 C | 2.9 C | 11 (7 model lost, 4 sides apart) | 6 (hot side over target) |
 | 200 C | 2.2 C | 1.8 C | 30 (1 model lost, 7 hot side, 22 sides apart) | 30 (7 hot side, 23 sides apart) |
 
+A fan loss of 0.008 or 0.010 /s in place of each oven's own changes none of this: run on its own, the sweep gives
+the same numbers at all three, but for the longest run.
+
 Tuning cannot change how far apart an oven's sides are. At 200 C one oven that held before tuning stopped after it.
 
 With probes reading less than the oven's real rise, the hottest true temperature any simulated tuning run reached:
@@ -280,20 +310,27 @@ No stop can see two probes that both read low, and the run then heats the oven f
 - **Both probes stuck at a wrong value whose codes still flicker** are covered only by the model-lost rule, which
   depends on the constants. With the built-in ones, a freeze 2 C under a 150 C target at 19% less than rated
   power let one simulated chamber reach 311 C. After the target is lowered or raised it is much worse: one
-  simulated chamber reached 432 C (200 C lowered to 150, built-in constants).
-- **A hold started soon after the last one can stop with `NO_RISE`** although nothing is wrong. The model does
-  not learn drift between runs, so its elements and chamber are off when the next run begins, and settling that
-  reads as heat going missing. Simulated 150 C holds, stopped and restarted, share of runs that stop:
+  simulated chamber reached 432 C (200 C lowered to 150, built-in constants). When the probes stick in a run that
+  follows another, a separate sweep put as many runs over 280 C without the kept drift as with it (6 and 6 of 5,457
+  at 150 C, 46 and 39 of 4,842 at 200 C), but its worst 150 C chamber rose from 398 to 454 C. This is accepted for
+  attended runs only (D-66): the rule's 0.35 C/s must be tightened from the measured hold power at 75, 100 and 150 C
+  before the oven counts as qualified for unattended use.
+- **A run started soon after the last one can still stop with `NO_RISE`** although nothing is wrong: a run on a
+  warm oven has to find its drift again, and that reads as heat going missing. Keeping the last run's drift removes
+  much of it. Simulated with the built-in constants, share of second runs that stop, without the kept drift and
+  with it:
 
-  | Restart | Constants | 10 s after | 30 s | 90 s | 180 s |
-  | --- | --- | --- | --- | --- | --- |
-  | at 150 C | built in | 29 to 56% | 3 to 19% | 3% | 2 to 4% |
-  | at 150 C | own | 0 to 5% | 0 to 11% | 0 to 5% | 0 |
-  | at 100 C | built in | 19 to 46% | 19 to 37% | 0 | 0 |
-  | at 100 C | own | 0 | 0 | 0 | 0 |
+  | First run, then | 10 s after | 1 min | 5 min | 20 min |
+  | --- | --- | --- | --- | --- |
+  | 150 C, then 150 C | 45%, 11% | 6%, 1% | 2%, 1% | 3%, 2% |
+  | 150 C, then 100 C | 29%, 6% | 6%, 0 | 0, 0 | 1%, 0 |
+  | 100 C, then 150 C | 11%, 2% | 6%, 2% | 4%, 4% | 7%, 8% |
+  | 150 C, then SAC305 | 45%, 13% | 4%, 1% | 1%, 1% | 1%, 1% |
+  | a `NO_RISE` or probe stop, acknowledged, then 150 C | 45 to 50% | 6 to 7% | 2% | 3% |
 
-  The ranges are over fan losses of 0.008, 0.010 and 0.022 /s. This has been so since the model-based control
-  came in. Waiting a few minutes before the next start avoids most of it. It is not yet fixed.
+  Nothing is kept from a stopped run, so the last row is the same either way. With the oven's own constants at most
+  5% of runs stop, at 1 minute, and none after 5 minutes. The figures pool fan losses of 0.008, 0.010 and
+  0.022 /s. Waiting a few minutes before the next start avoids most of it.
 - The `NO_RISE` threshold is set for unmeasured constants. It can be tightened once the loss is known.
 - The model takes every cycle to be 250 ms. The real one is a few milliseconds longer; the drift absorbs that.
 - The model has no thermal mass in the walls or the board. It learns their effect as drift.

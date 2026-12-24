@@ -3,7 +3,7 @@
 # own sources, so that each image is what that firmware really wrote.
 # For another stage6 head, change STAGE6 and run this again.
 set -eu
-STAGE6=cb77c17
+STAGE6=3595ae2
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT

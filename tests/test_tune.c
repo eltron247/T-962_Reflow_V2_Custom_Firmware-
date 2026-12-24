@@ -84,7 +84,7 @@ static void preheat_waits_for_the_elements(void)
     const profile_status_t *profile = profiles_get_status();
     CHECK(profile->preheating);
     float need = profiles_first_rise_c_s();
-    CHECK(need > 1.0f && need < 1.2f); /* SAC305: to 120 C in 90 s. */
+    CHECK(need > 1.2f && need < 1.4f); /* SAC305: to 150 C in 100 s. */
     uint32_t start = host_tick;
     float before = 0.0f, last = 0.0f;
     while (profile->preheating) {
@@ -98,7 +98,7 @@ static void preheat_waits_for_the_elements(void)
     }
     /* It ended because the elements were ready, not because the time ran out. */
     CHECK(before < 0.8f * need && last >= 0.8f * need && host_tick - start < PROFILE_PREHEAT_MAX_MS);
-    /* SAC305's preheat on this oven stays about 13 s. */
+    /* SAC305's preheat on this oven stays about 14.5 s. */
     CHECK(host_tick - start > 10000U && host_tick - start < 16000U);
     printf("  preheat of a cold oven for SAC305: %.1f s\n", (host_tick - start) * 0.001);
     uint32_t began = host_tick;
@@ -485,9 +485,14 @@ static void an_unfinished_run_saves_nothing(void)
 }
 
 /* A probe that stops following at any time in the run changes nothing that is saved: the run stops, or the fit is
- * refused, or the freeze came after the data the fit uses and the constants are those of a healthy run. */
+ * refused, or the freeze came after the data the fit uses and the constants are those of a healthy run.
+ *
+ * This is why the run ends with the fan stage (tune.c). Heat is off there and the fit's data complete, but the fan
+ * takes the oven far enough down for the stuck-probe check to see which side did not follow. Without that stage
+ * this test fails: freezes before it pass the check and leave wrong constants saved. */
 static const unsigned FROZEN_VIEWS[] = {0, 3, 6, 11, 13, 20};
-static const unsigned FROZEN_AT[] = {200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800};
+/* In control cycles from the start: before the first one, at rest, in the first pulse, and through the run. */
+static const unsigned FROZEN_AT[] = {0, 6, 30, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800};
 #define FROZEN_VIEW_COUNT (sizeof FROZEN_VIEWS / sizeof FROZEN_VIEWS[0])
 #define FROZEN_TIMES (sizeof FROZEN_AT / sizeof FROZEN_AT[0])
 typedef struct { uint32_t model[HEAT_CONSTANTS]; uint8_t saved, stopped, stuck; } frozen_t;
@@ -532,8 +537,76 @@ static void a_probe_that_freezes_during_tuning(void)
             stopped += all[i].stopped;
         }
     }
-    printf("  one probe freezing at 9 times on 6 ovens, either side: stopped %u, refused as stuck %u, "
-           "saved the healthy constants %u\n", stopped, refused, unaffected);
+    printf("  one probe freezing at %u times on 6 ovens, either side: stopped %u, refused as stuck %u, "
+           "saved the healthy constants %u\n", (unsigned)FROZEN_TIMES, stopped, refused, unaffected);
+}
+
+/* A probe that never leaves rest stays still while the other side moves, and no stop sees every such run. These
+ * ovens, mains voltages and frozen codes are ones whose run finished and saved while the stuck check looked only at a
+ * side well above rest. */
+typedef struct
+{
+    float ratio; /* 0: one of the ovens with separate sides. Otherwise the right side's heat over the left's. */
+    unsigned oven;
+    float mains;
+    int side, code;
+} rest_case_t;
+static const rest_case_t AT_REST[] = {
+    {0.0f, 22, 0.9f, 0, 0}, {0.0f, 18, 0.9f, 0, 16}, {0.0f, 22, 0.9f, 0, 16},
+    {1.15f, 16, 0.9f, 0, 0}, {1.25f, 23, 1.0f, 1, 0}, {1.4f, 23, 1.1f, 1, 16},
+};
+
+/* The oven at rest, one of the OVENS at a side ratio or one with separate sides. */
+static void boot_any(plant_t *p, float ratio, unsigned oven, float mains)
+{
+    if (ratio == 0.0f) {
+        boot_view(p, oven, mains);
+        return;
+    }
+    plant_reset(p, &OVENS[plausible_ovens[oven]], ratio, mains);
+    app_init();
+    cycles(p, 8);
+}
+
+static void a_probe_that_never_left_rest_saves_nothing(void)
+{
+    for (unsigned i = 0; i < sizeof AT_REST / sizeof AT_REST[0]; ++i) {
+        const rest_case_t *one = &AT_REST[i];
+        plant_t p;
+        boot_any(&p, one->ratio, one->oven, one->mains);
+        p.code[one->side] = one->code;
+        cycles(&p, 40);
+        remember_flash();
+        wire_len = 0;
+        tuning_run(&p);
+        finish_fit(&p);
+        CHECK(supervisor_stop()->cause == STOP_NONE); /* No stop saw it. */
+        CHECK(strstr(wire, "# tune kept old: a probe stuck, ") && flash_unchanged());
+    }
+}
+
+/* The other half of that check: it refuses no healthy run, however unlike the sides. */
+static const float SIDE_RATIOS[] = {1.15f, 1.25f, 1.4f};
+#define RATIO_RUNS (26U * 3U)
+
+static void unlike_sides_run(unsigned index, void *out)
+{
+    bool *refused = out;
+    plant_t p;
+    unsigned one = index % RATIO_RUNS;
+    boot_any(&p, SIDE_RATIOS[index / RATIO_RUNS], one / 3U, MAINS[one % 3U]);
+    wire_len = 0;
+    tuning_run(&p);
+    finish_fit(&p);
+    *refused = strstr(wire, "a probe stuck") != NULL;
+}
+
+static void unlike_sides_are_not_taken_for_a_stuck_probe(void)
+{
+    unsigned count = sizeof SIDE_RATIOS / sizeof SIDE_RATIOS[0] * RATIO_RUNS;
+    bool *refused = run_parallel(count, sizeof *refused, unlike_sides_run);
+    for (unsigned i = 0; i < count; ++i)
+        CHECK(!refused[i]);
 }
 
 /* A record the model cannot explain keeps the old constants and says why. */
@@ -557,22 +630,38 @@ static void a_bad_fit_saves_nothing(void)
     CHECK(built_in_model() && flash_unchanged());
 }
 
-/* The fit computes only while no run is active, waits for an edit or a stop to clear before saving, and gives
- * way to constants set by hand. */
+/* The control cycles a fit still needs. */
+static unsigned fit_cycles_left(plant_t *p)
+{
+    unsigned count = 0;
+    while (tune_fitting()) {
+        cycle(p);
+        CHECK(++count < 100000);
+    }
+    return count;
+}
+
+/* The fit computes only while no run is active, waits for an edit to close before saving, and gives way to
+ * constants set by hand. (A stop latched after the run drops it, in app.c.) */
 static void the_fit_stays_out_of_the_way(void)
 {
     plant_t p;
     boot_view(&p, 12, 1.0f);
-    /* A hold started on a warm oven can be judged lost with nothing wrong (docs/CONTROL_STRATEGY.md, "What this
-     * leaves open"); this one is. The subject is the fit. */
-    host_model_lost_off = 1;
     tuning_run(&p);
-    CHECK(tune_fitting());
+    unsigned whole = fit_cycles_left(&p);
+    CHECK(!built_in_model() && whole > 40U);
+
+    /* The same run again, its fit interrupted by a hold: the hold's cycles bring it no nearer its end. */
+    CHECK(settings_set_heat_model(settings_default_heat_model()) && settings_save() != SETTINGS_SAVE_FAILED);
+    boot_view(&p, 12, 1.0f);
+    tuning_run(&p);
     cycles(&p, 20);
+    CHECK(tune_fitting());
     start_hold_at(100);
     cycles(&p, 2000);
     CHECK(tune_fitting() && built_in_model() && app_get_status()->control_enabled);
     app_stop_hold(host_tick);
+    CHECK(fit_cycles_left(&p) == whole - 20U);
     finish_fit(&p);
     CHECK(!built_in_model());
 
@@ -748,6 +837,8 @@ int main(void)
     failed |= test_case("a tuning run is refused when busy, hot or stopped", a_tuning_run_starts_only_when_it_may);
     failed |= test_case("a profile started during a tune ends it", a_profile_from_the_panel_ends_the_tune);
     failed |= test_case("an unfinished tuning run saves nothing", an_unfinished_run_saves_nothing);
+    failed |= test_case("a probe that never left rest saves nothing", a_probe_that_never_left_rest_saves_nothing);
+    failed |= test_case("unlike sides are not taken for a stuck probe", unlike_sides_are_not_taken_for_a_stuck_probe);
     failed |= test_case("a bad fit saves nothing and says why", a_bad_fit_saves_nothing);
     failed |= test_case("constants that cannot be stored are not used", constants_that_cannot_be_stored_are_not_used);
     failed |= test_case("an open edit holds the save back", an_open_edit_holds_the_save_back);

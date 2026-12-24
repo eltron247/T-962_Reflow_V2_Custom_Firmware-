@@ -14,22 +14,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-EXTRA = """static const profile_t g_sixth_profile =
-{
-    .name = "SN63PB37 RAMP",
-    .kind = PROFILE_STEPS,
-    .count = 2U,
-    .values = {1200, 60, 1500, 30}
-};
-
+# One more row for the table in profiles.c. A new built-in takes the next free stored number.
+EXTRA = """    [PROFILE_BUILTIN_SIXTH] =
+    {
+        .profile = {.name = "SIXTH BUILTIN", .kind = PROFILE_STEPS, .count = 2U, .values = {1200, 60, 1500, 30}},
+        .melting_c_x10 = 1830, .stored_code = 15U,
+    },
 """
 
 
-def patch(path, before, added):
+def patch(path, before, added, replaced=False):
     text = path.read_text()
     if text.count(before) != 1:
         raise SystemExit(f"FAIL built-in count: cannot patch {path.name} at {before!r}")
-    path.write_text(text.replace(before, added + before))
+    path.write_text(text.replace(before, added if replaced else added + before))
 
 
 def main():
@@ -40,9 +38,9 @@ def main():
             shutil.copytree(ROOT / name, tree / name)
         shutil.copy(ROOT / "Makefile", tree)
         patch(tree / "Inc/profiles.h", "    PROFILE_BUILTIN_COUNT\n", "    PROFILE_BUILTIN_SIXTH,\n")
-        patch(tree / "Src/profiles.c", "static profile_t g_profile;\n", EXTRA)
-        patch(tree / "Src/profiles.c", "        case PROFILE_BUILTIN_SAC305:\n",
-              "        case PROFILE_BUILTIN_SIXTH:\n            return &g_sixth_profile;\n\n")
+        patch(tree / "Inc/profiles.h", "#define PROFILE_STORED_CODE_MAX 14U\n",
+              "#define PROFILE_STORED_CODE_MAX 15U\n", replaced=True)
+        patch(tree / "Src/profiles.c", "};\n\n/* A stored number never changes meaning", EXTRA)
         subprocess.run(["make", "-s", "-C", str(tree), f"HOSTCC={compiler}", "build/host/test_menu"],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         run = subprocess.run([str(tree / "build/host/test_menu")], capture_output=True, text=True)

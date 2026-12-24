@@ -359,7 +359,7 @@ static void range_checks(void)
     BAD_FIELD(case_fan_cj_setpoint_c_x10, 199); BAD_FIELD(case_fan_cj_setpoint_c_x10, 701);
     BAD_FIELD(graph_temp_scale_extra_percent, 101);
     BAD_FIELD(graph_time_scale_extra_percent, 101);
-    BAD_FIELD(last_profile_id, PROFILE_ID_COUNT);
+    BAD_FIELD(last_profile_id, PROFILE_STORED_CODE_MAX + 1U);
     BAD_FIELD(last_profile_id, UINT8_MAX);
 #undef BAD_FIELD
 }
@@ -814,7 +814,7 @@ static void custom_slot_edits(void)
 {
     boot_app();
     static const profile_t defaults = {
-        .kind = PROFILE_STEPS, .count = 4U, .values = {1200, 90, 1500, 90, 2150, 45, 1800, 60}
+        .kind = PROFILE_STEPS, .count = 4U, .values = {1500, 100, 1700, 80, 2150, 45, 1800, 40}
     };
     for (unsigned i = 0; i < PROFILE_CUSTOM_SLOTS; ++i) {
         char name[] = "CUSTOM 1";
@@ -1081,7 +1081,7 @@ static void builtin_feedback(void)
 
 static void builtin_preview_label(void)
 {
-    static const uint8_t glyph_x[] = {0x63,0x14,0x08,0x14,0x63,0};
+    static const uint8_t glyph_r[] = {0x7F,0x09,0x19,0x29,0x46,0};
 
     boot_app();
     tap(OK_START_Pin); /* SELECT PROFILE. */
@@ -1090,8 +1090,8 @@ static void builtin_preview_label(void)
 
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
         CHECK(small_text(14, 9, "UNTESTED", false)); /* Inside the graph, before it is chosen. */
-        if (id == PROFILE_BUILTIN_NC191AX50)
-            CHECK_BYTES(&host_lcd[0][36], glyph_x, sizeof glyph_x);
+        if (id == PROFILE_BUILTIN_SAC305_RAMP) /* The R of RAMP: the preview shows the whole name. */
+            CHECK_BYTES(&host_lcd[0][42], glyph_r, sizeof glyph_r);
         tap(OK_START_Pin);
         CHECK(settings_get_last_profile_id() == id);
         CHECK(menu_profile_row(profiles_get_by_id(id)->name, true)); /* MAIN MENU. */
@@ -1176,10 +1176,10 @@ static void remembered_profiles(void)
     choose_profile(PROFILE_BUILTIN_LOWTEMP);
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_LOWTEMP);
     boot_app();
-    CHECK_BYTES(profiles_get_profile()->name, "LOWTEMP", sizeof "LOWTEMP");
-    CHECK(main_menu(MENU_SELECT) && menu_names("LOWTEMP"));
+    CHECK_BYTES(profiles_get_profile()->name, "LOWTEMP SNBI", sizeof "LOWTEMP SNBI");
+    CHECK(main_menu(MENU_SELECT) && menu_names("LOWTEMP SNBI"));
     tap(OK_START_Pin);
-    CHECK(lcd_text(0, 0, "LOWTEMP", false));
+    CHECK(lcd_text(0, 0, "LOWTEMP SNBI", false));
     tap(OK_START_Pin); /* Already on LOWTEMP. */
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_LOWTEMP);
 
@@ -1220,7 +1220,7 @@ static void invalid_remembered_profile(void)
     settings_init();
     static flash_record_t record = {.version = SETTINGS_VERSION, .sequence = 1U, .mark = VALID_MARK};
     record.data = *settings_get();
-    record.data.last_profile_id = PROFILE_ID_COUNT;
+    record.data.last_profile_id = PROFILE_STORED_CODE_MAX + 1U;
     seed(SETTINGS_SLOT_A_ADDR, record);
     boot_app();
     CHECK(settings_get_last_profile_id() == PROFILE_BUILTIN_SAC305);
@@ -1340,8 +1340,8 @@ static void custom_target_limit(void)
     tap(OK_START_Pin); /* Enter TEMP. */
 
     const profile_t *profile = profiles_get_profile();
-    CHECK(profiles_segment(profile, 0).target_c_x10 == 1200);
-    for (unsigned i = 0; i < 280; ++i) /* 0.5 C per tap from 120 to 260 C. */
+    CHECK(profiles_segment(profile, 0).target_c_x10 == 1500);
+    for (unsigned i = 0; i < 220; ++i) /* 0.5 C per tap from 150 to 260 C. */
         tap(UP_Pin);
     CHECK(profiles_segment(profile, 0).target_c_x10 == 2600);
     tap(UP_Pin);
@@ -2145,7 +2145,7 @@ static void setup_two_presses(void)
     for (unsigned slot = 0; slot < PROFILE_CUSTOM_SLOTS; ++slot) {
         profiles_select_slot(slot);
         CHECK(profiles_get_profile()->count == 4);
-        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1200);
+        CHECK(profiles_segment(profiles_get_profile(), 0).target_c_x10 == 1500);
     }
 }
 

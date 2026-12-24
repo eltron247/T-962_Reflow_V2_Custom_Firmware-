@@ -22,6 +22,7 @@
  * the readings stay put means the readings are wrong. */
 #define LOST_BAND_C 5.0f
 #define LOST_DRIFT 0.35f          /* C/s of new loss inside the band. Tighten once the real loss is measured. */
+#define KEPT_DRIFT_S 300.0f       /* An ended run's drift fades with this time constant. */
 #define MOVE_STEPS 4U             /* The power being chosen lasts 8 s, then the steady power takes over. */
 #define PLAN_SKIP 2U              /* Nothing decided now shows in the reading sooner. */
 #define PROBE_POWER 0.15f
@@ -38,7 +39,9 @@ static struct
 } g_model;
 static heat_state_t g_state;
 static float g_power, g_credit;
-static float g_band_c, g_band_drift;
+/* The lost rule's band: the reading it is centred on, and the highest drift inside it. Between runs, drift is the
+ * last run's, fading. One object, so that it costs one address. */
+static struct { float c, drift; } g_band;
 static bool g_lost, g_running;
 static int8_t g_held;
 static bool g_on;
@@ -88,8 +91,8 @@ void heat_model_reset(float reading_c)
 {
     g_state = (heat_state_t){ELEMENT_COLD, reading_c, reading_c, reading_c, 0.0f};
     g_power = 0.0f;
-    g_band_c = reading_c;
-    g_band_drift = 0.0f;
+    g_band.c = reading_c;
+    g_band.drift = 0.0f;
     g_lost = g_running = false;
 }
 
@@ -97,15 +100,20 @@ void heat_model_run(bool running)
 {
     if (running != g_running)
     {
-        /* A run's drift belongs to that run. Left in place while idle it pulls the model away from the probes
-         * until the element estimate reads hot, and the next warm start begins from that. */
-        g_state.drift = 0.0f;
+        /* Drift acts only in a run: idle, it pulls the model away from the probes until the element estimate reads
+         * hot. It is set aside, and the next run starts from what is left of it: learning it again on a warm oven
+         * looks like heat going missing. It is also where the new run's lost rule starts counting from. */
         if (running)
         {
-            g_band_c = g_state.reading;
-            g_band_drift = 0.0f;
+            g_state.drift = g_band.drift;
+            g_band.c = g_state.reading;
             g_power = 0.0f;
             g_lost = false;
+        }
+        else
+        {
+            g_band.drift = g_state.drift;
+            g_state.drift = 0.0f;
         }
     }
     g_running = running;
@@ -127,19 +135,23 @@ void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readabl
     /* With the fan on, what the readings say is not learned as drift or judged: the fan loss above is a guess,
      * far too strong for a real fan after its first minute, and drift learned against it unwinds as a lost model. */
     if (!g_running || fan_on)
+    {
+        if (!g_running)
+            g_band.drift *= 1.0f - CYCLE_S / KEPT_DRIFT_S;
         return;
+    }
     /* A drift beyond the heat rate would mean that full power could not hold the oven at all. */
     g_state.drift = limit(g_state.drift + GAIN_DRIFT * error, -g_model.heat_rate, g_model.heat_rate);
 
-    float moved = reading_c - g_band_c;
+    float moved = reading_c - g_band.c;
     if (moved > LOST_BAND_C || moved < -LOST_BAND_C)
     {
-        g_band_c = reading_c;
-        g_band_drift = g_state.drift;
+        g_band.c = reading_c;
+        g_band.drift = g_state.drift;
     }
-    else if (g_state.drift > g_band_drift)
-        g_band_drift = g_state.drift;
-    else if (g_band_drift - g_state.drift > LOST_DRIFT)
+    else if (g_state.drift > g_band.drift)
+        g_band.drift = g_state.drift;
+    else if (g_band.drift - g_state.drift > LOST_DRIFT)
         g_lost = true;
 }
 
@@ -171,6 +183,7 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
 }
 
 bool heat_model_lost(void) { return g_lost; }
+void heat_model_forget_drift(void) { g_band.drift = 0.0f; }
 const heat_state_t *heat_model_state(void) { return &g_state; }
 float heat_model_element_rise(void) { return g_model.heat_rate * element_output(g_state.element); }
 

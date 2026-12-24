@@ -107,23 +107,23 @@ static void builtin_curve_steps(void)
         expected[PROFILE_BUILTIN_COUNT] = {
         [PROFILE_BUILTIN_SN63PB37] = {
             .step_count = 4,
-            .steps = {{1100, 90000U}, {1400, 90000U}, {2050, 35000U}, {1700, 50000U}}
+            .steps = {{1300, 90000U}, {1600, 80000U}, {2050, 45000U}, {1700, 40000U}}
         },
-        [PROFILE_BUILTIN_SN60PB40] = {
-            .step_count = 4,
-            .steps = {{1100, 90000U}, {1450, 90000U}, {2100, 40000U}, {1700, 50000U}}
+        [PROFILE_BUILTIN_SN63PB37_RAMP] = {
+            .step_count = 3,
+            .steps = {{1000, 75000U}, {2050, 105000U}, {1700, 40000U}}
         },
         [PROFILE_BUILTIN_SAC305] = {
             .step_count = 4,
-            .steps = {{1200, 90000U}, {1500, 90000U}, {2150, 45000U}, {1800, 60000U}}
+            .steps = {{1500, 100000U}, {1700, 80000U}, {2150, 45000U}, {1800, 40000U}}
         },
         [PROFILE_BUILTIN_LOWTEMP] = {
-            .step_count = 4,
-            .steps = {{1000, 90000U}, {1300, 90000U}, {1800, 50000U}, {1500, 50000U}}
-        },
-        [PROFILE_BUILTIN_NC191AX50] = {
             .step_count = 5,
-            .steps = {{1000, 30000U}, {1500, 90000U}, {1830, 30000U}, {2150, 60000U}, {1830, 30000U}}
+            .steps = {{900, 90000U}, {1300, 90000U}, {1380, 30000U}, {1650, 30000U}, {1380, 30000U}}
+        },
+        [PROFILE_BUILTIN_SAC305_RAMP] = {
+            .step_count = 3,
+            .steps = {{1000, 75000U}, {2150, 115000U}, {1800, 40000U}}
         }
     };
 
@@ -151,7 +151,7 @@ static void custom_profile_boot_defaults(void)
         [60] = 1                       /* Step count. */
     };
     static const profile_step_t default_steps[] = {
-        {1200, 90000U}, {1500, 90000U}, {2150, 45000U}, {1800, 60000U}
+        {1500, 100000U}, {1700, 80000U}, {2150, 45000U}, {1800, 40000U}
     };
 
     memcpy(host_eeprom + 0x00c0U, legacy_record, sizeof legacy_record);

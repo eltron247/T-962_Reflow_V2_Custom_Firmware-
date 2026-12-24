@@ -29,7 +29,8 @@ typedef struct {
 } supervisor_cycle_t;
 
 /* A run stops when neither probe's raw code has changed for this long, or for this much heat. A working probe
- * flickers by a code or so. These are requirement times: how long stuck probes may go unnoticed. */
+ * flickers by a code or so. A pause does not count toward the time and forgets none of the heat. These are
+ * requirement times: how long stuck probes may go unnoticed. */
 #define SUPERVISOR_STILL_MS 90000U
 #define SUPERVISOR_STILL_HEAT_MS 15000U
 

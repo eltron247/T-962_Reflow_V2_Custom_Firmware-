@@ -105,6 +105,8 @@ static void stop_case(void)
     const typeof(stops[0]) *spec = &stops[stop_index];
     readings(spec->initial, spec->initial);
     power_on();
+    if (profile_mode && spec->cause == STOP_STUCK)
+        profiles_select_builtin(PROFILE_BUILTIN_LOWTEMP); /* It falls from 135 C, so it asks for no heat. */
     start(profile_mode);
     if (spec->cause == STOP_STUCK)
         cycles(181);
