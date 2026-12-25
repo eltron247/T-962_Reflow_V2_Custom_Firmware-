@@ -1206,18 +1206,29 @@ static void heat_asked_for(void)
     stops_on_disagree();
 }
 
-/* No fan asked for in the last 11 s. */
+/* One paused cycle with the left this many codes lower: neither fan nor heat is asked for. */
+static void idle_cycle(unsigned left_codes)
+{
+    set_fall(left_codes, 0U);
+    CHECK(!fan_asked() && !control_get_status()->heat_request && !heating_pin());
+}
+
+/* No fan asked for in the last 11 s, and no heat since the fan, which would close its 10 s by itself: the run is
+ * paused. The gap opens in what a running fan would have between two pulses, which with no request is no fan. */
 static void no_fan_asked_for(void)
 {
-    drop_under_the_aim();
-    for (unsigned k = 0; k < 44U; ++k) {
-        set_fall(0U, 0U);
-        CHECK(!readings_apart() && supervisor_stop()->cause == STOP_NONE && !fan_asked());
+    set_to_fan_fall(390);
+    app_toggle_profile_pause(host_tick);
+    CHECK(profiles_get_status()->paused);
+    for (unsigned k = 0; k < 44U || (host_tick + 250U) % 3000U < 1500U || (host_tick + 250U) % 3000U >= 2500U; ++k) {
+        CHECK(k < 56U);
+        idle_cycle(0U);
+        CHECK(!readings_apart() && supervisor_stop()->cause == STOP_NONE);
     }
-    set_fall(35U, 0U);
+    idle_cycle(35U);
     CHECK(readings_apart() && !supervisor_sides_apart());
-    set_fall(0U, 0U);
-    set_fall(0U, 0U);
+    idle_cycle(0U);
+    idle_cycle(0U);
     stops_on_disagree();
 }
 
