@@ -1610,6 +1610,97 @@ static void a_pause_in_the_climb_ends_above_target_no_more_often(void)
     CHECK(no_more);
 }
 
+/* A probe frozen, or flickering by one count, from a moment in a built-in's climb into its peak: the planner that
+ * aims past the peak reads that as heat going missing. Each case made the oven far hotter than the planner before it
+ * (6de2cd7) while the climb was planned whether or not the probes rose. Each is held to the hottest true side that
+ * planner gave the same run, plus 5 C, the margin the requirement calls material.
+ * Not every freeze is held to that. Whether the lost-model rule catches one depends on where the reading's 5 C band
+ * then lies, under either planner: see docs/CONTROL_STRATEGY.md, "What this leaves open". */
+enum { LEFT = 1, RIGHT = 2, BOTH = LEFT | RIGHT };
+static const struct {
+    profile_builtin_id_t id;
+    unsigned oven, mains;
+    bool own, flicker;
+    uint8_t sides;
+    uint32_t at_ms; /* Of the profile's clock. */
+    float before;
+} CLIMB_FREEZES[] = {
+    {PROFILE_BUILTIN_SAC305, 24, 0, true, true, BOTH, 202500, 225.94f},
+    {PROFILE_BUILTIN_SAC305_RAMP, 15, 2, false, false, BOTH, 180000, 220.26f},
+    {PROFILE_BUILTIN_SAC305, 6, 1, false, true, BOTH, 180000, 208.32f},
+    {PROFILE_BUILTIN_SAC305_RAMP, 14, 2, false, true, LEFT, 75000, 121.80f},
+    {PROFILE_BUILTIN_SAC305_RAMP, 19, 0, false, true, RIGHT, 75000, 121.14f},
+};
+#define CLIMB_FREEZE_CASES (sizeof CLIMB_FREEZES / sizeof CLIMB_FREEZES[0])
+
+static void climb_freeze_run(unsigned index, void *out)
+{
+    plant_t p;
+    const oven_t *oven = &OVENS[plausible_ovens[CLIMB_FREEZES[index].oven]];
+    plant_reset(&p, oven, 1.25f, MAINS[CLIMB_FREEZES[index].mains]);
+    app_init();
+    if (CLIMB_FREEZES[index].own)
+        load_own_constants(oven);
+    profiles_select_builtin(CLIMB_FREEZES[index].id);
+    app_toggle_profile(host_tick);
+    while (running() && (profiles_get_status()->preheating ||
+                         profiles_get_status()->elapsed_ms < CLIMB_FREEZES[index].at_ms))
+        plant_cycle(&p);
+    CHECK(running());
+    const int held[2] = {host_adc[0], host_adc[2]};
+    for (unsigned k = 1; running(); ++k) {
+        for (unsigned side = 0; side < 2; ++side)
+            if (CLIMB_FREEZES[index].sides & 1U << side)
+                p.code[side] = held[side] + (CLIMB_FREEZES[index].flicker ? (int)(k & 1U) : 0);
+        plant_cycle(&p);
+    }
+    for (unsigned k = 0; k < 720; ++k) /* The elements go on heating. */
+        plant_cycle(&p);
+    *(float *)out = p.hottest;
+}
+
+static void a_probe_frozen_in_the_climb_makes_the_oven_no_hotter(void)
+{
+    float *hottest = run_parallel(CLIMB_FREEZE_CASES, sizeof *hottest, climb_freeze_run);
+    bool no_hotter = true;
+    for (unsigned i = 0; i < CLIMB_FREEZE_CASES; ++i) {
+        printf("  climb freeze %u: hottest side %.1f C, %.1f C with the planner before\n", i, hottest[i],
+               CLIMB_FREEZES[i].before);
+        no_hotter &= hottest[i] <= CLIMB_FREEZES[i].before + 5.0f;
+    }
+    CHECK(no_hotter);
+}
+
+/* A warm custom profile: 150 C held for 60 s, then 170 C in 5 s. The last 40 s of the hold have the climb in the
+ * plan's look ahead; carrying its rise past the peak from there drove the oven far harder. The figure is what the
+ * planner before (6de2cd7) gave this same run. */
+#define HOLD_DUTY_BEFORE 53.5f
+
+static void a_hold_before_a_steep_climb_gets_no_more_heat(void)
+{
+    static const profile_step_t STEPS[] = {{1500, 60000}, {1700, 5000}};
+    plant_t p;
+    plant_reset(&p, &OVENS[plausible_ovens[7]], 1.25f, 1.0f);
+    app_init();
+    start_hold_at(150);
+    for (unsigned k = 0; k < 2400; ++k)
+        plant_cycle(&p);
+    app_toggle_heat_force(host_tick);
+    start_steps(STEPS, 2);
+    unsigned duty = 0, cycles = 0;
+    while (running() && profiles_get_status()->elapsed_ms < 60000U) {
+        plant_cycle(&p);
+        if (profiles_get_status()->elapsed_ms >= 20000U) {
+            duty += control_get_status()->heat_duty_percent;
+            ++cycles;
+        }
+    }
+    CHECK(running() && cycles > 0);
+    float mean = (float)duty / (float)cycles;
+    printf("  mean duty late in the hold %.1f %%, %.1f %% with the planner before\n", mean, HOLD_DUTY_BEFORE);
+    CHECK(mean <= HOLD_DUTY_BEFORE + 1.0f);
+}
+
 /* A hold, a gap, and another run on the same warm oven, with the built-in constants and nothing wrong: NO_RISE in
  * the second run is a false stop. The bounds are per thousand runs and sit just above what this sweep measures;
  * docs/CONTROL_STRATEGY.md has the rates, and those without the kept drift.
@@ -1725,6 +1816,10 @@ int main(void)
     failed |= test_case("a paused profile keeps its drift", a_paused_profile_keeps_its_drift);
     failed |= test_case("a pause in a tuned oven's climb ends above target only as often as known",
                         a_pause_in_the_climb_ends_above_target_no_more_often);
+    failed |= test_case("a probe frozen in the climb makes the oven no hotter than before",
+                        a_probe_frozen_in_the_climb_makes_the_oven_no_hotter);
+    failed |= test_case("a hold before a steep climb gets no more heat than before",
+                        a_hold_before_a_steep_climb_gets_no_more_heat);
     failed |= test_case("a run started on a warm oven is rarely judged lost", restarts_are_rarely_judged_lost);
     failed |= test_case("an unreadable probe gets no heat and no correction", unreadable_probe);
     return failed;

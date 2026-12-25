@@ -294,9 +294,8 @@ int16_t profiles_plan_ahead_c_x10(uint32_t ahead_ms)
 
 int16_t profiles_coast_cap_c_x10(void)
 {
-    /* Not before the plan reaches the climb: the rises before it are planned as any other. */
-    return g_status.elapsed_ms < g_peak_ms && g_climb_c_x10 > 0 &&
-        g_status.elapsed_ms + HEAT_PLAN_POINTS * HEAT_PLAN_STEP_MS >= g_climb_ms ?
+    /* Not before the climb has begun: a hold, a soak or a rise before it is planned as any other. */
+    return g_status.elapsed_ms >= g_climb_ms && g_status.elapsed_ms < g_peak_ms && g_climb_c_x10 > 0 ?
         (int16_t)(g_peak_c_x10 + PROFILE_COAST_ABOVE_C_X10) : 0;
 }
 

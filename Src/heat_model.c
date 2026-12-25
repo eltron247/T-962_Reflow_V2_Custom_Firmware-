@@ -27,6 +27,7 @@
 #define PLAN_SKIP 2U              /* Nothing decided now shows in the reading sooner. */
 #define PROBE_POWER 0.15f
 #define CAP_OFF_STEP 1U           /* The coast check: the power for 2 s, then the heater off. */
+#define COAST_STEPS 150U          /* Its end if the reading has not stopped rising: 300 s of the model. */
 #define LOSS_DRIFT_RISE_C 30.0f   /* Below this rise over the room a drift says nothing about a loss. */
 #define MIN_SLOTS 4               /* Cycles: one second. */
 
@@ -164,11 +165,17 @@ static float coast_top(float power, float given, float loss)
     heat_state_t s = g_state;
     float top = s.reading;
 
-    for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
+    for (unsigned i = 0U; i < COAST_STEPS; ++i)
     {
+        float chamber = s.chamber;
+
         advance(&s, i < CAP_OFF_STEP ? power : 0.0f, given, loss, PLAN_S, PLAN_FILTER);
         if (s.reading > top)
             top = s.reading;
+        /* The elements are cooling: once the chamber has stopped rising and lies under the probe, and the probe
+         * under the reading, nothing raises the reading again. */
+        else if (i >= CAP_OFF_STEP && s.chamber <= chamber && s.chamber <= s.probe && s.probe <= s.reading)
+            break;
     }
     return top;
 }

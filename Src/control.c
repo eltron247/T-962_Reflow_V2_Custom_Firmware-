@@ -9,6 +9,12 @@
 #define CONTROL_DEFAULT_DEADBAND_C_X10      50
 #define CONTROL_DEFAULT_COOL_MARGIN_C_X10  100
 #define CONTROL_PLAN_CYCLES                  4U /* Plan once a second. */
+/* The climb into the peak is planned as one only while both probes rise: one that is frozen, or only flickers, reads
+ * as heat going missing, which that plan answers with more. A rise is this much, more than one ADC count of flicker,
+ * within so many cycles: 2 s. In the climbs logged on the oven a probe went that long without one only once.
+ * Otherwise the climb is planned as any rise, which gives up height at the peak and adds no heat of its own. */
+#define CLIMB_RISE_C_X10                     5
+#define CLIMB_RISE_CYCLES                    8U
 /* A profile's clock starts once the elements give this share of what its first rise needs. */
 #define CONTROL_PREHEAT_SHARE              0.8f
 
@@ -25,6 +31,8 @@ static bool g_heat_applied, g_fan_applied;
 static float g_power;
 static int16_t g_planned_target_c_x10;
 static uint8_t g_plan_in; /* Cycles until the next plan. */
+static int16_t g_rise_from_c_x10[2]; /* Each probe's lowest since it last rose. */
+static uint8_t g_since_rise[2];      /* Cycles, no higher than CLIMB_RISE_CYCLES. */
 
 static void control_load_model(void)
 {
@@ -42,6 +50,25 @@ static void control_load_model(void)
     for (unsigned i = 0U; i < HEAT_CONSTANTS; ++i)
         model.value[i] = (float)stored[i] * 1e-6f;
     heat_model_configure(&model.constants);
+}
+
+static void control_watch_rise(int16_t left_c_x10, int16_t right_c_x10)
+{
+    const int16_t side[2] = {left_c_x10, right_c_x10};
+
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        if (side[i] >= g_rise_from_c_x10[i] + CLIMB_RISE_C_X10)
+        {
+            g_rise_from_c_x10[i] = side[i];
+            g_since_rise[i] = 0U;
+            continue;
+        }
+        if (side[i] < g_rise_from_c_x10[i])
+            g_rise_from_c_x10[i] = side[i];
+        if (g_since_rise[i] < CLIMB_RISE_CYCLES)
+            ++g_since_rise[i];
+    }
 }
 
 /* Ends this run's planning. The model itself keeps following the oven. */
@@ -64,12 +91,17 @@ static void control_heat(bool allowed, const profile_status_t *profile, int16_t 
     else if (g_plan_in == 0U || (!profile->active && g_control.target_c_x10 != g_planned_target_c_x10))
     {
         int16_t targets[HEAT_PLAN_POINTS];
+        bool rising = g_since_rise[0] < CLIMB_RISE_CYCLES && g_since_rise[1] < CLIMB_RISE_CYCLES;
+        int16_t cap = profile->active && rising ? profiles_coast_cap_c_x10() : 0;
 
         for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
-            targets[i] = profile->active ? profiles_plan_ahead_c_x10((i + 1U) * HEAT_PLAN_STEP_MS)
-                                         : g_control.target_c_x10;
-        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets,
-                                  profile->active ? profiles_coast_cap_c_x10() : 0);
+        {
+            uint32_t ahead_ms = (i + 1U) * HEAT_PLAN_STEP_MS;
+
+            targets[i] = cap != 0 ? profiles_plan_ahead_c_x10(ahead_ms)
+                : profile->active ? profiles_curve_ahead_c_x10(ahead_ms) : g_control.target_c_x10;
+        }
+        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets, cap);
         g_planned_target_c_x10 = g_control.target_c_x10;
         g_plan_in = CONTROL_PLAN_CYCLES;
     }
@@ -101,6 +133,11 @@ void control_init(void)
     g_tuning = false;
     g_fan_overshoot_latch = 0U;
     g_model_seeded = false;
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        g_rise_from_c_x10[i] = INT16_MAX;
+        g_since_rise[i] = CLIMB_RISE_CYCLES;
+    }
     g_heat_applied = g_fan_applied = false;
     memset(g_model_constants, 0xff, sizeof g_model_constants);
     control_load_model();
@@ -236,6 +273,7 @@ void control_update(int16_t left_c_x10,
     }
 
     g_control.control_temp_c_x10 = control_temp;
+    control_watch_rise(left_c_x10, right_c_x10);
 
     /* The model follows the oven on every cycle, run or no run, so that a warm restart begins from the right
      * state. It starts from the first good reading. */

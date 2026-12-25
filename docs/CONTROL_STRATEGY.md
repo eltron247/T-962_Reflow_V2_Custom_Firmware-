@@ -82,21 +82,28 @@ peak.
 
 A plan that saw the peak held flat would arrive softly and cut the power early, and heating ends at the peak time, so
 the oven never got there. And the heat that goes missing grows as the oven gets hot, while the drift holds it constant
-over the 40 s. So from when the plan's 40 s reach the rise that ends at the peak (the curve's last rising segment),
-until the peak time, three things change:
+over the 40 s. So from the start of the rise that ends at the peak (the curve's last rising segment) until the peak
+time, three things change:
 
 - the targets carry that rise on past the peak;
-- power is limited so that, with the heater off after 2 s, the predicted reading does not pass the peak plus 1.5 C;
+- power is limited so that, with the heater off after 2 s, the predicted reading does not pass the peak plus 1.5 C.
+  That rollout runs until the reading can rise no further, at most 300 s of the model;
 - a negative drift, with the oven more than 30 C over the cold junction, is taken as a loss that grows with that rise,
   and left out of the steady power assumed after the 8 s move, so that the move supplies it early. This is a bias found
   by trial, not physics.
 
-Holds, plateaus, manual bake, a profile whose peak is a held step, the model itself and the supervisor are as before,
-and nothing about the oven is stored for it. It has run only in simulation.
+All three hold only while both probes rise: each must have gained 0.5 C within the last 2 s. A probe that is frozen,
+or only flickers, reads as heat going missing, and these changes answer missing heat with more heat. Without both
+rising the climb is planned as any other rise. In the climbs logged on the oven a probe went 2 s without that gain
+once.
+
+A hold, a soak or a rise before the climb, a profile whose peak is a held step, plateaus, manual bake, the model itself
+and the supervisor are as before, and nothing about the oven is stored for it. It has run only in simulation.
 
 A plan costs about 29,000 instructions on the Cortex-M3, counted under qemu. The same arithmetic with a division
-where each reciprocal now stands took 51,000. Near a peak the coast check adds up to two more 40 s rollouts to a
-plan (not counted).
+where each reciprocal now stands took 51,000. In the climb the coast check adds up to two rollouts of up to 150 steps,
+against the plan's two of 20: at worst about 250,000 instructions for one plan a second, roughly 45 ms of a 250 ms
+cycle at 8 MHz. That is estimated from the counts above, not counted or timed.
 
 ## The heater periods
 
@@ -273,15 +280,14 @@ Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and
 At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
 
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
-worst still about 10 C on a few ovens; SAC305 peaks a median 0.2 C under its peak and LOWTEMP SNBI 0.3 C over, the
-highest of either 1.9 C over. With the built-in ones the medians are 1.7 and 1.2 C under. Before the climb into the
+worst still about 10 C on a few ovens; SAC305 peaks a median 0.4 C under its peak and LOWTEMP SNBI 0.2 C over, the
+highest of either 1.9 C over. With the built-in ones the medians are 1.9 and 1.6 C under. Before the climb into the
 peak was planned as above, the four medians were 2.8, 2.3, 5.6 and 4.5 C under.
 
 On a simulated oven fitted to the logs of the one oven that has run the built-ins, with its tuned constants, the
 highest average shown less the peak, before and after (`tests/test_fitted_oven.c`; the fit used those same runs, so
-it is not an independent check): SN63PB37 -5.9 / -0.3 C, SN63PB37 RAMP -7.0 / -1.0, SAC305 -5.9 / -0.5, LOWTEMP SNBI
--4.5 / -0.2, SAC305 RAMP -7.2 / -1.6. It also leads the curve by up to 5 C at the end of a soak, against up to 2 C
-before; limiting the change to the last 40 s of the plan did not remove that.
+it is not an independent check): SN63PB37 -5.9 / -0.3 C, SN63PB37 RAMP -7.0 / -1.2, SAC305 -5.9 / -0.5, LOWTEMP SNBI
+-4.5 / -0.1, SAC305 RAMP -7.2 / -1.6. Its lead over the curve at the end of a soak is as before, up to 2 C.
 
 The price of arriving closer to the curve is that a pause coasts from a higher temperature. Every built-in paused on a
 rise at every 10 s, on the 26 ovens and the bench oven's constants at three line voltages: 337 runs ended in ABOVE
@@ -345,6 +351,18 @@ With probes reading less than the oven's real rise, the hottest true temperature
 No stop can see two probes that both read low, and the run then heats the oven further than it believes.
 
 ## What this leaves open
+
+- **A probe that freezes in a profile's climb into its peak is not always stopped.** The model-lost rule counts the
+  drift's fall inside a 5 C band of the reading, and where that band lies when the probe freezes decides whether the
+  fall is seen in time: a second earlier or later can change the answer, before and after the climb was planned as
+  above. Simulated: every built-in, 26 ovens, three line voltages, both probes or one freezing, exactly or with one
+  count of flicker, at five moments around the climb, 23,208 runs. **With the probe on the side that gets more heat
+  frozen alone, that side reached 327 C**, with the planner before and with this one (840 and 857 runs at 280 C or
+  more; with both probes frozen, or the other one, none in either). Against the planner before, on the same run, 1,454 runs
+  end more than 5 C hotter, mostly by the height the climb now reaches: a run with nothing wrong is up to 9 C hotter.
+  54 end more than 5 C hotter than that gain explains, 18 of them not stopped where the planner before stopped; the
+  worst is a run stopped at 206 C that now reaches 306 C. The planner before, with every freeze moved by 1 s, differs
+  from itself in the same way by more (313 runs over 5 C hotter).
 
 - **Both probes frozen at once on a 230 C hold can pass 280 C** before the stop: the chamber reached 292 to 299 C
   in the worst simulated cases. Up to a 200 C target every simulated freeze with unchanging codes stayed under
