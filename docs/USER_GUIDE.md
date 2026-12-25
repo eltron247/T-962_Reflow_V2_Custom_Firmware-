@@ -46,7 +46,7 @@ constants are saved together or not at all. A tune that is stopped or refused ch
 whose fit was dropped because you saved a probe offset or gain while it ran: your value stays.
 
 FALL is how fast the fan brought the oven down, on average. GAP is the most the two sides came apart while it did,
-each counted from where it started. AUTO TUNE does not change PROFILE FAN: set that yourself in SETUP.
+each counted from where it started. AUTO TUNE does not change PROFILE FAN: set that yourself in SETUP. Very small settings may not turn the fan at all.
 
 On the serial line the same result reads, for example:
 
