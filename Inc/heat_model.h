@@ -40,8 +40,9 @@ void heat_model_run(bool running);
 /* Advance one control cycle with what the outputs really did since the last one. */
 void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readable, float reading_c);
 /* target_c_x10[i] is the wanted reading (i + 1) * HEAT_PLAN_STEP_MS from now. cap_c_x10, when not 0, is the
- * highest reading the oven may coast to once the heater is off. Returns power, 0 to 1. */
-float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS], int16_t cap_c_x10);
+ * highest reading the oven may coast to once the heater is off. bend chooses two powers one after the other instead
+ * of one, for a curve about to rise less steeply; cap_c_x10 must then be 0. Returns the power for now, 0 to 1. */
+float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS], int16_t cap_c_x10, bool bend);
 /* Drops the drift kept from the last run: what a run that ended in a stop learned is not trusted. Only between
  * runs, after heat_model_run(false). */
 void heat_model_forget_drift(void);

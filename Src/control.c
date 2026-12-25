@@ -112,6 +112,11 @@ static void control_heat(bool allowed, const profile_status_t *profile, int16_t 
         bool rising = g_since_rise[0] < CLIMB_RISE_CYCLES && g_since_rise[1] < CLIMB_RISE_CYCLES;
         int16_t cap = profile->active && rising ? profiles_coast_cap_c_x10() : 0;
 
+        /* Two powers only on a tuned oven, whose constants are not the built-in ones, and only while both probes rise,
+         * as for the climb: see CLIMB_RISE_C_X10. */
+        bool tuned = memcmp(g_model_constants, settings_default_heat_model(), sizeof g_model_constants) != 0;
+        bool bend = profile->active && rising && tuned && profiles_flattens_ahead();
+
         for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
         {
             uint32_t ahead_ms = (i + 1U) * HEAT_PLAN_STEP_MS;
@@ -119,7 +124,7 @@ static void control_heat(bool allowed, const profile_status_t *profile, int16_t 
             targets[i] = cap != 0 ? profiles_plan_ahead_c_x10(ahead_ms)
                 : profile->active ? profiles_curve_ahead_c_x10(ahead_ms) : g_control.target_c_x10;
         }
-        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets, cap);
+        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets, cap, bend);
         g_climb_planned = cap != 0;
         g_planned_target_c_x10 = g_control.target_c_x10;
         g_plan_in = CONTROL_PLAN_CYCLES;

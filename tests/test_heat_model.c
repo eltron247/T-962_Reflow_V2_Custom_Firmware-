@@ -1550,10 +1550,11 @@ static void a_paused_profile_keeps_its_drift(void)
 /* A pause in the climb of a tuned oven, with its own constants: the elements coast, and a side may pass 30 C over
  * the target asked for. Every built-in, paused at every 10 s of its clock at which PAUSE is offered on a rise, on
  * the 26 ovens and the bench oven. The planner that aims past the peak is held to the number of these runs that
- * ended in ABOVE_TARGET before it, this sweep's own counts on that firmware (6de2cd7), but for five known ones:
- * on the two RAMPs, two ovens at the low line voltage, paused from 70 s on, in or just before the climb into the
- * peak. There the new planner is closer to the curve when paused, and the same coast passes the limit. A known
- * cost, not a wanted result. */
+ * ended in ABOVE_TARGET before it, this sweep's own counts on that firmware (6de2cd7), but for ten known ones. Five
+ * are on the two RAMPs, two ovens at the low line voltage, paused from 70 s on, in or just before the climb into the
+ * peak. There the new planner is closer to the curve when paused, and the same coast passes the limit. The other
+ * five, two on SN63PB37 and three on SAC305, came with the two powers ahead of a bend, which a tuned oven has. A
+ * known cost, not a wanted result. */
 #define PAUSE_TIMES 14U /* To 140 s: PAUSE is offered on no built-in's rise after that. */
 #define PAUSE_SWEEP_OVENS 27U
 #define PAUSE_SWEEP_CASES (PAUSE_SWEEP_OVENS * 3U * PAUSE_TIMES) /* Ovens, line voltages, times. */
@@ -1592,7 +1593,7 @@ static void pause_sweep_run(unsigned index, void *out)
 static void a_pause_in_the_climb_ends_above_target_no_more_often(void)
 {
     static const unsigned BEFORE[PROFILE_BUILTIN_COUNT] = {63, 88, 84, 0, 97};
-    static const unsigned KNOWN_MORE[PROFILE_BUILTIN_COUNT] = {0, 2, 0, 0, 3};
+    static const unsigned KNOWN_MORE[PROFILE_BUILTIN_COUNT] = {2, 2, 3, 0, 3};
     uint8_t *all = run_parallel(PROFILE_BUILTIN_COUNT * PAUSE_SWEEP_CASES, sizeof *all, pause_sweep_run);
     bool no_more = true;
     for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {

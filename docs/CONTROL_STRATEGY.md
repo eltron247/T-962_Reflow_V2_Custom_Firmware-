@@ -70,7 +70,8 @@ step on the error of the two rollouts, skipping the first 4 seconds which no dec
 targets are the hold target, or the profile's curve at those coming times. Up to its peak time (the end of the last
 step at the highest target) the curve is not read past it, and stays at the peak value: planning into the fall after
 the peak would trade height at the peak against it. After the peak time it is not read past the end of heating. While
-the profile clock waits for the oven, the plan still looks ahead along the curve.
+the profile clock waits for the oven, the plan still looks ahead along the curve. Ahead of a flattening bend a tuned
+oven chooses two powers instead of one (below).
 
 Heating ends with the last step that holds or rises (its target is the same as the step before it or higher), and
 never before the peak time. So a lower plateau or a second rise after the peak is heated, and so are the falls on
@@ -78,6 +79,27 @@ the way to it, where the plan asks for heat only if the oven would drop below th
 as on every built-in, gets no heat from the peak time on. The clock does not wait on a fall, the curve wait and
 CANNOT FOLLOW are judged up to the peak only, and on a lower plateau ABOVE TARGET still stands at 30 C over the
 peak.
+
+### Two powers ahead of a bend
+
+Where a profile is about to rise less steeply, one power held for 8 s is a compromise between the two slopes and the
+oven falls behind. So when the curve's rise drops by more than 0.1 C/s within the 40 s looked ahead, no later than the
+start of the climb into the peak, the plan chooses two powers, one for 4 s and the next until 12 s, by one
+least-squares step over three rollouts, and applies the first. It does so only on a tuned oven, one whose stored
+constants differ from the built-in ones, and only while both probes rise as described under the climb. With the
+built-in constants, and everywhere else, the plan is the one-power plan above.
+
+Simulated on the oven fitted to the logs, with its tuned constants, the most the reading falls behind the setpoint
+around a bend goes, without and with the two powers: SN63PB37 at 90 s from 6.8 to 3.6 C, SAC305 at 100 s from 8.2 to
+4.8, LOWTEMP SNBI at 90 s from 3.6 to 1.8, at 180 s from 2.8 to 1.2 and at 210 s from 2.8 to 1.3. Tops move by 0.1 C at
+most. After a corner LOWTEMP SNBI now runs up to 2.3 C over the curve, against 1.8. The RAMPs have no such bend. It has
+run only in simulation, and the three-rollout plan's cost on the Cortex-M3 has not been counted.
+
+A held peak is such a bend too, and there the two powers cost stops on an oven whose sides differ much. Simulated with
+each oven's own constants on a custom profile, 200 C reached in 150 s and held, then 150 C: 44 of 936 runs that
+completed with one power now stop before the peak, 28 with DISAGREE and 16 with ABOVE TARGET, all with one side given
+1.40 times the heat of the other, and 16 more that stopped with ABOVE TARGET now stop with DISAGREE. No built-in has
+such a corner.
 
 ### The climb into the peak
 
@@ -312,18 +334,19 @@ Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and
 At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
 
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
-worst still about 10 C on a few ovens; SAC305 peaks a median 0.4 C under its peak and LOWTEMP SNBI 0.2 C over, the
-highest of either 1.9 C over. With the built-in ones the medians are 1.9 and 1.6 C under. Before the climb into the
+worst still about 10 C on a few ovens; SAC305 peaks a median 0.2 C under its peak and LOWTEMP SNBI 0.3 C over, the
+highest of either 2.0 C over. With the built-in ones the medians are 2.0 and 1.5 C under. Before the climb into the
 peak was planned as above, the four medians were 2.8, 2.3, 5.6 and 4.5 C under.
 
 On a simulated oven fitted to the logs of the one oven that has run the built-ins, with its tuned constants, the
 highest average shown less the peak, before and after (`tests/test_fitted_oven.c`; the fit used those same runs, so
 it is not an independent check): SN63PB37 -5.9 / -0.3 C, SN63PB37 RAMP -7.0 / -1.2, SAC305 -5.9 / -0.5, LOWTEMP SNBI
--4.5 / -0.1, SAC305 RAMP -7.2 / -1.6. Its lead over the curve at the end of a soak is as before, up to 2 C.
+-4.5 / -0.2, SAC305 RAMP -7.2 / -1.6. Its lead over the curve at the end of a soak is as before, up to 2 C.
 
 The price of arriving closer to the curve is that a pause coasts from a higher temperature. Every built-in paused on a
-rise at every 10 s, on the 26 ovens and the bench oven's constants at three line voltages: 337 runs ended in ABOVE
-TARGET, against 332 before, the five more all on the RAMPs.
+rise at every 10 s, on the 26 ovens and the bench oven's constants at three line voltages: 342 runs ended in ABOVE
+TARGET, against 332 before: five more on the RAMPs, and two on SN63PB37 and three on SAC305 from the two powers ahead
+of a bend.
 
 Some simulated ovens stop with `NO_RISE` although nothing is wrong. With the built-in constants that is 4%, 9% and
 15% of holds at 100, 150 and 200 C; with the oven's own constants 3 of 234 holds at 200 C and none below, so
@@ -389,12 +412,19 @@ No stop can see two probes that both read low, and the run then heats the oven f
   fall is seen in time: a second earlier or later can change the answer, before and after the climb was planned as
   above. Simulated: every built-in, 26 ovens, three line voltages, both probes or one freezing, exactly or with one
   count of flicker, at five moments around the climb, 23,208 runs. **With the probe on the side that gets more heat
-  frozen alone, that side reached 327 C**, with the planner before and with this one (840 and 857 runs at 280 C or
-  more; with both probes frozen, or the other one, none in either). Against the planner before, on the same run, 1,454 runs
+  frozen alone, that side reached 327 C**, with the planner before and with this one (840 and 851 runs at 280 C or
+  more; with both probes frozen, or the other one, none in either). Against the planner before, on the same run, 1,500 runs
   end more than 5 C hotter, mostly by the height the climb now reaches: a run with nothing wrong is up to 9 C hotter.
-  54 end more than 5 C hotter than that gain explains, 18 of them not stopped where the planner before stopped; the
+  73 end more than 5 C hotter than that gain explains, 18 of them not stopped where the planner before stopped; the
   worst is a run stopped at 206 C that now reaches 306 C. The planner before, with every freeze moved by 1 s, differs
   from itself in the same way by more (313 runs over 5 C hotter).
+- **The two powers ahead of a bend change which freezes are caught.** They run only while both probes rise, but they
+  change what the oven and the model are doing when a probe freezes later. Simulated against the one-power plan on the
+  same run. In the 23,208 runs above, 55 end more than 5 C hotter, by 33 C at most, and the hottest is 327 C under
+  both; moving every freeze by 1 s under the one-power plan makes 351 end more than 5 C hotter, by up to 105 C. With
+  freezes in the 45 s before a bend (37,392 runs, both probes or one), 216 end more than 5 C hotter, by 98 C at most,
+  and 469 reach 280 C against 430; the hottest is 322 C under both. The 1 s shift there makes 894 end more than 5 C
+  hotter, by up to 108 C, and 469 reach 280 C.
 
 - **Both probes frozen at once on a 230 C hold can pass 280 C** before the stop: the chamber reached 292 to 299 C
   in the worst simulated cases. Up to a 200 C target every simulated freeze with unchanging codes stayed under

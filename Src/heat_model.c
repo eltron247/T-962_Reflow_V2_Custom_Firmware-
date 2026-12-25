@@ -24,6 +24,8 @@
 #define LOST_DRIFT 0.35f          /* C/s of new loss inside the band. Tighten once the real loss is measured. */
 #define KEPT_DRIFT_S 300.0f       /* An ended run's drift fades with this time constant. */
 #define MOVE_STEPS 4U             /* The power being chosen lasts 8 s, then the steady power takes over. */
+#define BEND_FIRST_STEPS 2U       /* Ahead of a bend two powers are chosen: this one for 4 s, */
+#define BEND_SECOND_STEPS 6U      /* the next until 12 s. */
 #define PLAN_SKIP 2U              /* Nothing decided now shows in the reading sooner. */
 #define PROBE_POWER 0.15f
 #define CAP_OFF_STEP 1U           /* The coast check: the power for 2 s, then the heater off. */
@@ -41,7 +43,7 @@ static struct
     float radiated, convected, offset;
 } g_model;
 static heat_state_t g_state;
-static float g_power, g_credit;
+static float g_power, g_next, g_credit; /* g_next: the second power of the last plan; else g_power again. */
 /* The lost rule's band: the reading it is centred on, and the highest drift inside it. Between runs, drift is the
  * last run's, fading. One object, so that it costs one address. */
 static struct { float c, drift; } g_band;
@@ -93,7 +95,7 @@ static void advance(heat_state_t *s, float power, float loss_c_s, float loss_per
 void heat_model_reset(float reading_c)
 {
     g_state = (heat_state_t){ELEMENT_COLD, reading_c, reading_c, reading_c, 0.0f};
-    g_power = 0.0f;
+    g_power = g_next = 0.0f;
     g_band.c = reading_c;
     g_band.drift = 0.0f;
     g_lost = g_running = false;
@@ -110,7 +112,7 @@ void heat_model_run(bool running)
         {
             g_state.drift = g_band.drift;
             g_band.c = g_state.reading;
-            g_power = 0.0f;
+            g_power = g_next = 0.0f;
             g_lost = false;
         }
         else
@@ -180,7 +182,70 @@ static float coast_top(float power, float given, float loss)
     return top;
 }
 
-float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS], int16_t cap_c_x10)
+/* The two powers that bring the reading closest to the targets, by one least-squares step from the last two, each
+ * held within 0 to 1. Only the first is applied; the second is where the next plan starts from. */
+static void plan_bend(const int16_t target_c_x10[HEAT_PLAN_POINTS], float given, float loss, float steady)
+{
+    float base = g_power > 0.5f ? g_power - PROBE_POWER : g_power;
+    float next = g_next > 0.5f ? g_next - PROBE_POWER : g_next;
+    heat_state_t low = g_state, first = g_state, second = g_state;
+    /* Sums of the products of the two slopes (a, b, c) and of each slope with the error (d, e). */
+    float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f, e = 0.0f;
+
+    for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
+    {
+        float now = i < BEND_FIRST_STEPS ? base : i < BEND_SECOND_STEPS ? next : steady;
+
+        advance(&low, now, given, loss, PLAN_S, PLAN_FILTER);
+        advance(&first, i < BEND_FIRST_STEPS ? now + PROBE_POWER : now, given, loss, PLAN_S, PLAN_FILTER);
+        advance(&second, i >= BEND_FIRST_STEPS && i < BEND_SECOND_STEPS ? now + PROBE_POWER : now, given, loss,
+                PLAN_S, PLAN_FILTER);
+        if (i < PLAN_SKIP)
+            continue;
+        float error = low.reading - target_c_x10[i] * 0.1f;
+        float slope = first.reading - low.reading, later = second.reading - low.reading;
+        a += slope * slope;
+        b += slope * later;
+        c += later * later;
+        d += slope * error;
+        e += later * error;
+    }
+    if (!(a > 1e-6f && c > 1e-6f))
+    {
+        g_power = g_next = 0.0f;
+        return;
+    }
+    /* In units of PROBE_POWER from base and next. Slopes too alike to tell apart move both together. */
+    float det = a * c - b * b;
+    float x = -(d + e) / (a + 2.0f * b + c), y = x;
+
+    if (det > 1e-4f * a * c)
+    {
+        x = (b * e - c * d) / det;
+        y = (b * d - a * e) / det;
+    }
+    /* With a bound in the way the best is on an edge: try each power held at its bound with the other solved for,
+     * and keep the better. */
+    float power[2] = {limit(base + PROBE_POWER * x, 0.0f, 1.0f), 0.0f};
+    float after[2] = {0.0f, limit(next + PROBE_POWER * y, 0.0f, 1.0f)};
+    float cost[2];
+
+    x = (power[0] - base) / PROBE_POWER;
+    after[0] = limit(next - PROBE_POWER * (e + b * x) / c, 0.0f, 1.0f);
+    y = (after[1] - next) / PROBE_POWER;
+    power[1] = limit(base - PROBE_POWER * (d + b * y) / a, 0.0f, 1.0f);
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        x = (power[i] - base) / PROBE_POWER;
+        y = (after[i] - next) / PROBE_POWER;
+        cost[i] = x * (a * x + 2.0f * (b * y + d)) + y * (c * y + 2.0f * e);
+    }
+    unsigned best = cost[1] < cost[0];
+    g_power = power[best];
+    g_next = after[best];
+}
+
+float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS], int16_t cap_c_x10, bool bend)
 {
     float last = target_c_x10[HEAT_PLAN_POINTS - 1U] * 0.1f;
     float rise = (last - target_c_x10[HEAT_PLAN_POINTS - 6U] * 0.1f) * 0.1f;
@@ -195,6 +260,11 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
     /* The power assumed after the move leaves the missing heat out: the move itself then supplies it, early. */
     float steady = limit((g_model.loss * last - given + (rise > 0.0f ? rise : 0.0f)) * g_model.per_heat_rate,
                          0.0f, 1.0f);
+    if (bend)
+    {
+        plan_bend(target_c_x10, given, loss, steady);
+        return g_power;
+    }
     /* Two rollouts around the last answer give the error and its slope, then one least-squares step. */
     float base = g_power > 0.5f ? g_power - PROBE_POWER : g_power;
     heat_state_t low = g_state, high = g_state;
@@ -223,6 +293,7 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
             g_power = off < cap ? g_power * (cap - off) / (top - off) : 0.0f;
         }
     }
+    g_next = g_power;
     return g_power;
 }
 

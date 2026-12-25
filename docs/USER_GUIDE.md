@@ -6,6 +6,7 @@ See main README for overview.
 
 SETUP > AUTO TUNE, or the serial command `tune`. About 8 minutes of heating and cooling, then the fit. It fits the
 heater model to your oven, sets the two probe offsets and reports how the fan cools.
+AUTO TUNE also turns on the pulses: with constants other than the built-in ones, a profile plans two heater powers ahead of a flattening bend and falls less far behind there (simulated).
 
 ### Before you run it
 

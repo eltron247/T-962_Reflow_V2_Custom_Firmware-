@@ -98,6 +98,9 @@ int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms);
 int16_t profiles_plan_ahead_c_x10(uint32_t ahead_ms);
 /* In the climb into the peak, from its start until the peak, the highest reading a coast may reach; otherwise 0. */
 int16_t profiles_coast_cap_c_x10(void);
+/* Whether, within what the heat plan sees and no later than the start of the climb into the peak, the curve goes on
+ * from a rise to a less steep one or to a hold. */
+bool profiles_flattens_ahead(void);
 /* The current built-in or the custom slot working copy. */
 const profile_t *profiles_get_profile(void);
 /* Built-ins and the slot table, independent of selection and unsaved edits. */

@@ -12,6 +12,8 @@
 #define PROFILE_FLASH_VERSION 2U
 /* A preheat is sized by the curve's rise over this much of its start. */
 #define PREHEAT_RISE_MS 30000U
+/* The curve bends to a flatter rise when its rise drops by more than this, 0.001 C/s. */
+#define BEND_DROP_MC_S 100
 
 _Static_assert(PROFILE_CUSTOM_SLOTS * sizeof(profile_t) + 3U * sizeof(uint32_t) ==
                PROFILE_FLASH_BODY_SIZE, "profile record layout changed");
@@ -297,6 +299,27 @@ int16_t profiles_coast_cap_c_x10(void)
     /* Not before the climb has begun: a hold, a soak or a rise before it is planned as any other. */
     return g_status.elapsed_ms >= g_climb_ms && g_status.elapsed_ms < g_peak_ms && g_climb_c_x10 > 0 ?
         (int16_t)(g_peak_c_x10 + PROFILE_COAST_ABOVE_C_X10) : 0;
+}
+
+bool profiles_flattens_ahead(void)
+{
+    uint32_t at_ms = 0U;
+    int16_t from_c_x10 = g_status.start_c_x10;
+    int32_t before_mc_s = 0;
+
+    for (uint8_t step = 0; step < g_status.step_count; ++step)
+    {
+        profile_step_t segment = profiles_segment(g_selected, step);
+        int32_t rise_mc_s = (segment.target_c_x10 - from_c_x10) * 100000 / (int32_t)segment.duration_ms;
+
+        if (at_ms > g_status.elapsed_ms && at_ms - g_status.elapsed_ms <= HEAT_PLAN_POINTS * HEAT_PLAN_STEP_MS &&
+            at_ms <= g_climb_ms && rise_mc_s >= 0 && before_mc_s - rise_mc_s > BEND_DROP_MC_S)
+            return true;
+        at_ms += segment.duration_ms;
+        from_c_x10 = segment.target_c_x10;
+        before_mc_s = rise_mc_s;
+    }
+    return false;
 }
 
 void profiles_start(uint32_t now_ms, int16_t start_c_x10)

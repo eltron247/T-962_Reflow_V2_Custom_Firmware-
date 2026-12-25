@@ -2,17 +2,19 @@
  * application runs on a simulated oven. Time is the simulated tick. */
 #include "heat_model.h"
 #include "plant.h"
+#include "settings.h"
 
-static unsigned plans;
+static unsigned plans, bends; /* bends: the plans asked to choose two powers. */
 static int16_t plan_cap; /* The last plan's: not 0 in a plan for the climb into the peak. */
 
-float __real_heat_model_plan(float ambient_c, const int16_t *target_c_x10, int16_t cap_c_x10);
-float __wrap_heat_model_plan(float ambient_c, const int16_t *target_c_x10, int16_t cap_c_x10);
-float __wrap_heat_model_plan(float ambient_c, const int16_t *target_c_x10, int16_t cap_c_x10)
+float __real_heat_model_plan(float ambient_c, const int16_t *target_c_x10, int16_t cap_c_x10, bool bend);
+float __wrap_heat_model_plan(float ambient_c, const int16_t *target_c_x10, int16_t cap_c_x10, bool bend);
+float __wrap_heat_model_plan(float ambient_c, const int16_t *target_c_x10, int16_t cap_c_x10, bool bend)
 {
     ++plans;
+    bends += bend;
     plan_cap = cap_c_x10;
-    return __real_heat_model_plan(ambient_c, target_c_x10, cap_c_x10);
+    return __real_heat_model_plan(ambient_c, target_c_x10, cap_c_x10, bend);
 }
 
 static void start_steps(const profile_step_t *steps, uint8_t count)
@@ -170,6 +172,46 @@ static void a_new_run_counts_its_own_rise(void)
     CHECK(rises_into_a_climb_plan(&p, CODE_180_C + 60 - 14, high));
 }
 
+/* ---- Two powers ahead of a bend, on a tuned oven only ---- */
+
+/* How far SN63PB37 falls behind its setpoint around 90 s, where its rise flattens from the preheat to the soak. The
+ * constants are the built-in ones, or a millionth off them: what AUTO TUNE leaves behind differs from the built-in set,
+ * and so little changes nothing else. */
+static float corner_lag(bool tuned)
+{
+    plant_t p;
+    plant_reset(&p, &OVENS[24], 1.25f, 1.0f);
+    app_init();
+    if (tuned) {
+        uint32_t constants[HEAT_CONSTANTS];
+        memcpy(constants, settings_default_heat_model(), sizeof constants);
+        ++constants[0];
+        CHECK(settings_set_heat_model(constants));
+    }
+    profiles_select_builtin(PROFILE_BUILTIN_SN63PB37);
+    app_toggle_profile(host_tick);
+    const profile_status_t *profile = profiles_get_status();
+    float lag = 0.0f;
+    while (running() && (profile->preheating || profile->elapsed_ms < 120000U)) {
+        plant_cycle(&p);
+        float behind = profile->current_target_c_x10 * 0.1f - shown_average();
+        if (!profile->preheating && profile->elapsed_ms >= 60000U && behind > lag)
+            lag = behind;
+    }
+    CHECK(running());
+    return lag;
+}
+
+static void a_tuned_oven_gains_at_a_bend(void)
+{
+    float untuned = corner_lag(false);
+    CHECK(plans > 0U && bends == 0U);
+    float tuned = corner_lag(true);
+    printf("  corner lag %.1f C with the built-in constants, %.1f C tuned, %u plans with two powers\n", untuned, tuned,
+           bends);
+    CHECK(bends > 0U && tuned < untuned - 1.0f);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0); /* Forked cases must not repeat buffered lines. */
@@ -178,5 +220,6 @@ int main(void)
     failed |= test_case("a probe that only bounces is not rising", a_bouncing_probe_is_not_rising);
     failed |= test_case("a rise after a fall counts", a_rise_after_a_fall_counts);
     failed |= test_case("a new run counts its own rise", a_new_run_counts_its_own_rise);
+    failed |= test_case("a tuned oven gains at a bend, an untuned one plans one power", a_tuned_oven_gains_at_a_bend);
     return failed;
 }
