@@ -96,7 +96,9 @@ time, three things change:
 All three hold only while both probes rise: each must have gained 0.5 C within the last 2 s. A probe that is frozen,
 or only flickers, reads as heat going missing, and these changes answer missing heat with more heat. Without both
 rising the climb is planned as any other rise. In the climbs logged on the oven a probe went 2 s without that gain
-once.
+once. The filtered reading goes on rising after a probe freezes, so after a freeze the climb plan runs on for some
+seconds (simulated: 5 s at the median, 10.5 s at most) and adds some heat in that time, a median of 2 C in the runs
+that end hotter (see "What this leaves open").
 
 A hold, a soak or a rise before the climb, a profile whose peak is a held step, plateaus, manual bake, the model itself
 and the supervisor are as before, and nothing about the oven is stored for it. It has run only in simulation.

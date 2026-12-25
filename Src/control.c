@@ -12,7 +12,8 @@
 /* The climb into the peak is planned as one only while both probes rise: one that is frozen, or only flickers, reads
  * as heat going missing, which that plan answers with more. A rise is this much, more than one ADC count of flicker,
  * within so many cycles: 2 s. In the climbs logged on the oven a probe went that long without one only once.
- * Otherwise the climb is planned as any rise, which gives up height at the peak and adds no heat of its own. */
+ * Otherwise the climb is planned as any rise, which gives up height at the peak. The filtered reading goes on rising
+ * after a code freezes, so that is some seconds late (simulated: 5 s at the median, 10.5 s at most). */
 #define CLIMB_RISE_C_X10                     5
 #define CLIMB_RISE_CYCLES                    8U
 /* A profile's clock starts once the elements give this share of what its first rise needs. */
