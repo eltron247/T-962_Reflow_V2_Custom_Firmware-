@@ -70,8 +70,8 @@ step on the error of the two rollouts, skipping the first 4 seconds which no dec
 targets are the hold target, or the profile's curve at those coming times. Up to its peak time (the end of the last
 step at the highest target) the curve is not read past it, and stays at the peak value: planning into the fall after
 the peak would trade height at the peak against it. After the peak time it is not read past the end of heating. While
-the profile clock waits for the oven, the plan still looks ahead along the curve. Ahead of a flattening bend a tuned
-oven chooses two powers instead of one (below).
+the profile clock waits for the oven, the plan still looks ahead along the curve. Ahead of a flattening bend in a
+built-in profile a tuned oven chooses two powers instead of one (below).
 
 Heating ends with the last step that holds or rises (its target is the same as the step before it or higher), and
 never before the peak time. So a lower plateau or a second rise after the peak is heated, and so are the falls on
@@ -83,11 +83,11 @@ peak.
 ### Two powers ahead of a bend
 
 Where a profile is about to rise less steeply, one power held for 8 s is a compromise between the two slopes and the
-oven falls behind. So when the curve's rise drops by more than 0.1 C/s within the 40 s looked ahead, no later than the
-start of the climb into the peak, the plan chooses two powers, one for 4 s and the next until 12 s, by one
+oven falls behind. So when a built-in profile's rise drops by more than 0.1 C/s within the 40 s looked ahead, before
+the start of the climb into the peak, the plan chooses two powers, one for 4 s and the next until 12 s, by one
 least-squares step over three rollouts, and applies the first. It does so only on a tuned oven, one whose stored
 constants differ from the built-in ones, and only while both probes rise as described under the climb. With the
-built-in constants, and everywhere else, the plan is the one-power plan above.
+built-in constants, on a custom profile, and everywhere else, the plan is the one-power plan above.
 
 Simulated on the oven fitted to the logs, with its tuned constants, the most the reading falls behind the setpoint
 around a bend goes, without and with the two powers: SN63PB37 at 90 s from 6.8 to 3.6 C, SAC305 at 100 s from 8.2 to
@@ -405,6 +405,9 @@ No stop can see two probes that both read low, and the run then heats the oven f
 
 ## What this leaves open
 
+- **Healthy custom profiles that peak at 260 C after a steep last step overshoot**: simulated, 1,348 of 43,680
+  soak-then-ramp runs reach 280 C or more, 151 of them without a stop, the same as before the work on the climb into
+  the peak and the two powers ahead of a bend.
 - **A probe that freezes in a profile's climb into its peak is not always stopped.** The model-lost rule counts the
   drift's fall inside a 5 C band of the reading, and where that band lies when the probe freezes decides whether the
   fall is seen in time: a second earlier or later can change the answer, before and after the climb was planned as

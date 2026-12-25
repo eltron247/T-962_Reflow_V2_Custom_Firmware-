@@ -12,7 +12,7 @@
 #define PROFILE_FLASH_VERSION 2U
 /* A preheat is sized by the curve's rise over this much of its start. */
 #define PREHEAT_RISE_MS 30000U
-/* The curve bends to a flatter rise when its rise drops by more than this, 0.001 C/s. */
+/* The curve bends to a flatter rise when its rise drops by more than this, in thousandths of a C/s: 0.1 C/s. */
 #define BEND_DROP_MC_S 100
 
 _Static_assert(PROFILE_CUSTOM_SLOTS * sizeof(profile_t) + 3U * sizeof(uint32_t) ==
@@ -307,6 +307,9 @@ bool profiles_flattens_ahead(void)
     int16_t from_c_x10 = g_status.start_c_x10;
     int32_t before_mc_s = 0;
 
+    /* A custom profile keeps the one-power plan. */
+    if (g_selected == &g_profile)
+        return false;
     for (uint8_t step = 0; step < g_status.step_count; ++step)
     {
         profile_step_t segment = profiles_segment(g_selected, step);

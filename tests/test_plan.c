@@ -174,20 +174,25 @@ static void a_new_run_counts_its_own_rise(void)
 
 /* ---- Two powers ahead of a bend, on a tuned oven only ---- */
 
+/* A millionth off the built-in constants: what AUTO TUNE leaves behind differs from the built-in set, and so little
+ * changes nothing else. */
+static void tune_a_little(void)
+{
+    uint32_t constants[HEAT_CONSTANTS];
+    memcpy(constants, settings_default_heat_model(), sizeof constants);
+    ++constants[0];
+    CHECK(settings_set_heat_model(constants));
+}
+
 /* How far SN63PB37 falls behind its setpoint around 90 s, where its rise flattens from the preheat to the soak. The
- * constants are the built-in ones, or a millionth off them: what AUTO TUNE leaves behind differs from the built-in set,
- * and so little changes nothing else. */
+ * constants are the built-in ones, or a tuned oven's. */
 static float corner_lag(bool tuned)
 {
     plant_t p;
     plant_reset(&p, &OVENS[24], 1.25f, 1.0f);
     app_init();
-    if (tuned) {
-        uint32_t constants[HEAT_CONSTANTS];
-        memcpy(constants, settings_default_heat_model(), sizeof constants);
-        ++constants[0];
-        CHECK(settings_set_heat_model(constants));
-    }
+    if (tuned)
+        tune_a_little();
     profiles_select_builtin(PROFILE_BUILTIN_SN63PB37);
     app_toggle_profile(host_tick);
     const profile_status_t *profile = profiles_get_status();
@@ -212,6 +217,55 @@ static void a_tuned_oven_gains_at_a_bend(void)
     CHECK(bends > 0U && tuned < untuned - 1.0f);
 }
 
+/* SN63PB37's first two steps as a custom profile, then a climb to 220 C: the rise flattens at 90 s. */
+static const profile_step_t CUSTOM_BEND[] = {{1300, 90000}, {1600, 80000}, {2200, 60000}};
+
+static void a_custom_profile_plans_one_power(void)
+{
+    plant_t p;
+    plant_reset(&p, &OVENS[24], 1.25f, 1.0f);
+    app_init();
+    tune_a_little();
+    start_steps(CUSTOM_BEND, 3);
+    while (running() && (profiles_get_status()->preheating || profiles_get_status()->elapsed_ms < 120000U))
+        plant_cycle(&p);
+    CHECK(running());
+    printf("  %u plans, %u of them with two powers\n", plans, bends);
+    CHECK(plans > 0U && bends == 0U);
+}
+
+/* From 55 s of SN63PB37, short of its bend at 90 s, both codes only flicker by a count, which is no rise. The
+ * profile clock waits for the oven there, with the bend ahead. */
+static void probes_not_rising_plan_one_power(void)
+{
+    plant_t p;
+    plant_reset(&p, &OVENS[24], 1.25f, 1.0f);
+    app_init();
+    tune_a_little();
+    host_model_lost_off = 1; /* No oven gives these readings. */
+    profiles_select_builtin(PROFILE_BUILTIN_SN63PB37);
+    app_toggle_profile(host_tick);
+    while (running() && (profiles_get_status()->preheating || profiles_get_status()->elapsed_ms < 55000U))
+        plant_cycle(&p);
+    CHECK(running() && bends > 0U); /* Two powers while they rose. */
+    const int held[2] = {host_adc[0], host_adc[2]};
+    unsigned judged = 0, two = 0;
+    for (unsigned k = 0; running() && k < 200U; ++k) {
+        unsigned before = plans, bends_before = bends;
+        p.code[0] = held[0] + (int)(k & 1U);
+        p.code[1] = held[1] + (int)(k & 1U);
+        plant_cycle(&p);
+        /* The filtered reading goes on rising for some cycles after the codes stop. */
+        if (k >= 48U && plans != before && profiles_flattens_ahead()) {
+            ++judged;
+            two += bends != bends_before;
+        }
+    }
+    CHECK(running());
+    printf("  %u plans with the bend ahead and no rise, %u of them with two powers\n", judged, two);
+    CHECK(judged > 10U && two == 0U);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0); /* Forked cases must not repeat buffered lines. */
@@ -221,5 +275,7 @@ int main(void)
     failed |= test_case("a rise after a fall counts", a_rise_after_a_fall_counts);
     failed |= test_case("a new run counts its own rise", a_new_run_counts_its_own_rise);
     failed |= test_case("a tuned oven gains at a bend, an untuned one plans one power", a_tuned_oven_gains_at_a_bend);
+    failed |= test_case("a custom profile plans one power at a bend", a_custom_profile_plans_one_power);
+    failed |= test_case("probes that are not rising plan one power at a bend", probes_not_rising_plan_one_power);
     return failed;
 }
