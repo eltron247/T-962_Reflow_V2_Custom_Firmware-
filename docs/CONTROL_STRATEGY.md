@@ -63,14 +63,14 @@ unreadable the model runs on its own, uncorrected, and the heater stays off.
 
 ## Choosing the power
 
-Every fourth cycle (once a second), and at once when a run starts or the hold target changes, the planner rolls
-the model forward 40 seconds in 2 second steps, twice: with a trial power and with 0.15 more, held for 8 seconds
-and then the steady power that would hold the last target. One least-squares step on the error of the two
-rollouts, skipping the first 4 seconds which no decision can change, gives the power. The targets are the hold
-target, or the profile's curve at those coming times. Up to its peak time (the end of the last step at the highest
-target) the curve is not read past it, and stays at the peak value: planning into the fall after the peak would
-trade height at the peak against it. After the peak time it is not read past the end of heating. While the profile
-clock waits for the oven, the plan still looks ahead along the curve.
+Every fourth cycle (once a second), and at once when a run starts, the hold target changes or a profile passes its peak
+after a plan for the climb, the planner rolls the model forward 40 seconds in 2 second steps, twice: with a trial power
+and with 0.15 more, held for 8 seconds and then the steady power that would hold the last target. One least-squares
+step on the error of the two rollouts, skipping the first 4 seconds which no decision can change, gives the power. The
+targets are the hold target, or the profile's curve at those coming times. Up to its peak time (the end of the last
+step at the highest target) the curve is not read past it, and stays at the peak value: planning into the fall after
+the peak would trade height at the peak against it. After the peak time it is not read past the end of heating. While
+the profile clock waits for the oven, the plan still looks ahead along the curve.
 
 Heating ends with the last step that holds or rises (its target is the same as the step before it or higher), and
 never before the peak time. So a lower plateau or a second rise after the peak is heated, and so are the falls on
@@ -93,12 +93,14 @@ time, three things change:
   and left out of the steady power assumed after the 8 s move, so that the move supplies it early. This is a bias found
   by trial, not physics.
 
-All three hold only while both probes rise: each must have gained 0.5 C within the last 2 s. A probe that is frozen,
-or only flickers, reads as heat going missing, and these changes answer missing heat with more heat. Without both
-rising the climb is planned as any other rise. In the climbs logged on the oven a probe went 2 s without that gain
-once. The filtered reading goes on rising after a probe freezes, so after a freeze the climb plan runs on for some
-seconds (simulated: 5 s at the median, 10.5 s at most) and adds some heat in that time, a median of 2 C in the runs
-that end hotter (see "What this leaves open").
+All three hold only while both probes rise: each must have given a new high, 0.5 C over the last one, within the last
+2 s. A probe that is frozen, or only bounces, reads as heat going missing, and these changes answer missing heat with
+more heat; one that bounces comes back to the same high, which is no rise. The highs are counted afresh after a fall
+of 3 C, and at the start of a run or a resume. Without both rising the climb is planned as any other rise. Replayed on
+the climbs logged on the oven, at one reading a second, no probe went 2 s without a new high. The filtered reading goes
+on rising after a probe freezes, so after a freeze the climb plan runs on for some seconds (simulated: 5 s at the
+median, 10.5 s at most) and adds some heat in that time, a median of 2 C in the runs that end hotter (see "What this
+leaves open").
 
 A hold, a soak or a rise before the climb, a profile whose peak is a held step, plateaus, manual bake, the model itself
 and the supervisor are as before, and nothing about the oven is stored for it. It has run only in simulation.

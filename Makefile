@@ -58,6 +58,8 @@ build/host/test_freeze_check: private HOST_TEST_FLAGS = -DFREEZE_CHECK
 build/host/test_settings: private HOST_LDFLAGS += -Wl,--wrap=profiles_marked_untested
 # Includes ui.c, to see which screen and cursor is up.
 build/host/test_heat_starts: private HOST_SOURCES := $(filter-out Src/ui.c,$(HOST_SOURCES))
+# Watches what each plan is asked for.
+build/host/test_plan: private HOST_LDFLAGS += -Wl,--wrap=heat_model_plan
 build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall $(HOST_TEST_FLAGS) -Itests/host -IInc $< $(HOST_SOURCES) tests/host/hal_stub.c $(HOST_LDFLAGS) -lm -o $@

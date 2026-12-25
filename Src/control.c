@@ -9,12 +9,16 @@
 #define CONTROL_DEFAULT_DEADBAND_C_X10      50
 #define CONTROL_DEFAULT_COOL_MARGIN_C_X10  100
 #define CONTROL_PLAN_CYCLES                  4U /* Plan once a second. */
-/* The climb into the peak is planned as one only while both probes rise: one that is frozen, or only flickers, reads
- * as heat going missing, which that plan answers with more. A rise is this much, more than one ADC count of flicker,
- * within so many cycles: 2 s. In the climbs logged on the oven a probe went that long without one only once.
- * Otherwise the climb is planned as any rise, which gives up height at the peak. The filtered reading goes on rising
- * after a code freezes, so that is some seconds late (simulated: 5 s at the median, 10.5 s at most). */
+/* The climb into the peak is planned as one only while both probes rise: one that is frozen, or only bounces, reads
+ * as heat going missing, which that plan answers with more. A rise is a new high, this much over the last one, within
+ * so many cycles: 2 s. A reading that bounces comes back to the same high, which is no rise. The highs are counted
+ * afresh from the reading after a fall of CLIMB_FALL_C_X10, five times the 0.6 C bounce that kept the gate open when
+ * a rise was counted from the low, and at the start of a run or a resume. Replayed on the climbs logged on the oven,
+ * at one reading a second, no probe went 2 s without a new high. Otherwise the climb is planned as any rise, which
+ * gives up height at the peak. The filtered reading goes on rising after a code freezes, so that is some seconds late
+ * (simulated: 5 s at the median, 10.5 s at most). */
 #define CLIMB_RISE_C_X10                     5
+#define CLIMB_FALL_C_X10                    30
 #define CLIMB_RISE_CYCLES                    8U
 /* A profile's clock starts once the elements give this share of what its first rise needs. */
 #define CONTROL_PREHEAT_SHARE              0.8f
@@ -32,7 +36,8 @@ static bool g_heat_applied, g_fan_applied;
 static float g_power;
 static int16_t g_planned_target_c_x10;
 static uint8_t g_plan_in; /* Cycles until the next plan. */
-static int16_t g_rise_from_c_x10[2]; /* Each probe's lowest since it last rose. */
+static bool g_climb_planned; /* The last plan was one for the climb into the peak. */
+static int16_t g_rise_from_c_x10[2]; /* Each probe's high at its last rise, or its reading since a fall. */
 static uint8_t g_since_rise[2];      /* Cycles, no higher than CLIMB_RISE_CYCLES. */
 
 static void control_load_model(void)
@@ -53,6 +58,16 @@ static void control_load_model(void)
     heat_model_configure(&model.constants);
 }
 
+/* No probe is rising until it has given a new high from where it is now. */
+static void control_forget_rise(void)
+{
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        g_rise_from_c_x10[i] = INT16_MAX;
+        g_since_rise[i] = CLIMB_RISE_CYCLES;
+    }
+}
+
 static void control_watch_rise(int16_t left_c_x10, int16_t right_c_x10)
 {
     const int16_t side[2] = {left_c_x10, right_c_x10};
@@ -65,7 +80,7 @@ static void control_watch_rise(int16_t left_c_x10, int16_t right_c_x10)
             g_since_rise[i] = 0U;
             continue;
         }
-        if (side[i] < g_rise_from_c_x10[i])
+        if (side[i] <= g_rise_from_c_x10[i] - CLIMB_FALL_C_X10)
             g_rise_from_c_x10[i] = side[i];
         if (g_since_rise[i] < CLIMB_RISE_CYCLES)
             ++g_since_rise[i];
@@ -89,7 +104,9 @@ static void control_heat(bool allowed, const profile_status_t *profile, int16_t 
         g_power = 1.0f;
         g_plan_in = 1U; /* The first plan follows at once when the clock starts. */
     }
-    else if (g_plan_in == 0U || (!profile->active && g_control.target_c_x10 != g_planned_target_c_x10))
+    /* A plan made for the climb is not held past it: its power would start a pulse after the peak. */
+    else if (g_plan_in == 0U || (!profile->active && g_control.target_c_x10 != g_planned_target_c_x10) ||
+             (g_climb_planned && profiles_coast_cap_c_x10() == 0))
     {
         int16_t targets[HEAT_PLAN_POINTS];
         bool rising = g_since_rise[0] < CLIMB_RISE_CYCLES && g_since_rise[1] < CLIMB_RISE_CYCLES;
@@ -103,6 +120,7 @@ static void control_heat(bool allowed, const profile_status_t *profile, int16_t 
                 : profile->active ? profiles_curve_ahead_c_x10(ahead_ms) : g_control.target_c_x10;
         }
         g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets, cap);
+        g_climb_planned = cap != 0;
         g_planned_target_c_x10 = g_control.target_c_x10;
         g_plan_in = CONTROL_PLAN_CYCLES;
     }
@@ -134,11 +152,7 @@ void control_init(void)
     g_tuning = false;
     g_fan_overshoot_latch = 0U;
     g_model_seeded = false;
-    for (unsigned i = 0U; i < 2U; ++i)
-    {
-        g_rise_from_c_x10[i] = INT16_MAX;
-        g_since_rise[i] = CLIMB_RISE_CYCLES;
-    }
+    control_forget_rise();
     g_heat_applied = g_fan_applied = false;
     memset(g_model_constants, 0xff, sizeof g_model_constants);
     control_load_model();
@@ -163,6 +177,8 @@ void control_set_enabled(uint8_t enabled)
 {
     g_control.enabled = (enabled != 0U) ? 1U : 0U;
     g_tuning = false;
+    if (g_control.enabled != 0U)
+        control_forget_rise();
     /* A stop, pause or restart ends the run's planning, even between two control cycles. */
     if (g_control.enabled == 0U)
     {
