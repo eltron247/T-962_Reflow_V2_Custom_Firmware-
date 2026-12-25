@@ -10,6 +10,7 @@
 - The five built-in profiles are no longer marked UNTESTED: each ran start to end with no stop on one T-962 V2 on
   2026-12-24. No solder paste is qualified and no board temperature was measured.
 - SETUP's gain and offset rows show that probe's temperature below the list as TEMP.
+- A profile's result screen keeps showing the oven's temperature (ACT) as it cools.
 - Heater model constants stored with the settings; `model` serial command; `tools/fit_heat_model.py`.
 - Profiles that start cold preheat the elements first (at most 30 s) before their clock starts.
 - `tune` serial command: a run that measures the oven and saves its heater model constants.

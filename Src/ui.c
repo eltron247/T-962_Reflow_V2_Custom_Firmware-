@@ -1253,6 +1253,13 @@ static void UI_SideValue(uint8_t page, bool valid, int value)
   LCD_BufferWriteString(g_ui.lcd_back, UI_SIDE_X + 1U, page, line);
 }
 
+/* ACT in the side column, in the same place on the run and result screens. */
+static void UI_SideActual(bool fahrenheit, bool valid, int value)
+{
+  LCD_Small(UI_SIDE_X, 17U, fahrenheit ? "ACT F" : "ACT C", false);
+  UI_SideValue(3U, valid, value);
+}
+
 static void UI_DrawRunPage(const app_status_t *status)
 {
   const app_run_trace_t *trace = app_get_run_trace();
@@ -1279,10 +1286,9 @@ static void UI_DrawRunPage(const app_status_t *status)
   char tiny[12];
   LCD_Small(UI_SIDE_X, 1U, fahrenheit ? "SET F" : "SET C", false);
   UI_SideValue(1U, true, UI_WholeDisplayTemp(trace->live_latest.aim_c_x10, fahrenheit));
-  LCD_Small(UI_SIDE_X, 17U, fahrenheit ? "ACT F" : "ACT C", false);
   bool measured = trace->live_latest.measured_c_x10 != INT16_MIN;
-  UI_SideValue(3U, measured,
-               measured ? UI_WholeDisplayTemp(trace->live_latest.measured_c_x10, fahrenheit) : 0);
+  UI_SideActual(fahrenheit, measured,
+                measured ? UI_WholeDisplayTemp(trace->live_latest.measured_c_x10, fahrenheit) : 0);
   uint32_t seconds = (trace->nominal_duration_ms - trace->live_profile_ms + 999U) / 1000U;
   if (seconds > 5999U)
     seconds = 5999U; /* 99:59 fills the column; the longest profile is 80 minutes. */
@@ -1331,6 +1337,9 @@ static void UI_DrawResultPage(const app_status_t *status)
            UI_WholeDisplayTemp(trace->melting_c_x10, fahrenheit), unit,
            (unsigned long)(trace->above_melt_ms / 1000U));
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 0U, line);
+  /* The oven now, as it cools: the trace ended with the run. The value is already in display units. */
+  UI_SideActual(fahrenheit, (status->fault_bits & (FAULT_LEFT_SENSOR | FAULT_RIGHT_SENSOR | FAULT_CJ_SENSOR)) == 0U,
+                UI_WholeDisplayTemp(status->control_temp_display_x10, false));
   UI_DrawBox(49U, 15U, true, "OK", "MENU");
 }
 

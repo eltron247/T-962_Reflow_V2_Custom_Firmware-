@@ -325,6 +325,73 @@ static void cursor_leaves_run_after_power_on_and_results(void)
     release(DOWN_Pin);
 }
 
+/* The result screen's side column: ACT and its unit where the run screen has them, the value under it, and the OK
+ * MENU box whole. */
+static bool result_shows(const char *unit, const char *value)
+{
+    return lcd_text(0, 0, "PK", false) && small_text(109, 17, unit, false) && lcd_text(3, 110, value, false) &&
+           side_box(49, 63, true);
+}
+
+/* Cycles until the screen shows this, the readings' filter having to catch up. */
+static void until_result_shows(const char *unit, const char *value)
+{
+    for (unsigned i = 0; !result_shows(unit, value); ++i) {
+        if (i >= 200U) /* Stops a hang: the simulated clock runs on whether or not the screen ever comes to it. */
+            fprintf(stderr, "waiting for the result screen to show %s \"%s\"\n", unit, value);
+        CHECK(i < 200U && supervisor_stop()->cause == STOP_NONE);
+        cycles(1U);
+    }
+}
+
+/* The graph's columns, without the name row. */
+static void copy_graph(uint8_t graph[7][107])
+{
+    for (unsigned page = 1; page < 8U; ++page)
+        memcpy(graph[page - 1U], host_lcd[page], 107U);
+}
+
+static void the_result_screen_follows_the_oven(void)
+{
+    static uint8_t before[7][107], after[7][107];
+    boot();
+    short_first_slot();
+    readings(1380);
+    cycles(8U);
+    choose(PROFILE_BUILTIN_COUNT);
+    cycles(2U);
+    tap(OK_START_Pin);
+    for (unsigned i = 0; active(); ++i) {
+        CHECK(i < 1000U);
+        cycles(1U);
+    }
+    CHECK(profiles_get_status()->completed);
+    until_result_shows("ACT C", "138");
+    copy_graph(before);
+    readings(900);
+    until_result_shows("ACT C", " 90");
+    readings(450);
+    until_result_shows("ACT C", " 45");
+    copy_graph(after);
+    CHECK_BYTES(after, before, sizeof before);
+
+    /* One sample that cannot be read, of either probe or of the cold junction. */
+    static const unsigned channels[] = {0U, 2U, 6U};
+    for (unsigned i = 0; i < 3U; ++i) {
+        host_adc_fail[channels[i]] = 1;
+        cycles(1U);
+        CHECK(supervisor_stop()->cause == STOP_NONE && result_shows("ACT C", " --"));
+        host_adc_fail[channels[i]] = 0;
+        until_result_shows("ACT C", " 45");
+    }
+
+    settings_set_display_units_f(1);
+    app_refresh_settings_display();
+    until_result_shows("ACT F", "113");
+    readings(300);
+    until_result_shows("ACT F", " 86");
+}
+
 static void cursor_leaves_run_after_abort(void)
 {
     boot();
@@ -805,6 +872,8 @@ int main(void)
                         a_key_held_while_choosing_does_not_move_the_cursor);
     failed |= test_case("the cursor is on SELECT PROFILE after power-on and a result screen",
                         cursor_leaves_run_after_power_on_and_results);
+    failed |= test_case("the result screen keeps showing the oven's temperature as it cools",
+                        the_result_screen_follows_the_oven);
     failed |= test_case("the cursor is on SELECT PROFILE after ABORT", cursor_leaves_run_after_abort);
     failed |= test_case("the cursor is on SELECT PROFILE after a latched stop",
                         cursor_leaves_run_after_a_latched_stop);
