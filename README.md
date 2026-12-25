@@ -21,7 +21,8 @@ firmware; see NOTICE and LICENSE.
   sides read more than 60 C apart for three samples in a row (but see below); a sensor or the cold junction fails;
   the oven cannot follow the profile; or a run lasts too long. A run also stops when neither probe's raw reading changes at all for
   90 seconds or through 15 seconds of heat (PROBE), and when the readings stop answering to the heat given
-  (NO RISE).
+  (NO RISE). In a profile it also stops (PROBE, with the side) when one probe's raw reading stands still while the
+  setpoint climbs 10 C and the other side rises 5 C.
   At the last highest point, a profile stops with CANNOT FOLLOW if the oven average is more than 40 C below the
   peak. If both probes are unavailable at that point, heat stays off and the profile waits for a valid reading
   before it can complete. Persistent probe failure displays SENSOR FAULT and logs `# stop PROBE`.

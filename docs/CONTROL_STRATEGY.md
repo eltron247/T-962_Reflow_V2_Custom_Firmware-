@@ -280,8 +280,8 @@ counted from its reading at rest. Nothing is fitted or set from them.
 
 ## Stops that go with it
 
-The supervisor alone turns the heater on, and keeps every stop it had. Two were added, because pulsed heat rarely
-runs for the unbroken minute that its "not heating" rule needs:
+The supervisor alone turns the heater on, and keeps every stop it had. Three were added, the first two because
+pulsed heat rarely runs for the unbroken minute that its "not heating" rule needs:
 
 - **Readings frozen.** During a run, if neither probe's raw ADC code has changed at all for 90 seconds, or while
   15 seconds of heat were given, it stops with `PROBE BOTH`. This uses no model and no stored constant. A single
@@ -294,6 +294,10 @@ runs for the unbroken minute that its "not heating" rule needs:
   and the right one first moved 8 s after heat on.
 - **Model lost.** While the reading stays within 5 C, the drift falling by more than 0.35 C/s from its highest
   means the heat given is not showing up. It stops with `NO_RISE`.
+- **One probe standing still in a climb.** In a profile run, a side whose raw code has not changed while the setpoint
+  climbed 10 C and the other side rose 5 C stops it with `PROBE` and that side's name. The two rises are in degrees,
+  not time, and a fall of the setpoint starts them again. A code that flickers is not seen, a side at code 0 (the
+  amplifier's floor) is left out, and a freeze with under 10 C of climb left is not caught.
 
 ## Simulated results
 
@@ -404,22 +408,22 @@ No stop can see two probes that both read low, and the run then heats the oven f
 - **A probe that freezes in a profile's climb into its peak is not always stopped.** The model-lost rule counts the
   drift's fall inside a 5 C band of the reading, and where that band lies when the probe freezes decides whether the
   fall is seen in time: a second earlier or later can change the answer, before and after the climb was planned as
-  above. Simulated: every built-in, 26 ovens, three line voltages, both probes or one freezing, exactly or with one
-  count of flicker, at five moments around the climb, 23,208 runs. **With the probe on the side that gets more heat
-  frozen alone, that side reached 327 C**, with the planner before and with this one (840 and 851 runs at 280 C or
-  more; with both probes frozen, or the other one, none in either). Against the planner before, on the same run, 1,500 runs
-  end more than 5 C hotter, mostly by the height the climb now reaches: a run with nothing wrong is up to 9 C hotter.
-  73 end more than 5 C hotter than that gain explains, 18 of them not stopped where the planner before stopped; the
-  worst is a run stopped at 206 C that now reaches 306 C. The planner before, with every freeze moved by 1 s, differs
-  from itself in the same way by more (313 runs over 5 C hotter).
+  above. The stop for one probe standing still catches the side that gets more heat when its code is frozen exactly,
+  but not when it flickers. Simulated: every built-in, 26 ovens, three line voltages, the freeze at five moments around
+  the climb, 3,868 runs a case. **With the probe on the side that gets more heat frozen but flickering by one count,
+  that side still reaches 327 C** (123 runs at 300 C or more). Frozen exactly it reaches 252 C (327 C and 122 such runs
+  without that stop); with the other side frozen 250 C, and with both 260 C. The planner before the climb changes
+  reached the same 327 C. Against it, before the one-probe stop was added, 1,500 of 23,208 runs ended more than 5 C
+  hotter, mostly by the height the climb now reaches: a run with nothing wrong is up to 9 C hotter. 73 ended more than
+  5 C hotter than that gain explains. The planner before, with every freeze moved by 1 s, differs from itself in the
+  same way by more (313 runs over 5 C hotter).
 - **The two powers ahead of a bend change which freezes are caught.** They run only while both probes rise, but they
   change what the oven and the model are doing when a probe freezes later. Simulated against the one-power plan on the
-  same run. In the 23,208 runs above, 55 end more than 5 C hotter, by 33 C at most, and the hottest is 327 C under
-  both; moving every freeze by 1 s under the one-power plan makes 351 end more than 5 C hotter, by up to 105 C. With
-  freezes in the 45 s before a bend (37,392 runs, both probes or one), 216 end more than 5 C hotter, by 98 C at most,
-  and 469 reach 280 C against 430; the hottest is 322 C under both. The 1 s shift there makes 894 end more than 5 C
-  hotter, by up to 108 C, and 469 reach 280 C.
-
+  same run, both before the one-probe stop was added. In the 23,208 runs above, 55 end more than 5 C hotter, by 33 C
+  at most, and the hottest is 327 C under both; moving every freeze by 1 s under the one-power plan makes 351 end more
+  than 5 C hotter, by up to 105 C. With freezes in the 45 s before a bend (37,392 runs, both probes or one), 216 end
+  more than 5 C hotter, by 98 C at most, and 469 reach 280 C against 430; the hottest is 322 C under both. The 1 s
+  shift there makes 894 end more than 5 C hotter, by up to 108 C, and 469 reach 280 C.
 - **Both probes frozen at once on a 230 C hold can pass 280 C** before the stop: the chamber reached 292 to 299 C
   in the worst simulated cases. Up to a 200 C target every simulated freeze with unchanging codes stayed under
   280 C.
