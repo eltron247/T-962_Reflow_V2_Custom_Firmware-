@@ -313,7 +313,7 @@ bool profiles_flattens_ahead(void)
         int32_t rise_mc_s = (segment.target_c_x10 - from_c_x10) * 100000 / (int32_t)segment.duration_ms;
 
         if (at_ms > g_status.elapsed_ms && at_ms - g_status.elapsed_ms <= HEAT_PLAN_POINTS * HEAT_PLAN_STEP_MS &&
-            at_ms <= g_climb_ms && rise_mc_s >= 0 && before_mc_s - rise_mc_s > BEND_DROP_MC_S)
+            at_ms < g_climb_ms && rise_mc_s >= 0 && before_mc_s - rise_mc_s > BEND_DROP_MC_S)
             return true;
         at_ms += segment.duration_ms;
         from_c_x10 = segment.target_c_x10;

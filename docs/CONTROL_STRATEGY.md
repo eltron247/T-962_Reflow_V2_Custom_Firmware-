@@ -93,13 +93,7 @@ Simulated on the oven fitted to the logs, with its tuned constants, the most the
 around a bend goes, without and with the two powers: SN63PB37 at 90 s from 6.8 to 3.6 C, SAC305 at 100 s from 8.2 to
 4.8, LOWTEMP SNBI at 90 s from 3.6 to 1.8, at 180 s from 2.8 to 1.2 and at 210 s from 2.8 to 1.3. Tops move by 0.1 C at
 most. After a corner LOWTEMP SNBI now runs up to 2.3 C over the curve, against 1.8. The RAMPs have no such bend. It has
-run only in simulation, and the three-rollout plan's cost on the Cortex-M3 has not been counted.
-
-A held peak is such a bend too, and there the two powers cost stops on an oven whose sides differ much. Simulated with
-each oven's own constants on a custom profile, 200 C reached in 150 s and held, then 150 C: 44 of 936 runs that
-completed with one power now stop before the peak, 28 with DISAGREE and 16 with ABOVE TARGET, all with one side given
-1.40 times the heat of the other, and 16 more that stopped with ABOVE TARGET now stop with DISAGREE. No built-in has
-such a corner.
+run only in simulation.
 
 ### The climb into the peak
 
@@ -127,10 +121,10 @@ leaves open").
 A hold, a soak or a rise before the climb, a profile whose peak is a held step, plateaus, manual bake, the model itself
 and the supervisor are as before, and nothing about the oven is stored for it. It has run only in simulation.
 
-A plan costs about 29,000 instructions on the Cortex-M3, counted under qemu. The same arithmetic with a division
-where each reciprocal now stands took 51,000. In the climb the coast check adds up to two rollouts of up to 150 steps,
-against the plan's two of 20: at worst about 250,000 instructions for one plan a second, roughly 45 ms of a 250 ms
-cycle at 8 MHz. That is estimated from the counts above, not counted or timed.
+Counted under qemu, on the Cortex-M3 build: a plan costs at most about 51,000 instructions, or 82,000 with the second
+power ahead of a bend. In the climb the coast check adds up to two rollouts of up to 150 steps each, and the worst plan
+seen in 6,000 states was 375,000 instructions: at 1.2 to 1.5 cycles an instruction, assumed, 56 to 70 ms at 8 MHz, once
+a second in a 250 ms cycle. Nothing has been timed on the chip.
 
 ## The heater periods
 
