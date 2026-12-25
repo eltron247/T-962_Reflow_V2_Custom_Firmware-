@@ -223,9 +223,9 @@ earlier LOWTEMP built-in peaked at 180 C.
 ## What would lift the 215 C cap
 
 A thermocouple on a real board, logged against both oven sensors through a run with the capped curve. That gives the
-difference between board and sensors near the peak, and how it varies across the drawer. A thermocouple on a
-sacrificial board will be in every bench run, and its readings are that measurement. When they come, the cap and the
-setpoints go back to the project owner with the numbers. No curve changes before that.
+difference between board and sensors near the peak, and how it varies across the drawer. The bench runs of
+2026-12-24 had no thermocouple and no solder on the board, so that measurement is still to be made. When it is, the
+cap and the setpoints go back to the project owner with the numbers. No curve changes before that.
 
 ## What was left out
 
@@ -308,8 +308,8 @@ These compare the five curves above with the five they replace, under the same c
 simulations**: ovens fitted to one heated run of a real oven, with no board in them. They say how the control
 follows each curve, not what a board reaches.
 
-**All stop counts here, in every table, are provisional** until bench runs (the 75 C hold and the tuning run) measure
-the real oven's side ratio, the right side's heat over the left's.
+**All stop counts here, in every table, are from simulation.** One oven has run on the bench (a 75 C hold, a tuning
+run and the five built-ins, with no stop), which does not say how often other ovens stop.
 
 Every run in the first two tables starts from a cold oven. For an oven still warm from the last run, see "Started on
 a warm oven" below; "What this leaves open" in docs/CONTROL_STRATEGY.md has other restarts.

@@ -262,8 +262,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 - The temperature shown is at the air sensors, not on the board.
 - The serial pins, PA9 (TX) and PA10 (RX), work on one T-962 V2 board (connector P9). Measure the connector's voltage
   and isolation before connecting anything to yours.
-- Not checked on hardware: the heater output while the controller is in reset, the watchdog, flash writing and its
-  timing, the sensors and calibration.
+- Not checked on hardware: the heater output while the controller is in reset, how long a flash write takes, and
+  how accurate the sensors and calibration are.
 - The model-based heat control has run on one T-962 V2 only: with its preheat in the five built-in runs of
   2026-12-24. The tuning run has run on that oven too.
 - The files under docs/, except CONTROL_STRATEGY.md and PROFILES.md, describe the original firmware and have not
