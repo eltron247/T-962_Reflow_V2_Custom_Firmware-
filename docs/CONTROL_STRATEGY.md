@@ -10,7 +10,8 @@ heat takes to reach the sensor. The idea of a run that heats the machine to meas
 and Kalico's model-predictive autotune. No code of theirs was read or copied; the model and everything here were
 worked out for this oven. Those projects are under the GPL.
 
-Temperature measurement is not part of this. Conversions, offsets, gains and the sensor filter are unchanged.
+Temperature measurement is not part of this. Conversions, gains and the sensor filter are unchanged; a tuning run
+that saves may also set the two offsets ("Offsets and fan", below).
 
 ## What the model is
 
@@ -213,6 +214,10 @@ The result shows on the AUTO TUNE page and goes to the serial port:
 
     # tune old model element ... probe ... rate ... loss ... convected ...
     # tune new model element ... probe ... rate ... loss ... convected ...
+    # tune offset left 0.0 kept: at zero floor
+    # tune offset right 0.0 now -11.2 C
+    # tune offsets assume the oven was switched off for at least 2 hours before this switch-on
+    # tune cooling: fan 100 %, fall 0.85 C/s, sides up to 38.0 C apart
     # tune saved, fit error 0.64 C
     # ok
 
@@ -226,9 +231,32 @@ tune.
 A saved constant can sit at an end of its range, where the run does not tell it apart from the others: in 52 of the
 78 simulated runs at least one did (element lag 18 times, probe lag 21, convected share 24).
 
-To see more than the five constants, such as how the two sides differ and how fast the fan cools, log the run and
-give the log to `tools/fit_heat_model.py` (below), which fits each side. The log must start with at least 5 s of
-standby rows before `tune` is sent. The firmware was to report the sides itself, but there was no room for it.
+To see how the two sides' constants differ, log the run and give the log to `tools/fit_heat_model.py` (below), which
+fits each side. The log must start with at least 5 s of standby rows before `tune` is sent.
+
+### Offsets and fan
+
+After a power-on reset the first 60 s (240 control cycles) are watched. The first 8 s (32 cycles) are left for the
+input to settle, and only heat counts in them. A side can be measured if, over the rest of the 60 s, no heat came,
+every reading of it and of the cold junction was valid, the junction was at most 35 C and stayed within 1.0 C, and
+what the side read over the junction was never at the input's zero floor and stayed within 0.5 C. It then has to stay
+within 1.0 C of its mean until the heater first comes on. A tune started within the 60 s waits for their end, unless
+both sides have already failed.
+
+A side's new offset is junction - reading x gain, from the means. It is saved at the end of the tune, with the five
+constants and in the same write: both offsets and constants change, or none does. A side that failed a check, or
+would need more than 20 C either way, keeps its offset. The run and the fit use readings above those at the run's own
+start, so the offsets do not enter the fit. No run is active at the save. If the save moves the average reading, the
+heater model starts again from the new one, or a run begun at once would take the jump for heat going missing. Saving a
+probe offset or gain while the fit runs drops the fit, and the value saved by hand stays.
+
+The measurement holds only if the oven was switched off, with no run, for at least 2 hours before the switch-on. One
+hour after a run the chamber was still about 4 C warm, and a chamber or board that is warm but hardly moving passes
+every check. The 40 C refusal is judged with the offsets in use before the run.
+
+The report's offset lines say what became of each side, followed by the 2-hour condition when a side was replaced.
+The cooling line gives the average's fall rate over the fan stage and the widest gap between the two sides, each
+counted from its reading at rest. Nothing is fitted or set from them.
 
 ## Stops that go with it
 
