@@ -935,9 +935,10 @@ static void frozen_in_the_window(void)
     for (unsigned k = 0; profiles_get_status()->active; ++k) {
         CHECK(k < 4000U);
         const app_temps_t *t = &app_get_status()->temps;
-        if (fault == SOUND && was && !fan_pin() &&
+        /* The first such stop of the fan with no alert yet. The profile reaches its peak, so the sides are already
+         * apart at an earlier one. */
+        if (fault == SOUND && was && !fan_pin() && !supervisor_sides_apart() &&
             t->right_uncalibrated_c_x10 - t->left_uncalibrated_c_x10 >= 570) {
-            CHECK(!supervisor_sides_apart());
             fault = DEAD;
             held = (uint16_t)host_adc[fault_side * 2U];
         }

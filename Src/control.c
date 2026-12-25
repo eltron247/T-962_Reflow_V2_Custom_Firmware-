@@ -66,9 +66,10 @@ static void control_heat(bool allowed, const profile_status_t *profile, int16_t 
         int16_t targets[HEAT_PLAN_POINTS];
 
         for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
-            targets[i] = profile->active ? profiles_curve_ahead_c_x10((i + 1U) * HEAT_PLAN_STEP_MS)
+            targets[i] = profile->active ? profiles_plan_ahead_c_x10((i + 1U) * HEAT_PLAN_STEP_MS)
                                          : g_control.target_c_x10;
-        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets);
+        g_power = heat_model_plan((float)cj_c_x10 * 0.1f, targets,
+                                  profile->active ? profiles_coast_cap_c_x10() : 0);
         g_planned_target_c_x10 = g_control.target_c_x10;
         g_plan_in = CONTROL_PLAN_CYCLES;
     }

@@ -323,41 +323,44 @@ stop; the hot side maximum covers all runs. All in C.
 
 | Constants | Curve | Stops of 234 (causes) | Peak error median / min / max | Lag median / max | Hot side median / max |
 | --- | --- | --- | --- | --- | --- |
-| built-in | old SN63PB37 | 50 (3 no rise, 35 disagree, 12 cannot follow) | -9.1 / -30.0 / +0.6 | 15.4 / 36.6 | 11.5 / 33.6 |
-| built-in | SN63PB37 | 50 (8 no rise, 42 disagree) | -5.9 / -31.7 / +0.1 | 9.0 / 32.7 | 13.9 / 31.3 |
-| built-in | old SN60PB40 | 70 (3, 55, 12) | -8.6 / -29.3 / +0.4 | 13.6 / 34.6 | 11.1 / 31.7 |
-| built-in | SN63PB37 RAMP | 46 (43 disagree, 3 cannot follow) | -6.4 / -29.9 / +0.1 | 9.5 / 32.2 | 13.2 / 29.7 |
-| built-in | old SAC305 | 77 (3 no rise, 65 disagree, 9 cannot follow) | -7.4 / -36.2 / +1.2 | 11.8 / 39.5 | 11.8 / 32.2 |
-| built-in | SAC305 | **78** (9 no rise, 69 disagree) | -5.6 / -36.6 / -0.2 | 10.0 / 37.3 | 12.6 / 28.6 |
-| built-in | old LOWTEMP | 5 (no rise) | -5.1 / -20.7 / +1.1 | 8.1 / 22.7 | 14.1 / 34.1 |
-| built-in | LOWTEMP SNBI | 4 (no rise) | -4.5 / -10.4 / -0.6 | 7.1 / 12.1 | 13.2 / 29.6 |
-| built-in | old NC191AX50 | 80 (8 no rise, 72 disagree) | -3.9 / -36.3 / -0.5 | 15.3 / 37.1 | 13.9 / 24.2 |
-| built-in | SAC305 RAMP | 74 (1 no rise, 70 disagree, 3 cannot follow) | -6.3 / -36.2 / +0.6 | 9.2 / 38.0 | 12.9 / 28.2 |
-| own | old SN63PB37 | 58 (49 disagree, 9 cannot follow) | -4.9 / -34.9 / -0.5 | 12.8 / 39.4 | 13.9 / 32.1 |
-| own | SN63PB37 | **66** (disagree) | -2.7 / -30.1 / -0.3 | 6.0 / 30.9 | 15.4 / 30.9 |
-| own | old SN60PB40 | 68 (61, 7) | -4.4 / -37.2 / -0.5 | 10.4 / 40.0 | 13.9 / 29.9 |
-| own | SN63PB37 RAMP | 67 (disagree) | -2.8 / -37.4 / -0.3 | 5.8 / 38.8 | 15.6 / 29.1 |
-| own | old SAC305 | 75 (67 disagree, 8 cannot follow) | -3.8 / -37.7 / +0.6 | 8.2 / 40.0 | 14.0 / 30.0 |
-| own | SAC305 | 72 (disagree) | -2.8 / -34.7 / -0.7 | 6.4 / 35.3 | 15.0 / 27.1 |
-| own | old LOWTEMP | 0 | -2.4 / -20.0 / 0.0 | 5.4 / 21.9 | 17.0 / 32.3 |
-| own | LOWTEMP SNBI | 0 | -2.3 / -8.8 / -0.9 | 4.7 / 11.2 | 15.3 / 28.4 |
-| own | old NC191AX50 | 74 (disagree) | -1.7 / -35.3 / -0.1 | 15.3 / 35.9 | 15.1 / 24.5 |
-| own | SAC305 RAMP | **75** (72 disagree, 3 cannot follow) | -2.8 / -35.5 / -0.2 | 5.9 / 37.2 | 15.5 / 27.7 |
+| built-in | old SN63PB37 | 56 (3 no rise, 50 disagree, 3 cannot follow) | -4.8 / -36.9 / +3.0 | 12.3 / 39.7 | 13.7 / 35.8 |
+| built-in | SN63PB37 | **75** (8 no rise, 67 disagree) | -1.7 / -30.8 / +2.6 | 8.9 / 31.7 | 17.3 / 33.1 |
+| built-in | old SN60PB40 | 70 (3 no rise, 62 disagree, 5 cannot follow) | -3.9 / -37.3 / +3.5 | 10.4 / 39.6 | 15.2 / 36.1 |
+| built-in | SN63PB37 RAMP | 65 (disagree) | -2.2 / -37.2 / +2.4 | 6.7 / 38.5 | 16.4 / 30.8 |
+| built-in | old SAC305 | 74 (3 no rise, 68 disagree, 3 cannot follow) | -2.9 / -37.5 / +3.7 | 9.0 / 39.7 | 16.0 / 36.5 |
+| built-in | SAC305 | **79** (9 no rise, 70 disagree) | -1.7 / -35.7 / +2.7 | 10.0 / 36.2 | 17.8 / 32.8 |
+| built-in | old LOWTEMP | 8 (1 above target, 7 no rise) | -1.3 / -16.8 / +2.9 | 6.6 / 18.7 | 18.4 / 36.9 |
+| built-in | LOWTEMP SNBI | 6 (no rise) | -1.2 / -5.6 / +1.3 | 5.1 / 7.8 | 17.0 / 32.7 |
+| built-in | old NC191AX50 | 80 (9 no rise, 71 disagree) | -0.3 / -36.3 / +2.0 | 15.3 / 37.1 | 17.7 / 27.4 |
+| built-in | SAC305 RAMP | 76 (1 no rise, 72 disagree, 3 cannot follow) | -2.2 / -34.6 / +2.6 | 6.4 / 36.3 | 16.9 / 31.7 |
+| own | old SN63PB37 | 65 (56 disagree, 9 cannot follow) | -3.2 / -33.7 / +0.6 | 11.7 / 38.0 | 16.4 / 36.4 |
+| own | SN63PB37 | **72** (disagree) | -0.1 / -30.1 / +1.9 | 5.8 / 31.0 | 18.6 / 33.4 |
+| own | old SN60PB40 | 69 (61 disagree, 8 cannot follow) | -2.3 / -37.1 / +2.0 | 8.9 / 40.0 | 17.1 / 33.8 |
+| own | SN63PB37 RAMP | **72** (disagree) | -0.2 / -35.9 / +2.2 | 5.6 / 37.1 | 18.9 / 30.5 |
+| own | old SAC305 | 76 (67 disagree, 9 cannot follow) | -0.7 / -34.5 / +2.4 | 7.4 / 37.5 | 18.2 / 33.1 |
+| own | SAC305 | 72 (disagree) | -0.2 / -33.7 / +1.9 | 6.3 / 34.4 | 19.4 / 31.5 |
+| own | old LOWTEMP | 2 (above target) | 0.3 / -18.2 / +2.5 | 4.8 / 20.0 | 20.5 / 36.5 |
+| own | LOWTEMP SNBI | 0 | 0.3 / -6.5 / +1.8 | 4.3 / 8.7 | 18.7 / 33.2 |
+| own | old NC191AX50 | 74 (disagree) | 0.3 / -35.3 / +1.9 | 15.3 / 35.9 | 18.8 / 28.2 |
+| own | SAC305 RAMP | **75** (72 disagree, 3 cannot follow) | -0.2 / -34.1 / +2.4 | 5.5 / 35.5 | 19.4 / 31.5 |
 
 What this shows:
 
-- The new curves are followed more closely: the median lag is smaller in every pair.
+- The new curves are followed more closely: the median lag is smaller in every pair but SAC305 with built-in
+  constants.
 - A run can finish well under its peak without stopping: up to 37 C under on some simulated ovens. A profile stops
   with CANNOT FOLLOW only beyond 40 C.
-- **Three new curves stop more often than the ones they replace** (bold): SAC305 with built-in constants by one run,
-  SN63PB37 with own constants by eight, and SAC305 RAMP with own constants by one.
+- **Five rows stop more often than the curve they replace** (bold): SN63PB37 with built-in constants by 19 runs and
+  SAC305 by five; with own constants SN63PB37 by seven, SN63PB37 RAMP by three and SAC305 RAMP by one. Planning the
+  climb into the peak added many of them: an oven with its sides 1.40 apart now gets hot enough to pass 60 C between
+  them.
   - With own constants every stop from cold is the oven's limit: sides 1.40 apart, or an oven too weak for the peak
-    at that line voltage. SN63PB37's extra stops are all the 60 C between-sides limit at side ratio 1.40 (17 runs
-    stop only with the new curve there, and 9 only with the old one across all three ratios).
-  - With built-in constants, some stops are not explained by the oven: NO RISE at 1.15 of rated power on old and new
-    curves, and CANNOT FOLLOW at 0.81 on the old SN63PB37 and SN60PB40. There are more of them with SN63PB37 (8
-    against 6) and SAC305 (9 against 3), and fewer with the two RAMPs (0 against 6, and 1 against 8). With the oven's
-    own constants there are none from cold.
+    at that line voltage. SN63PB37's and its RAMP's extra stops are all the 60 C between-sides limit at side ratio
+    1.40 (16 and 11 runs stop only with the new curve there, and 9 and 8 only with the old one across all three
+    ratios).
+  - With built-in constants, some stops are not explained by the oven: NO RISE, on old and new curves. There are
+    more of them with SN63PB37 (8 against 3) and SAC305 (9 against 3), and fewer with the two RAMPs (0 against 3, and
+    1 against 9) and LOWTEMP SNBI (6 against 7). With the oven's own constants there are none from cold.
   - No curve or limit was adjusted to change these numbers.
 
 ### A pause in the middle of a ramp
@@ -371,13 +374,13 @@ power, on 26 ovens:
 | --- | --- | --- | --- |
 | old SN63PB37 | 24 (23 above target, 1 cannot follow) | 9 | 30 to 190 s |
 | SN63PB37 | 19 (above target) | 4 | 30 to 80 s |
-| old SN60PB40 | 22 (21 above target, 1 cannot follow) | 8 | 30 to 190 s |
-| SN63PB37 RAMP | 31 (above target) | 3 | 30 to 130 s |
+| old SN60PB40 | 23 (22 above target, 1 cannot follow) | 8 | 30 to 190 s |
+| SN63PB37 RAMP | 32 (above target) | 3 | 30 to 130 s |
 | old SAC305 | 26 (24 above target, 2 cannot follow) | 7 | 30 to 190 s |
 | SAC305 | 26 (above target) | 5 | 20 to 100 s |
 | old LOWTEMP, LOWTEMP SNBI | 0 | 0 | - |
 | old NC191AX50 | 25 (above target) | 11 | 30 to 140 s |
-| SAC305 RAMP | 33 (32 above target, 1 cannot follow) | 4 | 30 to 140 s |
+| SAC305 RAMP | 34 (33 above target, 1 cannot follow) | 4 | 30 to 140 s |
 
 The straight ramps stop more often under a pause than the curves they replace, though on fewer ovens.
 
@@ -395,35 +398,37 @@ with built-in constants and 687 with own constants.
 
 | Constants | Curve | 10 s after | 1 min | 5 min | 20 min |
 | --- | --- | --- | --- | --- | --- |
-| built-in | old SN63PB37 | 79 / 191 | 0 / 119 | 0 / 123 | 0 / 117 |
-| built-in | SN63PB37 | 70 / 175 | 6 / 110 | 8 / 117 | 7 / 116 |
-| built-in | old SN60PB40 | 79 / 230 | 0 / 167 | 0 / 176 | 0 / 177 |
-| built-in | SN63PB37 RAMP | 54 / 165 | 2 / 108 | 0 / 107 | 0 / 117 |
-| built-in | old SAC305 | 71 / 245 | 0 / 194 | 0 / 193 | 0 / 192 |
-| built-in | SAC305 | 60 / 223 | 2 / 181 | 7 / 184 | 8 / 185 |
-| built-in | old LOWTEMP | 72 / 72 | 0 / 0 | 3 / 3 | 2 / 2 |
-| built-in | LOWTEMP SNBI | 51 / 51 | 0 / 0 | 2 / 2 | 0 / 0 |
-| built-in | old NC191AX50 | 7 / 191 | 7 / 190 | 6 / 191 | 8 / 191 |
-| built-in | SAC305 RAMP | 54 / 235 | 4 / 193 | 7 / 194 | 7 / 193 |
-| own | old SN63PB37 | 0 / 156 | 0 / 156 | 0 / 158 | 0 / 157 |
-| own | SN63PB37 | 0 / 183 | 0 / 180 | 0 / 180 | 0 / 182 |
-| own | old SN60PB40 | 0 / 194 | 0 / 191 | 0 / 195 | 0 / 195 |
-| own | SN63PB37 RAMP | 0 / 177 | 0 / 185 | 0 / 179 | 0 / 185 |
-| own | old SAC305 | 0 / 213 | 0 / 211 | 0 / 213 | 0 / 213 |
+| built-in | old SN63PB37 | 79 / 207 | 0 / 145 | 0 / 149 | 0 / 137 |
+| built-in | SN63PB37 | 70 / 229 | 6 / 173 | 6 / 178 | 7 / 176 |
+| built-in | old SN60PB40 | 79 / 226 | 0 / 171 | 0 / 170 | 0 / 174 |
+| built-in | SN63PB37 RAMP | 55 / 214 | 0 / 173 | 0 / 173 | 0 / 169 |
+| built-in | old SAC305 | 71 / 231 | 0 / 183 | 0 / 186 | 0 / 183 |
+| built-in | SAC305 | 60 / 223 | 1 / 180 | 7 / 184 | 8 / 185 |
+| built-in | old LOWTEMP | 68 / 68 | 3 / 3 | 4 / 4 | 6 / 6 |
+| built-in | LOWTEMP SNBI | 53 / 53 | 4 / 4 | 2 / 2 | 0 / 0 |
+| built-in | old NC191AX50 | 7 / 191 | 5 / 190 | 8 / 192 | 9 / 192 |
+| built-in | SAC305 RAMP | 53 / 233 | 1 / 190 | 1 / 190 | 0 / 189 |
+| own | old SN63PB37 | 0 / 176 | 0 / 175 | 0 / 179 | 0 / 179 |
+| own | SN63PB37 | 0 / 199 | 0 / 199 | 0 / 201 | 0 / 200 |
+| own | old SN60PB40 | 0 / 191 | 0 / 187 | 0 / 194 | 0 / 192 |
+| own | SN63PB37 RAMP | 0 / 198 | 0 / 199 | 0 / 198 | 0 / 198 |
+| own | old SAC305 | 0 / 206 | 0 / 204 | 0 / 202 | 0 / 216 |
 | own | SAC305 | 0 / 201 | 0 / 201 | 0 / 201 | 0 / 201 |
-| own | old LOWTEMP | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| own | old LOWTEMP | 0 / 6 | 0 / 4 | 0 / 6 | 0 / 5 |
 | own | LOWTEMP SNBI | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
 | own | old NC191AX50 | 0 / 207 | 0 / 207 | 0 / 207 | 0 / 207 |
-| own | SAC305 RAMP | 0 / 220 | 0 / 210 | 0 / 210 | 0 / 210 |
+| own | SAC305 RAMP | 0 / 223 | 0 / 210 | 0 / 210 | 0 / 210 |
 
 - **SN63PB37**, the profile meant to be run first:
-  - With own constants neither the old nor the new curve has a NO RISE stop. The new curve stops 22 to 27 more times
-    of 687. All its stops are at side ratio 1.40; at 1.15 and 1.25 it has none, where the old one has 18 at each
+  - With own constants neither the old nor the new curve has a NO RISE stop. The new curve stops 21 to 24 more times
+    of 687. All its stops are at side ratio 1.40; at 1.15 and 1.25 it has none, where the old one has 15 to 18 at each
     gap.
   - With built-in constants it stops falsely less often than the old one 10 s after the hold (70 against 79) and more
-    often later: 6, 8 and 7 against none at 1, 5 and 20 minutes. All stops together are no more than before.
+    often later: 6, 6 and 7 against none at 1, 5 and 20 minutes. All stops together are 22 to 39 more, all of them at
+    side ratio 1.40: at 1.15 and 1.25 there are fewer than with the old curve.
 - With own constants no curve, old or new, has a NO RISE stop on a warm oven.
-- With built-in constants every case of SAC305 at 5 and 20 minutes is one simulated oven at 1.15 of rated power. From
+- With built-in constants every case of SAC305 at 5 and 20 minutes was one simulated oven at 1.15 of rated power
+  (looked at before the climb into the peak was planned; the counts at 5 and 20 minutes are the same). From
   cold, too, the new SAC305 stops this way more often than the old one (9 against 3 of 234, above).
 - The heater is off after each of these stops.
 - Why, for SAC305: the new curve asks for 150 C at 100 s, where the old one asked for 120 C at 90 s. It heats harder

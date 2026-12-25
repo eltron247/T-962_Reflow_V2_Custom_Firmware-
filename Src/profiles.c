@@ -1,5 +1,6 @@
 #include "profiles.h"
 #include <string.h>
+#include "heat_model.h"
 
 #define PROFILE_TARGET_MIN_C_X10   300
 #define PROFILE_TARGET_MAX_C_X10   2600
@@ -74,6 +75,10 @@ static profile_status_t g_status;
 static uint32_t g_profile_start_ms;
 static uint32_t g_total_ms, g_peak_ms, g_heat_ms, g_last_clock_ms, g_wait_ms, g_paused_ms;
 static int16_t g_peak_c_x10, g_wait_limit_c_x10;
+/* The segment that ends at the peak: when it begins, and its rise at its end, 0.1 C per second; 0 when the peak is
+ * held. */
+static uint32_t g_climb_ms;
+static int16_t g_climb_c_x10;
 static uint32_t g_pause_start_ms;
 static uint8_t g_waiting, g_peak_checked;
 static uint8_t g_edit_step;
@@ -276,6 +281,25 @@ int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms)
     return curve_point(g_selected, at_ms, g_status.start_c_x10).target_c_x10;
 }
 
+/* A rise into the peak is carried on past it for the planner: a plan that saw the peak held would cut the heat
+ * early. The coast is limited by profiles_coast_cap_c_x10 instead. */
+int16_t profiles_plan_ahead_c_x10(uint32_t ahead_ms)
+{
+    uint32_t at_ms = g_status.elapsed_ms + ahead_ms;
+
+    if (profiles_coast_cap_c_x10() != 0 && at_ms > g_peak_ms)
+        return (int16_t)(g_peak_c_x10 + (int32_t)g_climb_c_x10 * (int32_t)(at_ms - g_peak_ms) / 1000);
+    return profiles_curve_ahead_c_x10(ahead_ms);
+}
+
+int16_t profiles_coast_cap_c_x10(void)
+{
+    /* Not before the plan reaches the climb: the rises before it are planned as any other. */
+    return g_status.elapsed_ms < g_peak_ms && g_climb_c_x10 > 0 &&
+        g_status.elapsed_ms + HEAT_PLAN_POINTS * HEAT_PLAN_STEP_MS >= g_climb_ms ?
+        (int16_t)(g_peak_c_x10 + PROFILE_COAST_ABOVE_C_X10) : 0;
+}
+
 void profiles_start(uint32_t now_ms, int16_t start_c_x10)
 {
     g_status = (profile_status_t){
@@ -284,7 +308,7 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
     g_profile_start_ms = g_last_clock_ms = now_ms;
     g_paused_ms = g_wait_ms = 0U;
     g_waiting = g_peak_checked = 0U;
-    g_total_ms = g_peak_ms = g_heat_ms = 0U;
+    g_total_ms = g_peak_ms = g_heat_ms = g_climb_ms = 0U;
     g_peak_c_x10 = 0;
     int16_t before_c_x10 = start_c_x10;
     for (uint8_t step = 0; step < g_status.step_count; ++step)
@@ -293,6 +317,7 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
         g_total_ms += segment.duration_ms;
         if (segment.target_c_x10 >= g_peak_c_x10)
         {
+            g_climb_ms = g_total_ms - segment.duration_ms;
             g_peak_c_x10 = segment.target_c_x10;
             g_peak_ms = g_total_ms;
         }
@@ -301,6 +326,8 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
             g_heat_ms = g_total_ms;
         before_c_x10 = segment.target_c_x10;
     }
+    g_climb_c_x10 = g_peak_ms < 2000U ? 0 :
+        (int16_t)((g_peak_c_x10 - curve_point(g_selected, g_peak_ms - 2000U, start_c_x10).target_c_x10) / 2);
     g_wait_limit_c_x10 = g_peak_c_x10 - PROFILE_WAIT_PEAK_MARGIN_C_X10;
     if (g_wait_limit_c_x10 > PROFILE_MAX_WAIT_TEMP_C_X10)
         g_wait_limit_c_x10 = PROFILE_MAX_WAIT_TEMP_C_X10;

@@ -78,8 +78,25 @@ as on every built-in, gets no heat from the peak time on. The clock does not wai
 CANNOT FOLLOW are judged up to the peak only, and on a lower plateau ABOVE TARGET still stands at 30 C over the
 peak.
 
+### The climb into the peak
+
+A plan that saw the peak held flat would arrive softly and cut the power early, and heating ends at the peak time, so
+the oven never got there. And the heat that goes missing grows as the oven gets hot, while the drift holds it constant
+over the 40 s. So from when the plan's 40 s reach the rise that ends at the peak (the curve's last rising segment),
+until the peak time, three things change:
+
+- the targets carry that rise on past the peak;
+- power is limited so that, with the heater off after 2 s, the predicted reading does not pass the peak plus 1.5 C;
+- a negative drift, with the oven more than 30 C over the cold junction, is taken as a loss that grows with that rise,
+  and left out of the steady power assumed after the 8 s move, so that the move supplies it early. This is a bias found
+  by trial, not physics.
+
+Holds, plateaus, manual bake, a profile whose peak is a held step, the model itself and the supervisor are as before,
+and nothing about the oven is stored for it. It has run only in simulation.
+
 A plan costs about 29,000 instructions on the Cortex-M3, counted under qemu. The same arithmetic with a division
-where each reciprocal now stands took 51,000.
+where each reciprocal now stands took 51,000. Near a peak the coast check adds up to two more 40 s rollouts to a
+plan (not counted).
 
 ## The heater periods
 
@@ -256,7 +273,19 @@ Those ovens' fans lose 0.022 /s. With slower fans (overshoot median / worst, and
 At 0.022 /s the runs stopped are 19, 38, 68 and 116 for on/off and 0, 9, 25 and 77 for the model.
 
 With each oven's own constants: hold overshoot median 1.8 C at 75 C and 1.2 C at 100 C, under 0.5 C above that,
-worst still about 10 C on a few ovens; SAC305 peaks a median 2.8 C and LOWTEMP SNBI 2.3 C under their peaks.
+worst still about 10 C on a few ovens; SAC305 peaks a median 0.2 C under its peak and LOWTEMP SNBI 0.3 C over, the
+highest of either 1.9 C over. With the built-in ones the medians are 1.7 and 1.2 C under. Before the climb into the
+peak was planned as above, the four medians were 2.8, 2.3, 5.6 and 4.5 C under.
+
+On a simulated oven fitted to the logs of the one oven that has run the built-ins, with its tuned constants, the
+highest average shown less the peak, before and after (`tests/test_fitted_oven.c`; the fit used those same runs, so
+it is not an independent check): SN63PB37 -5.9 / -0.3 C, SN63PB37 RAMP -7.0 / -1.0, SAC305 -5.9 / -0.5, LOWTEMP SNBI
+-4.5 / -0.2, SAC305 RAMP -7.2 / -1.6. It also leads the curve by up to 5 C at the end of a soak, against up to 2 C
+before; limiting the change to the last 40 s of the plan did not remove that.
+
+The price of arriving closer to the curve is that a pause coasts from a higher temperature. Every built-in paused on a
+rise at every 10 s, on the 26 ovens and the bench oven's constants at three line voltages: 337 runs ended in ABOVE
+TARGET, against 332 before, the five more all on the RAMPs.
 
 Some simulated ovens stop with `NO_RISE` although nothing is wrong. With the built-in constants that is 4%, 9% and
 15% of holds at 100, 150 and 200 C; with the oven's own constants 3 of 234 holds at 200 C and none below, so
@@ -362,7 +391,7 @@ No stop can see two probes that both read low, and the run then heats the oven f
 - The `NO_RISE` threshold is set for unmeasured constants. It can be tightened once the loss is known.
 - The model takes every cycle to be 250 ms. The real one is a few milliseconds longer; the drift absorbs that.
 - The model has no thermal mass in the walls or the board. It learns their effect as drift.
-- With the built-in constants a reflow peak comes in several degrees under its target on many ovens.
+- With the built-in constants a reflow peak still comes in several degrees under its target on some ovens.
 - Preheat (in the five built-in runs of 2026-12-24) and the tuning run have run on one oven only.
 - The fit's progress and result are not shown on the oven's screen; switching off before the last serial line
   loses the fit.

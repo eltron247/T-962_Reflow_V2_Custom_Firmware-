@@ -1547,6 +1547,69 @@ static void a_paused_profile_keeps_its_drift(void)
     CHECK(!profiles_get_status()->paused && fabsf(heat_model_state()->drift - 0.905f * before) < 0.02f);
 }
 
+/* A pause in the climb of a tuned oven, with its own constants: the elements coast, and a side may pass 30 C over
+ * the target asked for. Every built-in, paused at every 10 s of its clock at which PAUSE is offered on a rise, on
+ * the 26 ovens and the bench oven. The planner that aims past the peak is held to the number of these runs that
+ * ended in ABOVE_TARGET before it, this sweep's own counts on that firmware (6de2cd7), but for five known ones:
+ * on the two RAMPs, two ovens at the low line voltage, paused from 70 s on, in or just before the climb into the
+ * peak. There the new planner is closer to the curve when paused, and the same coast passes the limit. A known
+ * cost, not a wanted result. */
+#define PAUSE_TIMES 14U /* To 140 s: PAUSE is offered on no built-in's rise after that. */
+#define PAUSE_SWEEP_OVENS 27U
+#define PAUSE_SWEEP_CASES (PAUSE_SWEEP_OVENS * 3U * PAUSE_TIMES) /* Ovens, line voltages, times. */
+
+enum { PAUSE_NOT_OFFERED, PAUSE_PASSED, PAUSE_ABOVE };
+
+static void pause_sweep_run(unsigned index, void *out)
+{
+    unsigned one = index % PAUSE_SWEEP_CASES, of_oven = one % (PAUSE_SWEEP_OVENS * 3U);
+    oven_t oven = of_oven / 3U < 26U ? OVENS[plausible_ovens[of_oven / 3U]] : TUNED_OVEN;
+    plant_t p;
+    plant_reset(&p, &oven, 1.25f, MAINS[of_oven % 3U]);
+    app_init();
+    load_own_constants(&oven);
+    profiles_select_builtin((profile_builtin_id_t)(index / PAUSE_SWEEP_CASES));
+    app_toggle_profile(host_tick);
+    CHECK(profiles_get_status()->active);
+    uint32_t at_ms = (one / (PAUSE_SWEEP_OVENS * 3U) + 1U) * 10000U;
+    while (running() && (profiles_get_status()->preheating || profiles_get_status()->elapsed_ms < at_ms))
+        plant_cycle(&p);
+    if (!running() || !profiles_get_status()->rising)
+        return;
+    app_toggle_profile_pause(host_tick);
+    if (!profiles_get_status()->paused)
+        return;
+    for (unsigned k = 0; k < 400; ++k) {
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    app_toggle_profile_pause(host_tick);
+    while (running())
+        plant_cycle(&p);
+    *(uint8_t *)out = supervisor_stop()->cause == STOP_ABOVE_TARGET ? PAUSE_ABOVE : PAUSE_PASSED;
+}
+
+static void a_pause_in_the_climb_ends_above_target_no_more_often(void)
+{
+    static const unsigned BEFORE[PROFILE_BUILTIN_COUNT] = {63, 88, 84, 0, 97};
+    static const unsigned KNOWN_MORE[PROFILE_BUILTIN_COUNT] = {0, 2, 0, 0, 3};
+    uint8_t *all = run_parallel(PROFILE_BUILTIN_COUNT * PAUSE_SWEEP_CASES, sizeof *all, pause_sweep_run);
+    bool no_more = true;
+    for (unsigned id = 0; id < PROFILE_BUILTIN_COUNT; ++id) {
+        unsigned paused = 0, above = 0;
+        for (unsigned i = 0; i < PAUSE_SWEEP_CASES; ++i) {
+            paused += all[id * PAUSE_SWEEP_CASES + i] != PAUSE_NOT_OFFERED;
+            above += all[id * PAUSE_SWEEP_CASES + i] == PAUSE_ABOVE;
+        }
+        profiles_select_builtin((profile_builtin_id_t)id);
+        printf("  %-14s %u runs paused on a rise, %u ended ABOVE_TARGET (%u before, %u more known)\n",
+               profiles_get_profile()->name, paused, above, BEFORE[id], KNOWN_MORE[id]);
+        CHECK(paused > 100);
+        no_more &= above <= BEFORE[id] + KNOWN_MORE[id];
+    }
+    CHECK(no_more);
+}
+
 /* A hold, a gap, and another run on the same warm oven, with the built-in constants and nothing wrong: NO_RISE in
  * the second run is a false stop. The bounds are per thousand runs and sit just above what this sweep measures;
  * docs/CONTROL_STRATEGY.md has the rates, and those without the kept drift.
@@ -1660,6 +1723,8 @@ int main(void)
                         false_stops_on_a_lower_plateau);
     failed |= test_case("nothing learned in a stopped run carries over", a_stopped_run_teaches_the_next_nothing);
     failed |= test_case("a paused profile keeps its drift", a_paused_profile_keeps_its_drift);
+    failed |= test_case("a pause in a tuned oven's climb ends above target only as often as known",
+                        a_pause_in_the_climb_ends_above_target_no_more_often);
     failed |= test_case("a run started on a warm oven is rarely judged lost", restarts_are_rarely_judged_lost);
     failed |= test_case("an unreadable probe gets no heat and no correction", unreadable_probe);
     return failed;

@@ -16,6 +16,10 @@
 /* A profile may first heat the elements with its clock stopped, for at most this long. A requirement time. */
 #define PROFILE_PREHEAT_MAX_MS 30000U
 #define PROFILE_AMBIENT_C_X10 250
+/* The coast after a peak is aimed this far above it: the model expects a little more than the oven gives. */
+#ifndef PROFILE_COAST_ABOVE_C_X10
+#define PROFILE_COAST_ABOVE_C_X10 15
+#endif
 /* A rising curve's aim is read this far ahead. It is the safety supervisor's target and what the screen draws.
  * The heat planner reads the curve itself. */
 #define HEAT_LEAD_MS 8000U
@@ -90,6 +94,11 @@ const profile_status_t *profiles_get_status(void);
  * that saw the fall after the peak would trade height at the peak against it. After the peak it is held at the end
  * of the last step that holds or rises. */
 int16_t profiles_curve_ahead_c_x10(uint32_t ahead_ms);
+/* What the planner aims at: the same, but a rise into the peak is carried on past it. */
+int16_t profiles_plan_ahead_c_x10(uint32_t ahead_ms);
+/* From when the planner's look ahead reaches the climb into the peak until the peak, the highest reading a coast
+ * may reach; otherwise 0. */
+int16_t profiles_coast_cap_c_x10(void);
 /* The current built-in or the custom slot working copy. */
 const profile_t *profiles_get_profile(void);
 /* Built-ins and the slot table, independent of selection and unsaved edits. */

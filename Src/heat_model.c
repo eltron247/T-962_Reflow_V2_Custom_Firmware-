@@ -26,6 +26,8 @@
 #define MOVE_STEPS 4U             /* The power being chosen lasts 8 s, then the steady power takes over. */
 #define PLAN_SKIP 2U              /* Nothing decided now shows in the reading sooner. */
 #define PROBE_POWER 0.15f
+#define CAP_OFF_STEP 1U           /* The coast check: the power for 2 s, then the heater off. */
+#define LOSS_DRIFT_RISE_C 30.0f   /* Below this rise over the room a drift says nothing about a loss. */
 #define MIN_SLOTS 4               /* Cycles: one second. */
 
 /* Derived from the constants when they load, not every cycle. The element's output as a share of full output
@@ -156,11 +158,34 @@ void heat_model_observe(bool heat_on, bool fan_on, float ambient_c, bool readabl
         g_lost = true;
 }
 
-float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS])
+/* The highest reading the model expects if this power lasts 2 s and the heater then stays off. */
+static float coast_top(float power, float given, float loss)
+{
+    heat_state_t s = g_state;
+    float top = s.reading;
+
+    for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
+    {
+        advance(&s, i < CAP_OFF_STEP ? power : 0.0f, given, loss, PLAN_S, PLAN_FILTER);
+        if (s.reading > top)
+            top = s.reading;
+    }
+    return top;
+}
+
+float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POINTS], int16_t cap_c_x10)
 {
     float last = target_c_x10[HEAT_PLAN_POINTS - 1U] * 0.1f;
     float rise = (last - target_c_x10[HEAT_PLAN_POINTS - 6U] * 0.1f) * 0.1f;
-    float given = g_model.loss * ambient_c + g_state.drift;
+    float loss = g_model.loss, drift = g_state.drift;
+    /* Climbing to a peak, heat that goes missing is taken to grow with the rise over the room, as a loss does. */
+    if (cap_c_x10 != 0 && drift < 0.0f && g_state.chamber - ambient_c > LOSS_DRIFT_RISE_C)
+    {
+        loss -= drift / (g_state.chamber - ambient_c);
+        drift = 0.0f;
+    }
+    float given = loss * ambient_c + drift;
+    /* The power assumed after the move leaves the missing heat out: the move itself then supplies it, early. */
     float steady = limit((g_model.loss * last - given + (rise > 0.0f ? rise : 0.0f)) * g_model.per_heat_rate,
                          0.0f, 1.0f);
     /* Two rollouts around the last answer give the error and its slope, then one least-squares step. */
@@ -170,8 +195,8 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
 
     for (unsigned i = 0U; i < HEAT_PLAN_POINTS; ++i)
     {
-        advance(&low, i < MOVE_STEPS ? base : steady, given, g_model.loss, PLAN_S, PLAN_FILTER);
-        advance(&high, i < MOVE_STEPS ? base + PROBE_POWER : steady, given, g_model.loss, PLAN_S, PLAN_FILTER);
+        advance(&low, i < MOVE_STEPS ? base : steady, given, loss, PLAN_S, PLAN_FILTER);
+        advance(&high, i < MOVE_STEPS ? base + PROBE_POWER : steady, given, loss, PLAN_S, PLAN_FILTER);
         if (i < PLAN_SKIP)
             continue;
         float error = low.reading - target_c_x10[i] * 0.1f;
@@ -180,6 +205,17 @@ float heat_model_plan(float ambient_c, const int16_t target_c_x10[HEAT_PLAN_POIN
         slope_slope += slope * slope;
     }
     g_power = slope_slope > 1e-6f ? limit(base - PROBE_POWER * slope_error / slope_slope, 0.0f, 1.0f) : 0.0f;
+    if (cap_c_x10 != 0)
+    {
+        float cap = cap_c_x10 * 0.1f, top = coast_top(g_power, given, loss);
+
+        if (top > cap)
+        {
+            float off = coast_top(0.0f, given, loss);
+
+            g_power = off < cap ? g_power * (cap - off) / (top - off) : 0.0f;
+        }
+    }
     return g_power;
 }
 
