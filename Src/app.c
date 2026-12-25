@@ -530,6 +530,17 @@ static void app_update_temperature_snapshot(void)
     refresh_display_values();
 
     app_apply_outputs(now_ms, &cycle);
+    /* After the outputs, so that a cycle that turns the heater on says so. */
+    tune_sample(&(tune_sample_t){
+        .heat_on = g_app.heat_output_on != 0U,
+        .cj_valid = cycle.cj_valid,
+        .cj_hot = cycle.cj_hot,
+        .valid = {cycle.valid[0], cycle.valid[1]},
+        .code = {cycle.code[0], cycle.code[1]},
+        .cj_c_x10 = g_app.temps.cj_c_x10,
+        .rise_c_x10 = {(int16_t)(g_app.temps.left_uncalibrated_c_x10 - g_app.temps.cj_c_x10),
+                       (int16_t)(g_app.temps.right_uncalibrated_c_x10 - g_app.temps.cj_c_x10)},
+    });
     if (g_app.fault_critical)
         refresh_display_values();
     if (g_run_summary_cooling)
@@ -567,6 +578,7 @@ void app_init(void)
     serial_log_init(g_last_temp_update_ms);
     commands_init();
     bool factory_reset = supervisor_init(g_last_temp_update_ms);
+    tune_sample_reset((supervisor_reset_flags() & RCC_CSR_PORRSTF) != 0U);
     settings_save_result_t reset_result = factory_reset ? app_factory_reset() : SETTINGS_SAVE_UNCHANGED;
     settings = settings_get();
     g_app.display_units_f = settings->display_units_f;
@@ -584,7 +596,16 @@ void app_task(uint32_t now_ms)
         app_update_temperature_snapshot();
         /* The fit uses a bounded slice of the cycle, only while no run can heat. */
         if (!profiles_get_status()->active && !control_get_status()->enabled)
+        {
+            const settings_data_t *settings = settings_get();
+            int offsets = settings->left_offset_c_x10 + settings->right_offset_c_x10;
             tune_fit_task(!ui_editing() && supervisor_stop()->cause == STOP_NONE);
+            int step = settings->left_offset_c_x10 + settings->right_offset_c_x10 - offsets;
+            /* The save refitted the constants and moved the readings: the model starts again from the new average, or
+             * a run begun now takes the jump for heat going missing. */
+            if (step != 0)
+                heat_model_reset((float)(g_app.temps.left_c_x10 + g_app.temps.right_c_x10 + step) * 0.05f);
+        }
     }
 
     ui_task(HAL_GetTick());

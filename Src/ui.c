@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct
@@ -182,6 +183,7 @@ typedef struct
   uint8_t tune_view;
   uint8_t tune_item;
   bool tune_watch; /* A tuning run was shown and its result has not been left with OK. */
+  bool tune_model; /* A result shows its constants, not its offsets and cooling. One that was not saved opens so. */
   uint32_t tune_start_ms;
   uint32_t model_shown[HEAT_CONSTANTS]; /* What HEATER MODEL shows. */
 } ui_state_t;
@@ -1523,6 +1525,50 @@ static void UI_DrawTuneReady(const app_status_t *status)
   UI_DrawBox(40U, 15U, g_ui.tune_item == (uint8_t)UI_TUNE_BACK, "BACK", NULL);
 }
 
+static void UI_FormatTenths(char *dst, size_t size, int tenths)
+{
+  snprintf(dst, size, "%s%d.%d", tenths < 0 ? "-" : "", abs(tenths) / 10, abs(tenths) % 10);
+}
+
+/* A result's other view: what became of each probe offset, and how the fan cooled. */
+static void UI_DrawTuneMeasured(bool fahrenheit)
+{
+  const tune_measured_t *measured = tune_measured();
+  char unit = fahrenheit ? 'F' : 'C';
+  char line[24];
+
+  for (uint8_t i = 0U; i < 2U; ++i)
+  {
+    uint8_t page = (uint8_t)(2U + 2U * i);
+    tune_offset_t why = (tune_offset_t)measured->why[i];
+    char old[8], fresh[8];
+
+    UI_FormatTenths(old, sizeof old, UI_DisplayDifference(measured->old_c_x10[i]));
+    UI_FormatTenths(fresh, sizeof fresh, UI_DisplayDifference(measured->new_c_x10[i]));
+    if (why == TUNE_OFFSET_NOW)
+      snprintf(line, sizeof line, "%c %s NOW %s", i ? 'R' : 'L', old, fresh);
+    else
+      snprintf(line, sizeof line, "%c %s KEPT", i ? 'R' : 'L', old);
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, page, line);
+
+    if (why == TUNE_OFFSET_NOW)
+      snprintf(line, sizeof line, "IF IT WAS OFF 2H"); /* The measurement holds only then. */
+    else if (why == TUNE_OFFSET_BOARD_HOT)
+      snprintf(line, sizeof line, "BOARD OVER %d%c", UI_WholeDisplayTemp(TUNE_BOARD_MAX_C_X10, fahrenheit), unit);
+    else if (why == TUNE_OFFSET_TOO_FAR)
+      snprintf(line, sizeof line, "OVER %d%c OFF", UI_DisplayDifference(TUNE_OFFSET_MAX_C_X10) / 10, unit);
+    else
+      snprintf(line, sizeof line, "%s", tune_offset_reason(why));
+    LCD_BufferWriteName(12U, (uint8_t)(page + 1U), line);
+  }
+
+  int fall = UI_DisplayDifference(measured->fall_c_s_x100);
+  snprintf(line, sizeof line, "FALL %d.%02d%c/S", fall / 100, fall % 100, unit);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
+  snprintf(line, sizeof line, "GAP %d%c", (UI_DisplayDifference(measured->gap_c_x10) + 5) / 10, unit);
+  LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, line);
+}
+
 static void UI_DrawTuneResult(const app_status_t *status)
 {
   bool fahrenheit = status->display_units_f;
@@ -1532,6 +1578,14 @@ static void UI_DrawTuneResult(const app_status_t *status)
   bool kept = outcome == TUNE_TOO_ROUGH || outcome == TUNE_PROBE_STUCK;
 
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, saved ? "SAVED" : kept ? "KEPT OLD" : "NOT SAVED");
+  if (outcome != TUNE_CUT_SHORT)
+    LCD_Small((uint8_t)(128U - LCD_SmallWidth("UP/DOWN MORE")), 1U, "UP/DOWN MORE", false);
+  if (outcome != TUNE_CUT_SHORT && !g_ui.tune_model)
+  {
+    UI_DrawTuneMeasured(fahrenheit);
+    UI_DrawBox(49U, 15U, true, "OK", "BACK");
+    return;
+  }
   /* Whether the constants below are the ones the oven now uses: they may have been replaced since the run. */
   if (outcome != TUNE_CUT_SHORT)
   {
@@ -2389,6 +2443,7 @@ static void UI_ShowTune(void)
   g_ui.page = (uint8_t)UI_PAGE_TUNE;
   g_ui.tune_view = (uint8_t)UI_TuneView(app_get_status());
   g_ui.tune_item = (uint8_t)UI_TUNE_BACK;
+  g_ui.tune_model = tune_outcome(NULL) != TUNE_SAVED; /* The reason something was kept is with the constants. */
 }
 
 static void UI_OpenTune(void)
@@ -2736,6 +2791,13 @@ static bool UI_Move(bool up, bool tap, uint16_t repeats)
       return true;
 
     case UI_PAGE_TUNE:
+      if (g_ui.tune_view == (uint8_t)UI_TUNE_RESULT)
+      {
+        if (!tap || tune_outcome(NULL) == TUNE_CUT_SHORT)
+          return false;
+        g_ui.tune_model = !g_ui.tune_model; /* One button, and the result's two views. */
+        return true;
+      }
       if (g_ui.tune_view != (uint8_t)UI_TUNE_READY)
         return false; /* There is one button. */
       g_ui.tune_item = (uint8_t)((g_ui.tune_item + 1U) % UI_TUNE_ITEM_COUNT);
@@ -2989,7 +3051,11 @@ void ui_task(uint32_t now_ms)
         if (g_ui.edit_mode != UI_EDIT_NONE)
         {
           g_ui.edit_mode = UI_EDIT_NONE;
-          UI_ReportSave(app_save_settings());
+          settings_save_result_t result = app_save_settings();
+          /* A probe's new offset or gain must not be replaced by a fit still running. */
+          if (result == SETTINGS_SAVE_WRITTEN && setting->probe != UI_PROBE_NONE && tune_fitting())
+            tune_cancel();
+          UI_ReportSave(result);
         }
         else if (setting->adjust != NULL)
         {

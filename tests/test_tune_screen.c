@@ -37,6 +37,8 @@ static bool marked_in_use(bool used)
     return small_text(84U, 9U, "IN USE", false);
 }
 static bool row(unsigned page, const char *text) { return lcd_text(page, 0U, text, false); }
+/* A saved result opens on its offsets and cooling; UP or DOWN turns to its constants. */
+static bool measured_view(void) { return row(6U, "FALL "); }
 
 static bool ready_page(unsigned cursor_on_start)
 {
@@ -402,6 +404,8 @@ static void a_run_from_the_panel_is_shown_and_saved(void)
     CHECK(back_box(true) && !ui_editing());
     fit_to_end(&p); /* The page stays open: the save must not wait for it. */
     CHECK(tune_outcome(NULL) == TUNE_SAVED);
+    CHECK(title() && row(1U, "SAVED") && measured_view() && ok_box());
+    tap(UP_Pin);
     CHECK(title() && row(1U, "SAVED") && row(2U, "NEW CONSTANTS:") && marked_in_use(true) && ok_box());
     static const char *const names[] = {"ELEMENT S", "PROBE S", "RATE C/S", "LOSS /S", "CONVECTED"};
     static const unsigned long unit[] = {1000U, 1000U, 100U, 1U, 1000U};
@@ -746,7 +750,9 @@ static void saved_result(plant_t *p, uint32_t tuned[HEAT_CONSTANTS])
     press_start();
     run_to_end(p);
     fit_to_end(p);
-    CHECK(tune_outcome(NULL) == TUNE_SAVED && row(1U, "SAVED") && marked_in_use(true) && ok_box());
+    CHECK(tune_outcome(NULL) == TUNE_SAVED && row(1U, "SAVED") && measured_view());
+    tap(UP_Pin);
+    CHECK(row(1U, "SAVED") && marked_in_use(true) && ok_box());
     memcpy(tuned, settings_get_heat_model(), HEAT_CONSTANTS * sizeof *tuned);
 }
 
@@ -813,6 +819,8 @@ static void a_result_reopened_after_restore_defaults_is_not_in_use(void)
     tap(UP_Pin);
     CHECK(setup_selected(SET_AUTO_TUNE));
     tap(OK_START_Pin);
+    CHECK(title() && row(1U, "SAVED") && measured_view());
+    tap(DOWN_Pin);
     CHECK(title() && row(1U, "SAVED") && row(3U, "ELEMENT S") && marked_in_use(false) && ok_box());
 }
 

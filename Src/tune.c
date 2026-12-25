@@ -28,6 +28,13 @@
  * or later. No stop is sure to see one such probe here, because heat is cut before the sides are far apart. */
 #define STUCK_STILL_C_X10 5
 #define STUCK_MOVED_C_X10 150
+/* The cold sample. */
+#define COLD_CYCLES 240U        /* Its window: the first 60 s after switch-on. */
+#define COLD_SETTLE_CYCLES 32U  /* Its first 8 s: the ADC and the filter are coming up, and only heat counts. */
+#define COLD_MEASURED_CYCLES (COLD_CYCLES - COLD_SETTLE_CYCLES)
+#define COLD_RISE_C_X10 5       /* A side's readings lie within this in the window. */
+#define COLD_DRIFT_C_X10 10     /* After it, and until the first heat, they stay this near the window's mean. */
+#define COLD_CJ_C_X10 10        /* The junction's readings lie within this in the window. */
 
 typedef enum { OFF, REST, PULSE, PAUSE, BURST1, COAST1, SLOW, BURST2, COAST2, FAN, DONE } phase_t;
 
@@ -57,9 +64,104 @@ static void fit_start(void);
 
 static tune_outcome_t g_outcome;
 
-/* The report lines of a finished fit that are still to be sent. */
-enum { LINE_OLD = 1U << 0, LINE_NEW = 1U << 1, LINE_VERDICT = 1U << 2 };
+/* The report lines of a finished fit that are still to be sent, in this order. */
+enum { LINE_OLD = 1U << 0, LINE_NEW = 1U << 1, LINE_LEFT = 1U << 2, LINE_RIGHT = 1U << 3, LINE_ASSUMED = 1U << 4,
+       LINE_COOLING = 1U << 5, LINE_VERDICT = 1U << 6 };
 static uint8_t g_lines;
+
+/* ---- The cold sample: the probe offsets, measured by themselves after a switch-on ---- */
+
+/* In a cold oven the probes and the junction are all at one temperature, so what a side reads over the junction is
+ * its own error. The junction is on the board, which warms in use: this holds only when the oven was off for long
+ * before the switch-on. A board or chamber still warm that does not move enough cannot be told from a cold one.
+ * The window's first readings are not measured: they come before the input has settled. */
+static struct
+{
+    uint16_t cycles;
+    bool heated;    /* The heater has come on since the window: what was sampled stands. */
+    uint8_t why[2]; /* tune_offset_t; TUNE_OFFSET_NOW while the side still passes. */
+    int16_t low[2], high[2], cj_low, cj_high;
+    int32_t rise_sum[2], cj_sum;
+} g_cold;
+
+/* The first reason a side failed for stays. */
+static void cold_fail(unsigned side, tune_offset_t why)
+{
+    if (g_cold.why[side] == TUNE_OFFSET_NOW)
+        g_cold.why[side] = (uint8_t)why;
+}
+
+void tune_sample_reset(bool switched_on)
+{
+    memset(&g_cold, 0, sizeof g_cold);
+    for (unsigned i = 0U; !switched_on && i < 2U; ++i)
+        cold_fail(i, TUNE_OFFSET_NOT_A_SWITCH_ON);
+}
+
+void tune_sample(const tune_sample_t *now)
+{
+    if (g_cold.cycles >= COLD_CYCLES)
+    {
+        g_cold.heated = g_cold.heated || now->heat_on;
+        for (unsigned i = 0U; !g_cold.heated && i < 2U; ++i)
+            if (labs(now->rise_c_x10[i] * (int32_t)COLD_MEASURED_CYCLES - g_cold.rise_sum[i]) >
+                COLD_DRIFT_C_X10 * (int32_t)COLD_MEASURED_CYCLES)
+                cold_fail(i, TUNE_OFFSET_MOVED);
+        return;
+    }
+    if (g_cold.cycles < COLD_SETTLE_CYCLES)
+    {
+        for (unsigned i = 0U; now->heat_on && i < 2U; ++i)
+            cold_fail(i, TUNE_OFFSET_HEATED);
+        ++g_cold.cycles;
+        return;
+    }
+    bool first = g_cold.cycles == COLD_SETTLE_CYCLES;
+    if (first || now->cj_c_x10 < g_cold.cj_low)
+        g_cold.cj_low = now->cj_c_x10;
+    if (first || now->cj_c_x10 > g_cold.cj_high)
+        g_cold.cj_high = now->cj_c_x10;
+    tune_offset_t both = !now->cj_valid || now->cj_hot                    ? TUNE_OFFSET_CJ_UNREADABLE
+                         : now->cj_c_x10 > TUNE_BOARD_MAX_C_X10           ? TUNE_OFFSET_BOARD_HOT
+                         : now->heat_on                                   ? TUNE_OFFSET_HEATED
+                         : g_cold.cj_high - g_cold.cj_low > COLD_CJ_C_X10 ? TUNE_OFFSET_MOVED
+                                                                          : TUNE_OFFSET_NOW;
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        int16_t rise = now->rise_c_x10[i];
+
+        if (first || rise < g_cold.low[i])
+            g_cold.low[i] = rise;
+        if (first || rise > g_cold.high[i])
+            g_cold.high[i] = rise;
+        g_cold.rise_sum[i] += rise;
+        cold_fail(i, both);
+        /* A probe at the input's zero floor reads nothing that could be measured. */
+        cold_fail(i, !now->valid[i]                                    ? TUNE_OFFSET_UNREADABLE
+                     : now->code[i] == 0U                              ? TUNE_OFFSET_AT_FLOOR
+                     : g_cold.high[i] - g_cold.low[i] > COLD_RISE_C_X10 ? TUNE_OFFSET_MOVED
+                                                                        : TUNE_OFFSET_NOW);
+    }
+    g_cold.cj_sum += now->cj_c_x10;
+    ++g_cold.cycles;
+}
+
+/* The window is not over and a side can still pass: a tune waits for it. */
+static bool cold_waiting(void)
+{
+    return g_cold.cycles < COLD_CYCLES &&
+           (g_cold.why[0] == TUNE_OFFSET_NOW || g_cold.why[1] == TUNE_OFFSET_NOW);
+}
+
+/* The offset that makes a passing side show the junction's temperature, as temps.c applies it:
+ * cj - (cj + rise) * gain / 1000, from the window's means, C x10 rounded. */
+static int32_t cold_offset(unsigned side, int32_t gain_x1000)
+{
+    int32_t part = g_cold.cj_sum * 1000 - (g_cold.cj_sum + g_cold.rise_sum[side]) * gain_x1000;
+    int32_t unit = 1000 * (int32_t)COLD_MEASURED_CYCLES;
+
+    return (part + (part < 0 ? -unit : unit) / 2) / unit;
+}
 
 void tune_cancel(void)
 {
@@ -111,8 +213,8 @@ static void record(const int16_t side[2], bool heat_was_on, bool fan_was_on)
 void tune_cycle(const int16_t side[2], bool heat_was_on, bool fan_was_on, bool *heat, bool *fan)
 {
     *heat = *fan = false;
-    if (g_run.phase == OFF || g_run.phase == DONE)
-        return;
+    if (g_run.phase == OFF || g_run.phase == DONE || (g_run.phase == REST && cold_waiting()))
+        return; /* A heated oven has no more to tell about its offsets, so the run has not begun. */
     record(side, heat_was_on, fan_was_on);
 
     uint32_t in = g_run.cycle - g_run.since;
@@ -239,6 +341,7 @@ static struct
     verdict_t verdict;
     float mean;
     uint32_t old_model[HEAT_CONSTANTS], new_model[HEAT_CONSTANTS];
+    tune_measured_t measured;
 } g_result;
 
 static float limit(float value, float low, float high)
@@ -268,12 +371,29 @@ static void pass_begin(bool slopes)
         memset(g_normal, 0, sizeof g_normal);
 }
 
+/* How the fan stage cooled, from its rows: the average's fall and the widest gap between the sides' rises. */
+static void measure_cooling(uint16_t from)
+{
+    int gap = 0, fall = 0;
+
+    for (unsigned row = from; row < g_run.rows; ++row)
+        if (abs(g_row[row].side[0] - g_row[row].side[1]) > gap)
+            gap = abs(g_row[row].side[0] - g_row[row].side[1]);
+    int span = (int)g_run.rows - 1 - (int)from; /* Seconds. */
+    if (span > 0)
+        fall = (g_row[from].side[0] + g_row[from].side[1] - g_row[g_run.rows - 1U].side[0] -
+                g_row[g_run.rows - 1U].side[1]) * 5; /* C x100. */
+    g_result.measured.gap_c_x10 = (int16_t)gap;
+    g_result.measured.fall_c_s_x100 = (int16_t)(fall > 0 ? (fall + span / 2) / span : 0);
+}
+
 static void fit_start(void)
 {
     uint16_t rows = 0U;
 
     while (rows < g_run.rows && !(g_out[rows] & FAN_BIT))
         ++rows;
+    measure_cooling(rows);
     g_fit.rows = rows; /* Never few: the steady stage alone lasts 150 s. */
     /* From the built-in constants, whatever is stored now. */
     for (unsigned i = 0U; i < PARAMS; ++i)
@@ -403,27 +523,100 @@ static void pass_done(void)
     }
 }
 
-/* Keeps the old constants unless all five new ones are saved, by the same path as every other change. */
+static void set_offsets(const int16_t c_x10[2])
+{
+    const settings_data_t *settings = settings_get();
+
+    settings_set_left_calibration(settings->left_gain_x1000, c_x10[0]);
+    settings_set_right_calibration(settings->right_gain_x1000, c_x10[1]);
+}
+
+/* What the cold sample makes of each offset: replaced only by a side that passed, only within the setting's range,
+ * and only together with the constants. */
+static void judge_offsets(void)
+{
+    const settings_data_t *settings = settings_get();
+    const int32_t gain[2] = {settings->left_gain_x1000, settings->right_gain_x1000};
+    tune_measured_t *measured = &g_result.measured;
+
+    measured->old_c_x10[0] = settings->left_offset_c_x10;
+    measured->old_c_x10[1] = settings->right_offset_c_x10;
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        tune_offset_t why = (tune_offset_t)g_cold.why[i];
+        int32_t offset = measured->old_c_x10[i];
+
+        if (why == TUNE_OFFSET_NOW)
+        {
+            int32_t found = cold_offset(i, gain[i]);
+
+            if (found < -TUNE_OFFSET_MAX_C_X10 || found > TUNE_OFFSET_MAX_C_X10)
+                why = TUNE_OFFSET_TOO_FAR;
+            else if (g_result.verdict != SAVED)
+                why = TUNE_OFFSET_KEPT;
+            else
+                offset = found;
+        }
+        measured->why[i] = (uint8_t)why;
+        measured->new_c_x10[i] = (int16_t)offset;
+    }
+}
+
+/* Keeps the old constants and offsets unless all of them are saved, by the same path as every other change. */
 static void save(void)
 {
+    tune_measured_t *measured = &g_result.measured;
+
     memcpy(g_result.old_model, settings_get_heat_model(), sizeof g_result.old_model);
+    judge_offsets();
     if (g_result.verdict == SAVED)
     {
         /* Range checked and all or nothing, as for constants set by hand. */
-        settings_save_result_t result = settings_set_heat_model(g_result.new_model) ? settings_save()
-                                                                                    : SETTINGS_SAVE_FAILED;
+        settings_save_result_t result = SETTINGS_SAVE_FAILED;
+
+        if (settings_set_heat_model(g_result.new_model))
+        {
+            set_offsets(measured->new_c_x10);
+            result = settings_save();
+        }
         if (result == SETTINGS_SAVE_FAILED)
         {
             (void)settings_set_heat_model(g_result.old_model);
+            set_offsets(measured->old_c_x10);
             if (++g_fit.save_tries < SAVE_TRIES)
                 return;
             g_result.verdict = NOT_SAVED;
+            judge_offsets();
         }
     }
     static const tune_outcome_t outcomes[] = {TUNE_SAVED, TUNE_TOO_ROUGH, TUNE_PROBE_STUCK, TUNE_NOT_SAVED};
     g_outcome = outcomes[g_result.verdict];
-    g_lines = LINE_OLD | LINE_NEW | LINE_VERDICT;
+    g_lines = LINE_OLD | LINE_NEW | LINE_LEFT | LINE_RIGHT | LINE_COOLING | LINE_VERDICT;
+    if (measured->why[0] == TUNE_OFFSET_NOW || measured->why[1] == TUNE_OFFSET_NOW)
+        g_lines |= LINE_ASSUMED;
     g_fit.step = IDLE;
+}
+
+const tune_measured_t *tune_measured(void)
+{
+    return &g_result.measured;
+}
+
+const char *tune_offset_reason(tune_offset_t why)
+{
+    static const char *const reasons[] = {
+        [TUNE_OFFSET_NOW] = "",
+        [TUNE_OFFSET_KEPT] = "",
+        [TUNE_OFFSET_NOT_A_SWITCH_ON] = "not a switch-on",
+        [TUNE_OFFSET_HEATED] = "heated too soon",
+        [TUNE_OFFSET_MOVED] = "reading moved",
+        [TUNE_OFFSET_BOARD_HOT] = "board over 35c",
+        [TUNE_OFFSET_UNREADABLE] = "probe unreadable",
+        [TUNE_OFFSET_CJ_UNREADABLE] = "cj unreadable",
+        [TUNE_OFFSET_AT_FLOOR] = "at zero floor",
+        [TUNE_OFFSET_TOO_FAR] = "over 20c off",
+    };
+    return reasons[why];
 }
 
 tune_outcome_t tune_outcome(uint32_t found[HEAT_CONSTANTS])
@@ -477,6 +670,26 @@ static void error_text(char out[12])
     snprintf(out, 12, "%u.%02u", root / 100U, root % 100U);
 }
 
+static void tenths_text(char out[12], int tenths)
+{
+    snprintf(out, 12, "%s%d.%d", tenths < 0 ? "-" : "", abs(tenths) / 10, abs(tenths) % 10);
+}
+
+static void offset_line(char *out, size_t size, unsigned side)
+{
+    const tune_measured_t *measured = &g_result.measured;
+    const char *name = side ? "right" : "left";
+    const char *why = tune_offset_reason((tune_offset_t)measured->why[side]);
+    char old[12], fresh[12];
+
+    tenths_text(old, measured->old_c_x10[side]);
+    tenths_text(fresh, measured->new_c_x10[side]);
+    if (measured->why[side] == TUNE_OFFSET_NOW)
+        snprintf(out, size, "# tune offset %s %s now %s C\n", name, old, fresh);
+    else
+        snprintf(out, size, "# tune offset %s %s kept%s%s\n", name, old, *why ? ": " : "", why);
+}
+
 bool tune_report_pending(void)
 {
     return g_lines != 0U;
@@ -499,6 +712,25 @@ bool tune_report(char *out, size_t size)
     case LINE_NEW:
         commands_format_model(out, size, "# tune new", g_result.new_model, "\n");
         return true;
+    case LINE_LEFT:
+    case LINE_RIGHT:
+        offset_line(out, size, line == LINE_RIGHT);
+        return true;
+    case LINE_ASSUMED:
+        snprintf(out, size,
+                 "# tune offsets assume the oven was switched off for at least 2 hours before this switch-on\n");
+        return true;
+    case LINE_COOLING:
+    {
+        char gap[12];
+        int fall = g_result.measured.fall_c_s_x100;
+
+        tenths_text(gap, g_result.measured.gap_c_x10);
+        /* The tune's fan stage is never pulsed. */
+        snprintf(out, size, "# tune cooling: fan 100 %%, fall %d.%02d C/s, sides up to %s C apart\n", fall / 100,
+                 fall % 100, gap);
+        return true;
+    }
     case LINE_VERDICT:
         error_text(error);
         snprintf(out, size, "# tune %s, fit error %s C\n", verdicts[g_result.verdict], error);

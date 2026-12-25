@@ -73,8 +73,14 @@ firmware; see NOTICE and LICENSE.
 - AUTO TUNE fits the heater model to your oven, about 8 minutes of heating and cooling and then the fit. It needs
   both sides under 40 C and says why when it cannot start. The cursor starts on BACK; move to START and press OK.
   STOP TUNE ends it with nothing saved. While it fits the heat is off and you may leave the page; the fit goes on
-  and AUTO TUNE shows the result when you come back: SAVED with the new constants, KEPT OLD with the reason, or
-  NOT SAVED. A stop latched before the save drops the fit. A serial `tune` shows the same page.
+  and AUTO TUNE shows the result when you come back: SAVED, KEPT OLD or NOT SAVED, on two views that UP or DOWN
+  turns between. One has what became of each probe offset and how the fan cooled, the other the constants and why
+  they were kept. SAVED opens on the first, the others on the second. A stop latched before the save drops the fit,
+  and so does saving a probe offset or gain. A serial `tune` shows the same page.
+- AUTO TUNE also sets the two probe offsets, from readings the oven takes by itself in the first minute after
+  switch-on. **Switch it off, with no run, for at least 2 hours first**, or good offsets may be replaced by ones wrong
+  by a few degrees. A side that fails a check keeps its offset and says why, and a tune that is not saved changes
+  neither. docs/USER_GUIDE.md has the checks, the reasons and how to put an old offset back.
 - HEATER MODEL (DEFAULT or SET) lists the five constants in use. RESTORE DEFAULTS puts back and saves the built-in
   ones, with no further question. Single values are set over serial (`model`).
 - SELECT PROFILE graphs one profile at a time. UP/DOWN goes through the built-ins and all eight custom slots;
@@ -179,8 +185,10 @@ firmware; see NOTICE and LICENSE.
 - `model` lists the heater model's five constants. `model <element s> <probe s> <rate> <loss> <convected>`
   replaces them all at once, and `model default` restores the built-in ones. See docs/CONTROL_STRATEGY.md.
 - `tune` runs the oven through a heating and cooling sequence of about 8 minutes, fits those constants and saves
-  them. It needs a cold oven (both sides under 40 °C) and can be ended with `stop`. SETUP > AUTO TUNE does the same.
-  See docs/CONTROL_STRATEGY.md.
+  them, together with the probe offsets measured after switch-on (see docs/USER_GUIDE.md). It needs a cold oven (both
+  sides under 40 °C) and can be ended with `stop`. SETUP > AUTO TUNE does the same. Before its last line, the
+  verdict, the report gives `# tune offset left …` and `# tune offset right …` (the old value, and the new one or why
+  it was kept) and `# tune cooling: …`. See docs/CONTROL_STRATEGY.md.
 - `eeprom dump` reads all 256 bytes while idle. `quiet` toggles standby rows until reboot. Run and hold
   rows and event lines continue. This setting is temporary.
 
@@ -251,8 +259,9 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
   start to end with no stop on one T-962 V2 on 2026-12-24: no solder paste was qualified and no board temperature
   measured. Their peak setpoints are at most 215 C at the sensors. Until qualification, only the leaded SN63PB37
   profile (205 C) is meant to be run, and only attended.
-- **Run the tuning before running any profile:** SETUP > AUTO TUNE (or the serial command `tune`), from a cold oven,
-  and check that it shows SAVED (serial replies `# tune saved`). The built-in heater model constants come from one heated run and may not
+- **Run the tuning before running any profile:** switch the oven off, with no run, for at least 2 hours, switch
+  it on, and run SETUP > AUTO TUNE (or the serial command `tune`). Check that it shows SAVED (serial replies
+  `# tune saved`) and what it made of each probe offset. The built-in heater model constants come from one heated run and may not
   fit your oven. With them, some simulated ovens stop a built-in profile with NO RISE although nothing is wrong. With
   ideal constants for each simulated oven (the values it was built from, not what `tune` fits), no simulated profile
   run started cold stopped that way.
@@ -265,8 +274,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 - Not checked on hardware: the heater output while the controller is in reset, how long a flash write takes, and
   how accurate the sensors and calibration are.
 - The model-based heat control has run on one T-962 V2 only: with its preheat in the five built-in runs of
-  2026-12-24. The tuning run has run on that oven too.
-- The files under docs/, except CONTROL_STRATEGY.md and PROFILES.md, describe the original firmware and have not
+  2026-12-24. The tuning run has run on that oven too; its offset measurement and cooling report have not.
+- The files under docs/, except CONTROL_STRATEGY.md, PROFILES.md and USER_GUIDE.md, describe the original firmware and have not
   been updated. Where they differ, this file and the code are right.
 
 ## Build and test
