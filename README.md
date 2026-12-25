@@ -37,7 +37,8 @@ firmware; see NOTICE and LICENSE.
   APART, the serial log says `# sides apart`, nothing beeps and the run goes on with the heater off until the sides
   have been within 60 C for three samples. With the fan off meanwhile, the gap may first widen, but has to be
   closing by 1 C at least every 30 s; a side that stops falling or rises under the fan, or a gap that stops closing, stops
-  the run as before. So does, during the alert only, a side whose raw reading has not changed for 15 seconds.
+  the run as before. So does, during the alert only, a side whose raw reading has not changed for 15 seconds. A probe fault during the
+  alert may show as the alert only, with the heat off.
   A gap that was there before the fan came on, one that opens at PROFILE FAN 0 or more than 10 s after the fan
   stopped, and every other stop are as before.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
