@@ -602,6 +602,10 @@ static storage_save_result_t save_change(void)
         reply = ONE_LINE;
         prepared = true;
     } else {
+        /* A probe's offset or gain (ids 9 to 12) set by hand: a fit still running must not replace it, and was not
+         * begun with it. No write is taken during a run, so only a fit is dropped. */
+        if (write_id >= 9U && write_id <= 12U)
+            tune_cancel();
         if (memcmp(settings_get(), &old, sizeof old) != 0) {
             app_refresh_settings_display();
             ui_serial_settings_changed();

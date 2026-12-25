@@ -41,6 +41,7 @@ typedef struct
     float hottest;  /* The hotter side's chamber so far. */
     int code[2];    /* -1: follow the probe. Anything else is what the input is stuck at. */
     float gain[2];  /* The share of the probe's rise that the input reads: 1 is healthy. */
+    float error[2]; /* What the input reads over the probe's rise, C, cold oven or hot: what an offset takes out. */
 } plant_t;
 
 static uint16_t plant_cj_code(void)
@@ -61,7 +62,7 @@ static uint16_t plant_code(plant_t *p, int side)
     float rise = p->probe[side] - AMBIENT_C;
     if (p->view && side == 0)
         rise = rise > p->view->flat ? rise - p->view->flat : 0.0f;
-    float code = roundf((rise * p->gain[side] + noise) / CODE_C);
+    float code = roundf((rise * p->gain[side] + p->error[side] + noise) / CODE_C);
     return code < 0.0f ? 0U : code > 4094.0f ? 4094U : (uint16_t)code;
 }
 

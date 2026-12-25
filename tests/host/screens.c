@@ -645,11 +645,14 @@ static void tune_cj_hot(void) { tune_refused("cold junction hot", 0, 0, 0, 450, 
 
 static plant_t plant;
 
+static float right_error; /* What the right input reads over its probe, C. */
+
 /* AUTO TUNE on a simulated oven, started from the panel. */
 static void start_tune_on(unsigned view, float mains, int left_code)
 {
     plant_reset(&plant, &OVENS[23], 1.0f, mains);
     plant.view = &VIEWS[view];
+    plant.error[1] = right_error; /* From the first sample. */
     plant_sample(&plant);
     host_model_lost_off = 1;
     app_init();
@@ -711,6 +714,24 @@ static void tune_run(void)
     tune_fit();
     NEED(tune_outcome(NULL) == TUNE_SAVED);
     shot("auto tune, saved");
+    tap(UP_Pin);
+    shot("auto tune, saved, constants");
+}
+
+/* The oven as measured: the right probe reads 11.2 C high and the left stands at the input's zero floor. */
+static void tune_offsets(void)
+{
+    right_error = 11.25f;
+    start_tune_on(12U, 1.0f, 0);
+    for (unsigned i = 0; !app_get_status()->heat_output_on; ++i) {
+        plant_cycle(&plant); /* The tune waits for the sample, the left input at its floor. */
+        NEED(i < 1000U);
+    }
+    plant.code[0] = -1; /* It reads once the oven is warm, so the tune does not find it stuck. */
+    tune_to_end(false);
+    tune_fit();
+    NEED(tune_outcome(NULL) == TUNE_SAVED && settings_get()->right_offset_c_x10 < -100);
+    shot("auto tune, offset replaced");
 }
 
 static void tune_rough(void)
@@ -720,6 +741,8 @@ static void tune_rough(void)
     tune_fit();
     NEED(tune_outcome(NULL) == TUNE_TOO_ROUGH);
     shot("auto tune, too rough");
+    tap(UP_Pin);
+    shot("auto tune, too rough, offsets");
 }
 
 /* Left while fitting, the defaults restored on HEATER MODEL, then back to the result. */
@@ -740,6 +763,7 @@ static void tune_restored(void)
     tap(OK_START_Pin); /* AUTO TUNE */
     cycles(2);
     NEED(!memcmp(settings_get_heat_model(), settings_default_heat_model(), HEAT_CONSTANTS * sizeof(uint32_t)));
+    tap(UP_Pin); /* The constants. */
     shot("auto tune, saved then defaults restored");
 }
 
@@ -750,6 +774,8 @@ static void tune_stuck(void)
     tune_fit();
     NEED(tune_outcome(NULL) == TUNE_PROBE_STUCK);
     shot("auto tune, probe stuck");
+    tap(UP_Pin);
+    shot("auto tune, probe stuck, offsets");
 }
 
 static void tune_not_saved(void)
@@ -760,6 +786,8 @@ static void tune_not_saved(void)
     tune_fit();
     NEED(tune_outcome(NULL) == TUNE_NOT_SAVED);
     shot("auto tune, flash write failed");
+    tap(UP_Pin);
+    shot("auto tune, flash write failed, offsets");
 }
 
 static void tune_cut_short(void)
@@ -933,6 +961,7 @@ static const struct {
     {"tune, cj bad", tune_cj_bad, true},
     {"tune, cj hot", tune_cj_hot, true},
     {"tune, run", tune_run, true},
+    {"tune, offsets", tune_offsets, true},
     {"tune, restored", tune_restored, true},
     {"tune, rough", tune_rough, true},
     {"tune, stuck", tune_stuck, true},

@@ -98,11 +98,11 @@ static inline bool menu_profile_row(const char *name, bool untested)
 /* The side column's 3x5 font. Each octal digit is a row, the top one first, and 4 is its left column. */
 static uint16_t small_glyph(char c)
 {
-    static const char letters[] = "ABCDEFGHIJKLMNOPRSTUVWYZ,- :0123456789";
+    static const char letters[] = "ABCDEFGHIJKLMNOPRSTUVWYZ,- :0123456789/";
     static const uint16_t glyphs[] = {
         025755, 065656, 034443, 065556, 074647, 074644, 034553, 055755, 072227, 011152, 055655, 044447, 057755, 065555,
         025552, 065644, 065655, 034216, 072222, 055557, 055552, 055775, 055222, 071247, 000024, 000700, 000000, 002020,
-        075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316
+        075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316, 011244
     };
     const char *at = strchr(letters, c);
     CHECK(c && at);
