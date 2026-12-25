@@ -405,9 +405,10 @@ No stop can see two probes that both read low, and the run then heats the oven f
 
 ## What this leaves open
 
-- **Healthy custom profiles that peak at 260 C after a steep last step overshoot**: simulated, 1,348 of 43,680
-  soak-then-ramp runs reach 280 C or more, 151 of them without a stop, the same as before the work on the climb into
-  the peak and the two powers ahead of a bend.
+- **Healthy custom profiles with a high peak overshoot.** Simulated, 1,348 of 43,680 soak-then-ramp runs reach 280 C
+  or more, all but 3 of them with a 260 C peak, after gentle last rises as well as steep ones. 151 of them are not
+  stopped, 122 of those after a last rise of 10 s or less. The same as before the work on the climb into the peak and
+  the two powers ahead of a bend.
 - **A probe that freezes in a profile's climb into its peak is not always stopped.** The model-lost rule counts the
   drift's fall inside a 5 C band of the reading, and where that band lies when the probe freezes decides whether the
   fall is seen in time: a second earlier or later can change the answer, before and after the climb was planned as
