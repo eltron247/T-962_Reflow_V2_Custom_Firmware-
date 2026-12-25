@@ -17,8 +17,9 @@
 #define HOLD_WARMUP_MS 3600000U
 #define MAX_BAKE_MS 43200000U
 /* The fan blows on the left probe, so a fast cool-down can take the sides past 60 C apart with both probes right.
- * While the steady fan cools and both sides fall, that is an alert with the heat off, not a stop. The figures are
- * from the logged fall of a LOWTEMP SNBI run at PROFILE FAN 100; the times are requirement times. */
+ * While the fan cools and both sides fall, that is an alert with the heat off, not a stop. The figures are
+ * from the logged fall of a LOWTEMP SNBI run at PROFILE FAN 100; the times are requirement times. A slower fall, as
+ * some simulated ovens have at a lower PROFILE FAN, can miss them and then stops. */
 #define FALL_STEP_C_X10 10       /* A new low is 1 C under the last one, well above the readings' flicker. */
 #define FALL_RISE_C_X10 60       /* A side this far above its lowest rises: the right climbed 2.7 C at first. */
 #define FALL_SIDE_MS 20000U      /* For each side: the right went 8 s without a new low. */
@@ -302,11 +303,12 @@ static void excuse(void)
 /* For a cycle of a run: whether sides more than 60 C apart are the fan's cooling, and so no stop. Excused from
  * the first such cycle, the gap stays excused, fan on or off, until it has been within the limit for three
  * cycles, so that a flicker at the limit neither lets the heat on nor stops a gap that is closing. It can only
- * begin under a steady fan that has seen the sides within the limit, or within FAN_LAG_MS after one stops that had
- * both sides falling within the limit, no heat asked for since: a gap that was there before is a fault. */
+ * begin under a cooling fan, a profile's pulses not breaking it (see fan_cooling), that has seen the sides within
+ * the limit, or within FAN_LAG_MS after such a fan stops that had both sides falling within the limit, no heat
+ * asked for since: a gap that was there before is a fault. */
 static bool fan_excuses(uint32_t now, const supervisor_cycle_t *c, int16_t average)
 {
-    bool fan = c->fan_steady && !c->heat_request;
+    bool fan = c->fan_cooling && !c->heat_request;
     if (!fan) {
         if (fan_fall)
             fan_stopped = now; /* The first cycle without it. */

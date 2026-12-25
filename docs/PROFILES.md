@@ -18,11 +18,11 @@ they hold, and the screen does not mark them.
 On this oven PROFILE FAN 100 % cooled the left side much faster than the right: in the cooling at the end of LOWTEMP
 SNBI the sides came 46 C apart by the display (44.8 C during the run, 46.3 C a few seconds after it ended), 57 C
 uncorrected, against the 60 C limit. The side-gap alert was added after these runs: firmware 6367d72 did not have it,
-and it has not run on an oven. With it, a gap over 60 C is an alert and not a stop when it opens while the unpulsed
-fan cools both falling sides, or within 10 s after it stops with no heat asked for since: the screen shows SIDES APART
-and the run goes on with the heater off until the sides are within 60 C again. It still stops if a side stops cooling
-under the fan, if the gap stops closing once the fan is off, or if a raw reading stays unchanged for 15 s; the README
-has the conditions.
+and in this form it has not run on an oven. With it, a gap over 60 C is an alert and not a stop when it opens while
+the fan cools both falling sides (at any PROFILE FAN above 0, through the off part of its pulses), or within 10 s
+after it stops with no heat asked for since: the screen shows SIDES APART and the run goes on with the heater off
+until the sides are within 60 C again. It still stops if a side or the average stops cooling under the fan, if the gap
+stops closing once the fan is off, or if a raw reading stays unchanged for 15 s; the README has the conditions.
 
 ## What the numbers mean
 

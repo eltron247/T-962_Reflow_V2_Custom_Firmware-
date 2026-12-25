@@ -27,16 +27,18 @@ firmware; see NOTICE and LICENSE.
   peak. If both probes are unavailable at that point, heat stays off and the profile waits for a valid reading
   before it can complete. Persistent probe failure displays SENSOR FAULT and logs `# stop PROBE`.
 - The fan blows on the left probe, so a fast cool-down can take the sides more than 60 C apart with both probes
-  right. That is an alert instead of a stop only when the gap opens while the fan runs unpulsed (a manual hold, a
-  tune, or a profile at PROFILE FAN 100) and both sides are falling: neither has climbed 6 C above its lowest since
-  the fan came on, each has lost another 1 C within 20 s, and their average within 8 s. The probes lag the fan, so
-  the same holds for a gap that opens within 10 s after such a fan stops, if it was falling so with both sides at
-  least 1 C down and within 60 C, and no heat has been asked for since. The run screen shows SIDES
+  right. That is an alert instead of a stop only when the gap opens while the fan cools (in a manual hold, a tune,
+  or a profile at any PROFILE FAN above 0 for as long as it asks for the fan, the off part of its pulses included)
+  and both sides are falling: neither has climbed 6 C above its lowest since the fan came on, each has lost another
+  1 C within 20 s, and their average within 8 s. The probes lag the fan, so the same holds for a gap that opens
+  within 10 s after such a fan stops, if it was falling so with both sides at least 1 C down and within 60 C, and no
+  heat has been asked for since. Those times were set from falls at 100 %: in simulation some slower falls at 10 to
+  50 % still stop, a side or the average not 1 C down in its time. The run screen shows SIDES
   APART, the serial log says `# sides apart`, nothing beeps and the run goes on with the heater off until the sides
   have been within 60 C for three samples. With the fan off meanwhile, the gap may first widen, but has to be
   closing by 1 C at least every 30 s; a side that stops falling or rises under the fan, or a gap that stops closing, stops
   the run as before. So does, during the alert only, a side whose raw reading has not changed for 15 seconds.
-  A gap that was there before the fan came on, one that opens with the fan pulsed or more than 10 s after it
+  A gap that was there before the fan came on, one that opens at PROFILE FAN 0 or more than 10 s after the fan
   stopped, and every other stop are as before.
 - An independent watchdog resets the controller if the program stops running. After a crash or a watchdog reset the
   oven starts idle and shows why.

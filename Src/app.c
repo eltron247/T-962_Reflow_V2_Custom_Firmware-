@@ -237,6 +237,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
     const control_status_t *control = control_get_status();
     uint8_t heat_on = 0U;
     uint8_t fan_on = 0U;
+    uint8_t between_pulses = 0U; /* A profile's fan is asked for and its pulse is off. */
 
     if (g_app.fault_critical != 0U)
     {
@@ -289,6 +290,7 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
                     if (pulse_pos_ms >= on_time_ms)
                     {
                         fan_on = 0U;
+                        between_pulses = 1U;
                     }
                 }
             }
@@ -297,8 +299,8 @@ static void app_apply_outputs(uint32_t now_ms, supervisor_cycle_t *cycle)
 
     cycle->heat_request = heat_on;
     cycle->fan_request = fan_on;
-    cycle->fan_steady = fan_on != 0U && (g_app.profile_active == 0U ||
-                                         settings_get()->profile_fan_duty_percent >= APP_PROFILE_FAN_DUTY_MAX_PCT);
+    cycle->fan_cooling = (fan_on != 0U || between_pulses != 0U) &&
+                         (g_app.profile_active == 0U || settings_get()->profile_fan_duty_percent > 0U);
     g_app.heat_output_on = supervisor_step(now_ms, cycle);
     control_outputs_applied(g_app.heat_output_on != 0U, (FAN_CTRL_GPIO_Port->ODR & FAN_CTRL_Pin) != 0U);
     g_app.fault_bits = faults_display_bits(cycle, supervisor_stop()->cause);

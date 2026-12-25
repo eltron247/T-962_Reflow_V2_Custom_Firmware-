@@ -23,7 +23,7 @@ typedef struct {
     int16_t calibrated[2], uncalibrated[2], peak[2];
     bool valid[2], cj_valid, cj_hot;
     bool heating, cannot_follow, heat_request, fan_request, control_complete;
-    bool fan_steady;  /* The fan is asked for and not pulsed: no profile runs, or PROFILE FAN is 100. */
+    bool fan_cooling; /* The fan is on, or a profile at a PROFILE FAN above 0 asks for it and is between pulses. */
     int16_t target;
     uint16_t code[2]; /* The probes' raw ADC codes, before the filter. */
     bool model_lost;  /* The readings no longer fit the heat applied. */
