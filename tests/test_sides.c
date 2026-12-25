@@ -636,6 +636,183 @@ static void run_end_forgets(void)
     CHECK(until_disagree(false, 0.0, 0.0) == 3U);
 }
 
+/* ---- One probe stuck in a profile's climb. ---- */
+
+typedef enum { HOLD_RUN, TUNE_RUN, PROFILE_RUN } run_kind_t;
+
+/* A run from 50 C with the right side 10 C above the left, both codes flickering well away from 0. */
+static void start_climb(run_kind_t kind)
+{
+    cycle_reset();
+    left = 500.0;
+    right = 600.0;
+    c.target = 500;
+    c.code[0] = 500;
+    c.code[1] = 600;
+    supervisor_init(0);
+    if (kind == PROFILE_RUN)
+        supervisor_begin_profile(0, c.target, 600000U, 2500);
+    else if (kind == TUNE_RUN)
+        supervisor_begin_tune(0, c.target);
+    else
+        supervisor_begin_run(0, c.target, 0);
+    CHECK(feed(false));
+}
+
+/* This many cycles, the setpoint and each side's reading changing by this many tenths a cycle: how many of them
+ * passed when the run stopped, 0 if it did not. */
+static unsigned climb(unsigned cycles, int dtarget, int dleft, int dright)
+{
+    for (unsigned k = 1; k <= cycles; ++k) {
+        c.target = (int16_t)(c.target + dtarget);
+        left += dleft;
+        right += dright;
+        bool heated = feed(false);
+        if (supervisor_stop()->cause != STOP_NONE) {
+            CHECK(!heated && !heating_pin());
+            return k;
+        }
+        CHECK(heated);
+    }
+    return 0;
+}
+
+static void stopped_on(unsigned side)
+{
+    CHECK(supervisor_stop()->cause == STOP_PROBE);
+    CHECK(supervisor_stop()->side == (side ? SIDE_RIGHT : SIDE_LEFT));
+}
+
+/* The setpoint 10 C up and the other side 5 C up since the code last changed, whichever is met later. */
+static void a_side_stuck_in_a_climb(void)
+{
+    for (unsigned side = 0; side < 2; ++side) { /* The right is the hotter. */
+        start_climb(PROFILE_RUN);
+        frozen[side] = true;
+        CHECK(climb(100, 5, side ? 4 : 0, side ? 0 : 4) == 20U); /* The setpoint is the later. */
+        stopped_on(side);
+        CHECK(!feed(false) && supervisor_stop()->ready && supervisor_acknowledge());
+
+        start_climb(PROFILE_RUN);
+        frozen[side] = true;
+        CHECK(climb(100, 10, side ? 2 : 0, side ? 0 : 2) == 25U); /* The other side is. */
+        stopped_on(side);
+    }
+    /* Code 1 is not the floor. */
+    start_climb(PROFILE_RUN);
+    c.code[0] = 1;
+    CHECK(!climb(1, 0, 0, 0)); /* The flicker: code 0, then 1 again, which then stands. */
+    CHECK(!climb(1, 0, 0, 0) && c.code[0] == 1);
+    frozen[0] = true;
+    CHECK(climb(100, 5, 0, 4) == 20U);
+    stopped_on(0);
+}
+
+/* Each change of the code, and each fall of the setpoint, starts the count again from there. */
+static void what_restarts_the_count(void)
+{
+    start_climb(PROFILE_RUN);
+    frozen[0] = true;
+    CHECK(!climb(19, 5, 0, 5));
+    frozen[0] = false;
+    CHECK(!climb(1, 0, 0, 0));
+    frozen[0] = true;
+    CHECK(!climb(19, 5, 0, 5));
+    CHECK(climb(100, 5, 0, 5) == 1U);
+
+    start_climb(PROFILE_RUN);
+    frozen[0] = true;
+    CHECK(!climb(19, 5, 0, 5));
+    CHECK(!climb(1, -20, 0, 0));
+    CHECK(!climb(19, 5, 0, 5));
+    CHECK(climb(100, 5, 0, 5) == 1U);
+    stopped_on(0);
+}
+
+/* The aim jumps ahead when a rise starts after a soak. The other side's rise counts from there, and the jump
+ * itself counts as climbed: a short step out of a soak is nothing but the jump. */
+static void after_a_jump_of_the_setpoint(void)
+{
+    for (unsigned side = 0; side < 2; ++side) {
+        start_climb(PROFILE_RUN);
+        frozen[side] = true;
+        CHECK(!climb(40, 0, side ? 2 : 0, side ? 0 : 2)); /* The soak: the other side 8 C up. */
+        CHECK(!climb(1, 120, 0, 0));
+        CHECK(climb(100, 0, side ? 5 : 0, side ? 0 : 5) == 10U); /* The setpoint goes no further. */
+        stopped_on(side);
+
+        /* A soak at 100 C, then 160 C in 40 s: the other side goes from 95 to 100 C while the soak settles. */
+        start_climb(PROFILE_RUN);
+        c.target = 1000;
+        left = right = 950.0;
+        CHECK(!climb(1, 0, 0, 0)); /* Both codes flicker: the count starts here. */
+        frozen[side] = true;
+        CHECK(!climb(50, 0, side ? 1 : 0, side ? 0 : 1));
+        CHECK(!climb(1, 120, 0, 0)); /* The aim 8 s ahead. */
+        CHECK(!climb(49, 0, side ? 1 : 0, side ? 0 : 1));
+        CHECK(climb(1, 0, side ? 1 : 0, side ? 0 : 1) == 1U); /* 5 C gained since the jump. */
+        stopped_on(side);
+    }
+    /* 5 C in one cycle is no jump, 5.1 C is: the reading it starts from moves with every one. */
+    start_climb(PROFILE_RUN);
+    frozen[0] = true;
+    CHECK(climb(4, 50, 0, 50) == 2U);
+    start_climb(PROFILE_RUN);
+    frozen[0] = true;
+    CHECK(!climb(4, 51, 0, 50));
+}
+
+/* A conversion that times out gives UINT16_MAX for one cycle, and then the stuck code again. */
+static void a_failed_sample_is_no_change_of_code(void)
+{
+    for (unsigned side = 0; side < 2; ++side) {
+        start_climb(PROFILE_RUN);
+        frozen[side] = true;
+        CHECK(!climb(19, 5, side ? 5 : 0, side ? 0 : 5));
+        uint16_t stuck_at = c.code[side];
+        c.code[side] = UINT16_MAX;
+        c.valid[side] = false;
+        CHECK(!feed(false) && supervisor_stop()->cause == STOP_NONE);
+        c.code[side] = stuck_at;
+        c.valid[side] = true;
+        CHECK(climb(100, 5, side ? 5 : 0, side ? 0 : 5) == 1U);
+        stopped_on(side);
+    }
+}
+
+static void a_stuck_side_the_climb_rule_leaves_alone(void)
+{
+    /* Not in a profile: a hold, a bake or a tune, whatever their setpoint does. */
+    for (run_kind_t kind = HOLD_RUN; kind <= TUNE_RUN; ++kind)
+        for (unsigned side = 0; side < 2; ++side) {
+            start_climb(kind);
+            frozen[side] = true;
+            CHECK(!climb(50, 10, side ? 5 : 0, side ? 0 : 5));
+        }
+    for (unsigned side = 0; side < 2; ++side) {
+        /* A setpoint that stands, then one that falls, while the other side still rises. */
+        start_climb(PROFILE_RUN);
+        c.target = 1000;
+        CHECK(!climb(1, 0, 0, 0)); /* Both codes flicker: the count starts here. */
+        frozen[side] = true;
+        CHECK(!climb(80, 0, side ? 2 : 0, side ? 0 : 2));
+        CHECK(!climb(80, -5, side ? 2 : 0, side ? 0 : 2));
+        /* The other side 4.9 C up and no more. */
+        start_climb(PROFILE_RUN);
+        frozen[side] = true;
+        CHECK(!climb(7, 10, side ? 7 : 0, side ? 0 : 7));
+        CHECK(!climb(50, 10, 0, 0));
+        /* A side that flickers, its reading going nowhere. */
+        start_climb(PROFILE_RUN);
+        CHECK(!climb(50, 10, side ? 5 : 0, side ? 0 : 5));
+        /* A side at code 0: the amplifier's floor. */
+        start_climb(PROFILE_RUN);
+        c.code[side] = 0;
+        frozen[side] = true;
+        CHECK(!climb(50, 10, side ? 5 : 0, side ? 0 : 5));
+    }
+}
+
 /* ---- The whole application on a simulated oven whose fan blows on the left probe. ---- */
 
 /* The view that fits the logged fall best, its fan effect fitted per side to those 19 s (1.3 C rms): the fan
@@ -1039,6 +1216,11 @@ int main(void)
     failed |= test_case("the fan stopping and starting keeps the excuse", fan_comes_back);
     failed |= test_case("every other stop still ends the run", other_stops);
     failed |= test_case("a run's end forgets the excuse", run_end_forgets);
+    failed |= test_case("a side stuck in a profile's climb stops the run", a_side_stuck_in_a_climb);
+    failed |= test_case("a code change or a falling setpoint restarts the climb", what_restarts_the_count);
+    failed |= test_case("after a jump the other side's rise counts from it", after_a_jump_of_the_setpoint);
+    failed |= test_case("a failed sample does not restart a stuck side's climb", a_failed_sample_is_no_change_of_code);
+    failed |= test_case("the climb rule leaves holds, falls, flicker and code 0", a_stuck_side_the_climb_rule_leaves_alone);
     failed |= test_case("a profile's fan fall finishes with the alert shown", profile_fall);
     failed |= test_case("the fall fitted to the SN63PB37 run finishes with no alert", profile_fall_sn63);
     for (unsigned i = 0; i < 3; ++i) {

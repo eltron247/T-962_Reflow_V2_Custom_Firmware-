@@ -30,6 +30,14 @@
 /* The probes lag the fan: a gap may first pass 60 C this long after a fan that was cooling has stopped. The logged
  * fall's gap widened by 10 C in the 8 s after it. A requirement time. */
 #define FAN_LAG_MS 10000U
+/* One probe stopped in a profile's climb: the setpoint has risen this far, and the other side's reading this far,
+ * with not one change of its code. In degrees climbed, so no oven's speed counts. */
+#define CLIMB_SETPOINT_C_X10 100
+#define CLIMB_OTHER_C_X10 50
+/* A setpoint that rises further than this from one cycle to the next has jumped, as the aim does when a rise
+ * starts. The other side's rise then counts from the jump: what it gained before says nothing of this climb. The
+ * jump itself counts as climbed, for a short step out of a soak is nothing else. */
+#define CLIMB_JUMP_C_X10 50
 
 _Static_assert(MAX_PROFILE_MS >= PROFILE_MAX_STEPS * PROFILE_MAX_STEP_SECONDS * 1000U,
                "supervisor duration must cover all steps");
@@ -64,6 +72,11 @@ static bool fan_lag; /* The fan's last cycle had both sides down and falling, wi
 static uint32_t fan_stopped;
 static uint16_t side_code[2];
 static uint32_t side_code_since[2];
+/* For each side, its code, and the setpoint and the other side's uncalibrated reading where its climb is counted
+ * from: at the last change of that code, or the setpoint's last fall; the reading also at its last jump.
+ * INT16_MAX: at the next readable cycle. */
+static int16_t climb_setpoint[2], climb_other[2], climb_last_setpoint;
+static uint16_t climb_code[2];
 
 void safety_early_heat_off(void)
 {
@@ -160,8 +173,10 @@ static void begin_run(uint32_t now, int16_t target, bool profile, uint32_t limit
     still = (supervisor_still_t){0};
     still_restart = true;
     fan_fall = excused = fan_lag = false;
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < 2; ++i) {
         ceiling[i] = last.calibrated[i] > target ? last.calibrated[i] : target;
+        climb_setpoint[i] = INT16_MAX;
+    }
 }
 
 void supervisor_begin_run(uint32_t now, int16_t target, uint32_t bake_ms)
@@ -235,6 +250,31 @@ static void watch_codes(uint32_t interval, const uint16_t code[2])
     {
         code_moved = false;
         latch(STOP_PROBE, SIDE_BOTH);
+    }
+}
+
+/* One probe stuck in a profile's climb holds the average down, and the run heats on to make it up: the rule above
+ * needs both. A side at code 0 is left out: a healthy probe stays there until the chamber is above its amplifier's
+ * floor while the other side rises, and one that is dead there parts from the other side by 60 C. A code that still
+ * flickers is never seen as stuck. The codes are those of readable cycles only, so that a sample that failed is no
+ * change. */
+static void watch_climb(const supervisor_cycle_t *c)
+{
+    bool jumped = c->target - climb_last_setpoint > CLIMB_JUMP_C_X10;
+    if (c->target < climb_last_setpoint)
+        climb_setpoint[0] = climb_setpoint[1] = INT16_MAX;
+    climb_last_setpoint = c->target;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (climb_setpoint[i] == INT16_MAX || c->code[i] != climb_code[i]) {
+            climb_code[i] = c->code[i];
+            climb_setpoint[i] = c->target;
+            climb_other[i] = c->uncalibrated[!i]; /* A calibration setting is no rise. */
+        } else if (jumped) {
+            climb_other[i] = c->uncalibrated[!i];
+        } else if (c->code[i] != 0U && c->target - climb_setpoint[i] >= CLIMB_SETPOINT_C_X10 &&
+                   c->uncalibrated[!i] - climb_other[i] >= CLIMB_OTHER_C_X10) {
+            latch(STOP_PROBE, i == 0 ? SIDE_LEFT : SIDE_RIGHT);
+        }
     }
 }
 
@@ -445,6 +485,8 @@ bool supervisor_step(uint32_t now, const supervisor_cycle_t *c)
             latch(STOP_NO_RISE, SIDE_BOTH);
         if (stop.cause == STOP_NONE) /* The codes a frozen-code stop saw stay, to compare with. */
             watch_codes(interval, c->code);
+        if (profile_run && readable)
+            watch_climb(c);
         if (total_pause_ms > MAX_PROFILE_PAUSE_MS || now - run_start - total_pause_ms >= run_limit_ms)
             latch(STOP_TIME, SIDE_BOTH);
     }

@@ -688,6 +688,76 @@ static void stopped_plateau(void)
     run_parallel(AFTER_PEAK_CASES, sizeof(after_peak_t), stopped_plateau_run);
 }
 
+/* One probe's code stands still from a minute before SAC305's climb into its peak, the other healthy. The average
+ * then reads low and the run heats on: with the right probe stuck the oven passed 300 C. */
+static void one_stuck_run(unsigned side, void *out)
+{
+    plant_t p;
+    const oven_t *oven = &OVENS[plausible_ovens[5]];
+    plant_reset(&p, oven, 1.25f, 1.15f);
+    app_init();
+    profiles_select_builtin(PROFILE_BUILTIN_SAC305);
+    app_toggle_profile(host_tick);
+    run_to(&p, 120000);
+    p.code[side] = host_adc[side ? 2 : 0];
+    while (running())
+        plant_cycle(&p);
+    supervisor_stop_t stop = *supervisor_stop();
+    for (unsigned k = 0; k < 720; ++k) { /* The elements go on heating. */
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    printf("  %s probe stuck in the climb: cause %d, hottest side %.1f C\n", side ? "right" : "left", stop.cause,
+           p.hottest);
+    CHECK(stop.cause == STOP_PROBE && stop.side == (side ? SIDE_RIGHT : SIDE_LEFT));
+    CHECK(p.hottest < 280.0f);
+    *(uint8_t *)out = 1;
+}
+
+static void one_probe_stuck_in_a_climb(void) { run_parallel(2U, 1, one_stuck_run); }
+
+/* A soak, then a step so short that the aim's jump is all or most of the rise. A probe whose code stands still from
+ * late in the soak is stopped by the step; with nothing wrong the profile finishes. A cooler probe stuck much
+ * earlier can end above target in the soak itself, as the hotter side makes up its share of the average. */
+static const profile_step_t SOAK_STEPS[][5] = {
+    {{1500, 90000}, {1800, 90000}, {1800, 90000}, {2400, 8000}, {2400, 60000}},
+    {{1500, 90000}, {1800, 90000}, {1700, 90000}, {2150, 10000}, {2150, 60000}},
+    {{1500, 90000}, {1800, 90000}, {2000, 90000}, {2400, 5000}, {2400, 60000}},
+};
+#define SOAK_SHAPES (sizeof SOAK_STEPS / sizeof SOAK_STEPS[0])
+enum { SOUND_RUN, LEFT_STUCK, RIGHT_STUCK, SOAK_FAULTS };
+
+static void soak_step_run(unsigned index, void *out)
+{
+    unsigned shape = index / SOAK_FAULTS, fault = index % SOAK_FAULTS, side = fault == RIGHT_STUCK;
+    plant_t p;
+    plant_reset(&p, &OVENS[23], 1.25f, 1.15f);
+    app_init();
+    start_steps(SOAK_STEPS[shape], 5);
+    run_to(&p, 260000); /* 10 s before the soak ends. */
+    if (fault != SOUND_RUN)
+        p.code[side] = host_adc[side ? 2 : 0];
+    while (running())
+        plant_cycle(&p);
+    supervisor_stop_t stop = *supervisor_stop();
+    bool completed = profiles_get_status()->completed;
+    for (unsigned k = 0; k < 720; ++k) { /* The elements go on heating. */
+        plant_cycle(&p);
+        CHECK(!heat_pin());
+    }
+    printf("  soak %d then %d C in %u s, %-11s: cause %d, hottest side %.1f C\n",
+           SOAK_STEPS[shape][2].target_c_x10 / 10, SOAK_STEPS[shape][3].target_c_x10 / 10,
+           (unsigned)(SOAK_STEPS[shape][3].duration_ms / 1000U),
+           fault == SOUND_RUN ? "sound" : side ? "right stuck" : "left stuck", stop.cause, p.hottest);
+    if (fault == SOUND_RUN)
+        CHECK(stop.cause == STOP_NONE && completed);
+    else
+        CHECK(stop.cause == STOP_PROBE && stop.side == (side ? SIDE_RIGHT : SIDE_LEFT) && p.hottest < 280.0f);
+    *(uint8_t *)out = 1;
+}
+
+static void one_probe_stuck_in_a_soak(void) { run_parallel(SOAK_SHAPES * SOAK_FAULTS, 1, soak_step_run); }
+
 /* Both probes stick, codes unchanging, on the 150 C plateau, and the oven gets no hotter than it already has been.
  * That is all this shows. It is not so under a plateau near the peak, nor with codes that still flicker, which only
  * the model-lost rule covers (D-66; docs/CONTROL_STRATEGY.md, "What this leaves open"). */
@@ -1795,6 +1865,8 @@ int main(void)
     failed |= test_case("both probes frozen on 40 ovens stop below 280 C", frozen_probes);
     failed |= test_case("random constants and random freezes stay below 280 C up to 200 C", random_freezes);
     failed |= test_case("one probe frozen alone still stops", one_probe_frozen);
+    failed |= test_case("one probe stuck in a profile's climb stops it", one_probe_stuck_in_a_climb);
+    failed |= test_case("one probe stuck in a soak is stopped by a short step out of it", one_probe_stuck_in_a_soak);
     failed |= test_case("cold inputs that have not moved yet do not stop", cold_starts);
     failed |= test_case("a fan weaker than the model's causes no false stop", fan_gives_no_false_stop);
     failed |= test_case("both probes frozen with the fan cycling still stop", frozen_probes_with_the_fan);
