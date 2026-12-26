@@ -63,9 +63,10 @@ firmware; see NOTICE and LICENSE.
   log, SEE LICENSE, NOTICE and, on a chip reporting under 128 KB of flash, that settings are not saved. Any key
   returns to MAIN MENU.
 - SETUP is one scrolling list: UNITS, FINISH BEEP, PROFILE FAN duty, CASE FAN temperature, LEFT GAIN, LEFT OFFSET,
-  RIGHT GAIN, RIGHT OFFSET, FAN DEADBAND, GRAPH TEMP scale, AUTO TUNE, HEATER MODEL, MANUAL FAN,
+  RIGHT GAIN, RIGHT OFFSET, UNIFIED OFFSET, FAN DEADBAND, GRAPH TEMP scale, AUTO TUNE, HEATER MODEL, MANUAL FAN,
   DIAGNOSTICS, FACTORY RESET and BACK. OK edits a value, UP/DOWN change it (holding goes on to larger steps) and OK saves it; a stop restores it. MANUAL
-  FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature. DIAGNOSTICS has
+  FAN turns the fan on and off with OK. A selected gain or offset shows that probe's temperature, marked
+  SENSOR when the unified offset is not 0 (docs/USER_GUIDE.md). DIAGNOSTICS has
   the raw readings and the EEPROM test, and FACTORY RESET asks first. GRAPH TEMP scale stretches the graphs'
   temperature axis. The graph time scale (serial setting 8) is still stored, but the screen no longer lists it.
 - FINISH BEEP is the sound at the end of a profile or a timed bake. UP goes from DEFAULT to OFF, the tunes by name
@@ -149,7 +150,7 @@ firmware; see NOTICE and LICENSE.
 
 - `about` reports the firmware version and build commit. Local changes add `-dirty`. Builds without Git
   metadata and host tests report `unknown`.
-- `values` shows the latest readings and setpoint in Celsius, the heat and fan output pins, the planned heater
+- `values` shows the latest readings and setpoint in Celsius (board temperatures when there is a unified offset), the heat and fan output pins, the planned heater
   power, the model's drift in C/s, the longest time and most heat through which neither raw reading changed in the
   current or last run, the mode, and any latched stop. Unavailable readings are marked `invalid`. The average requires both probes
   and a valid cold junction. `list settings` shows the current settings with their ranges.
@@ -165,7 +166,8 @@ firmware; see NOTICE and LICENSE.
 - `select profile <id>` saves the selection and updates the oven's menus. `setting <id> <value>`
   takes the decimal precision and range shown by `list settings`. Setting 13 is the finish beep: 1 to 200 tenths of
   a second, 251 for off, 0 for DEFAULT, or a tune: 201 MARIO, 202 COIN, 203 ZELDA, 204 IMPERIAL, 205 TETRIS,
-  206 WM TELL, 207 BEETHOVEN, 208 HAIRCUT, 209 JINGLE, 210 ROCK YOU. A number with no tune is DEFAULT. Use a leading
+  206 WM TELL, 207 BEETHOVEN, 208 HAIRCUT, 209 JINGLE, 210 ROCK YOU. A number with no tune is DEFAULT. Setting 14 is
+  the unified offset (docs/USER_GUIDE.md). Use a leading
   digit before a decimal point and write temperatures in Celsius even with a Fahrenheit display. Before `# ok`,
   a successful setting replies with `# <id> <name> <value>` for the stored value, in list format
   without the range.
@@ -259,7 +261,7 @@ while one is open. Close it first, or use the oven's buttons.
   close it there first.
 - **Library:** the profiles in `tools/profiles/`, each with its source and notes, to load into a slot's editor.
 - **Machine:** back up and restore the settings, the heater model and the custom profiles; start AUTO TUNE and keep
-  its report.
+  its report. A setting that the backup file or the oven's older firmware does not have is left alone, and said.
 
 Backups, tune reports and unsaved edits go in `~/t962/`, or the folder given with `--data`. Closing or
 disconnecting leaves a running oven running. Only one program can use the port: close any other one first. On Linux
@@ -275,7 +277,8 @@ Tested on Linux; macOS and Windows have not been tried.
   that duration from the start. Omitting seconds leaves the timer off and limits the hold to
   one hour. The target and timer apply only to that run. START on the oven still uses the
   saved setpoint and timer. Before `# ok`, a successful start replies with `# reflow <profile name>`,
-  `# bake <C> C <seconds> s`, or `# bake <C> C no timer`.
+  `# bake <C> C <seconds> s`, or `# bake <C> C no timer`. A target over what the unified offset lets the sensors'
+  260 C reach is followed up to there, and that line, and `select profile`'s reply, end `, limited to <C> C`.
 - A start requires a prior line ending since boot, idle heat, a valid cold junction reading, healthy probes and
   no active oven edit or latched stop. Commands are case-sensitive and require a complete
   CR- or LF-terminated line. A gap of 10 seconds or a flash write damages a partial line. A UART
@@ -310,7 +313,9 @@ Tested on Linux; macOS and Windows have not been tried.
 - **A pause in the middle of a ramp can end the run.** This is a known open limit. Pause turns the heater off, but
   the elements still hold heat. On some simulated ovens a side then coasts, with the heater off, more than 30 C above
   the highest temperature asked for, and the run stops with ABOVE SETPOINT.
-- The temperature shown is at the air sensors, not on the board.
+- The temperature shown is at the air sensors, not on the board. SETUP > UNIFIED OFFSET (docs/USER_GUIDE.md) makes
+  the screen, the log and the profiles mean the board's; a profile already raised to make up for the difference, such
+  as MG 4860P at 215, is then raised twice.
 - The serial pins, PA9 (TX) and PA10 (RX), work on one T-962 V2 board (connector P9). Measure the connector's voltage
   and isolation before connecting anything to yours.
 - Not checked on hardware: the heater output while the controller is in reset, how long a flash write takes, and

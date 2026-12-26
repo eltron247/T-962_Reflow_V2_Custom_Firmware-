@@ -540,10 +540,22 @@ class Link:
         except OSError as exc:
             self.emit("backed_up", path=None, message=f"Could not write the backup: {exc}")
         else:
-            self.emit("backed_up", path=path, message=f"Backup written: {path}")
+            self.emit("backed_up", path=path,
+                      message=" ".join([f"Backup written: {path}", *files.backup_left_out(settings)]))
 
     def _restore(self, backup, tuning, other, profiles):
-        commands = files.restore_commands(backup, tuning, other, profiles)
+        oven = files.SETTINGS_IDS
+        if tuning and any(number in backup.settings for number in files.LATER_SETTINGS):
+            try:  # An older firmware would refuse a setting it does not have, and the restore would stop there.
+                oven = files.parse_settings(self._ask(b"list settings"))
+            except (t962.OvenError, t962.LinkError, t962.Aborted) as exc:
+                message = "Restore cut short: nothing was written." if isinstance(exc, t962.Aborted) \
+                    else f"Nothing was written: {t962_reason(exc)}."
+                self.emit("restored", ok=False, written=[], message=message)
+                if isinstance(exc, t962.LinkError):
+                    raise
+                return
+        commands = files.restore_commands(backup, tuning, other, profiles, oven)
         written = []
         try:
             for what, command in commands:
@@ -586,6 +598,7 @@ class Link:
                  if chosen]
         message = f"Restored {', '.join(parts)}: {len(written)} values written. "
         message += f"Read back: {'; '.join(wrong)}." if wrong else "Read back: all match the file."
+        message = " ".join([message, *files.restore_left_alone(backup, tuning, other, settings)])
         self.emit("restored", ok=not wrong, written=written, message=message)
         self.emit("slots", slots=files.from_backup(reply))  # Already read: STOP cannot come between.
         self._names()

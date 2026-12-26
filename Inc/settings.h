@@ -8,6 +8,7 @@
 
 #define SETTINGS_VERSION 0x000AU
 #define SETTINGS_BAKE_MAX_MINUTES 720
+#define SETTINGS_UNIFIED_OFFSET_MAX_C_X10 300
 /* finish_beep: the sound at the end of a run or a bake. 1 to SETTINGS_BEEP_MAX_DS is one beep of that many tenths
  * of a second, a tune's number (tunes.h, above the lengths) that tune, and SETTINGS_BEEP_OFF none. Every other value
  * is the three short beeps: it was the spare byte, so older records hold 0 there, or 255. */
@@ -32,7 +33,8 @@ typedef struct
   uint8_t graph_time_scale_extra_percent;
   uint8_t finish_beep;
   int16_t case_fan_cj_setpoint_c_x10;
-  int16_t calib_left_offset_c_x10;
+  /* The unified offset (temps.h), -300 to 300. Records from before it hold 0 here: no firmware wrote the field. */
+  int16_t unified_offset_c_x10;
   int16_t calib_right_offset_c_x10;
 } settings_data_t;
 
@@ -51,6 +53,7 @@ void settings_set_control_cool_margin_c_x10(int16_t cool_margin_c_x10);
 void settings_set_profile_fan_duty_percent(uint8_t duty_percent);
 void settings_set_case_fan_cj_setpoint_c_x10(int16_t setpoint_c_x10);
 void settings_set_finish_beep(uint8_t beep);
+void settings_set_unified_offset_c_x10(int16_t offset_c_x10);
 void settings_set_graph_temp_scale_extra_percent(uint8_t extra_percent);
 void settings_set_graph_time_scale_extra_percent(uint8_t extra_percent);
 uint8_t settings_get_graph_temp_scale_extra_percent(void);

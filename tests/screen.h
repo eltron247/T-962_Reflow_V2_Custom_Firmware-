@@ -98,11 +98,11 @@ static inline bool menu_profile_row(const char *name, bool untested)
 /* The side column's 3x5 font. Each octal digit is a row, the top one first, and 4 is its left column. */
 static uint16_t small_glyph(char c)
 {
-    static const char letters[] = "ABCDEFGHIJKLMNOPRSTUVWYZ,- :0123456789/";
+    static const char letters[] = "ABCDEFGHIJKLMNOPRSTUVWYZ,- :0123456789/.";
     static const uint16_t glyphs[] = {
         025755, 065656, 034443, 065556, 074647, 074644, 034553, 055755, 072227, 011152, 055655, 044447, 057755, 065555,
         025552, 065644, 065655, 034216, 072222, 055557, 055552, 055775, 055222, 071247, 000024, 000700, 000000, 002020,
-        075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316, 011244
+        075557, 026227, 061247, 061216, 055711, 074616, 034652, 071222, 025252, 025316, 011244, 000002
     };
     const char *at = strchr(letters, c);
     CHECK(c && at);
@@ -211,7 +211,7 @@ static inline bool bake_running(void)
 
 /* SETUP's rows, top to bottom. */
 enum { SET_UNITS, SET_FINISH_BEEP, SET_PROFILE_FAN, SET_CASE_FAN, SET_LEFT_GAIN, SET_LEFT_OFFSET, SET_RIGHT_GAIN, SET_RIGHT_OFFSET,
-       SET_DEADBAND, SET_GRAPH_TEMP, SET_AUTO_TUNE, SET_HEATER_MODEL, SET_MANUAL_FAN, SET_DIAG, SET_RESET, SET_BACK, SET_COUNT };
+       SET_UNIFIED_OFFSET, SET_DEADBAND, SET_GRAPH_TEMP, SET_AUTO_TUNE, SET_HEATER_MODEL, SET_MANUAL_FAN, SET_DIAG, SET_RESET, SET_BACK, SET_COUNT };
 #define SETUP_ROWS 5U
 
 /* The text row that shows item while item is selected. */
@@ -227,7 +227,7 @@ static inline unsigned setup_page(unsigned item)
 static inline bool setup_selected(unsigned item)
 {
     static const char *const labels[SET_COUNT] = {
-        "UNITS", "FINISH BEEP", "PROFILE FAN", "CASE FAN", "LEFT GAIN", "LEFT OFFSET", "RIGHT GAIN", "RIGHT OFFSET",
+        "UNITS", "FINISH BEEP", "PROFILE FAN", "CASE FAN", "LEFT GAIN", "LEFT OFFSET", "RIGHT GAIN", "RIGHT OFFSET", "UNIFIED OFFSET",
         "FAN DEADBAND", "GRAPH TEMP", "AUTO TUNE", "HEATER MODEL", "MANUAL FAN", "DIAGNOSTICS", "FACTORY RESET", "BACK"
     };
     unsigned at = setup_page(item);
@@ -258,6 +258,12 @@ static inline bool setup_value(unsigned page, const char *value, bool inverted)
                 return false;
     }
     return true;
+}
+
+/* UNIFIED OFFSET's value: its name leaves room for the small font only. */
+static inline bool setup_unified_value(unsigned page, const char *value, bool inverted)
+{
+    return small_text(107U - (4U * (unsigned)strlen(value) - 1U), 8U * page + 1U, value, inverted);
 }
 
 /* From MAIN MENU with the cursor on SELECT PROFILE, to SETUP with this row selected. */

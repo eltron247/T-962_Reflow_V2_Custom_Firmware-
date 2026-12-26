@@ -11,6 +11,7 @@
 #include "tunes.h"
 #include "settings_9295408.h" /* Written by gen_settings_image.sh. */
 #include "settings_stage6.h"
+#include "settings_2b67a7b.h"
 #include <setjmp.h>
 #include <stddef.h>
 
@@ -326,7 +327,7 @@ static void range_checks(void)
         .data = {
             .left_gain_x1000 = 800, .right_gain_x1000 = 1200,
             .left_offset_c_x10 = -200, .right_offset_c_x10 = 200,
-            .calib_left_offset_c_x10 = 200, .calib_right_offset_c_x10 = -200,
+            .unified_offset_c_x10 = 300, .calib_right_offset_c_x10 = -200,
             .hold_target_c_x10 = 2600, .bake_minutes = 720, .control_deadband_c_x10 = 300,
             .control_cool_margin_c_x10 = 10, .display_units_f = 1,
             .profile_fan_duty_percent = 100, .case_fan_cj_setpoint_c_x10 = 200,
@@ -351,7 +352,7 @@ static void range_checks(void)
     BAD_FIELD(right_gain_x1000, 799);        BAD_FIELD(right_gain_x1000, 1201);
     BAD_FIELD(left_offset_c_x10, -201);      BAD_FIELD(left_offset_c_x10, 201);
     BAD_FIELD(right_offset_c_x10, -201);     BAD_FIELD(right_offset_c_x10, 201);
-    BAD_FIELD(calib_left_offset_c_x10, -201); BAD_FIELD(calib_left_offset_c_x10, 201);
+    BAD_FIELD(unified_offset_c_x10, -301);   BAD_FIELD(unified_offset_c_x10, 301);
     BAD_FIELD(calib_right_offset_c_x10, -201); BAD_FIELD(calib_right_offset_c_x10, 201);
     BAD_FIELD(hold_target_c_x10, 299);       BAD_FIELD(hold_target_c_x10, 2601);
     BAD_FIELD(bake_minutes, 721);            BAD_FIELD(bake_minutes, UINT16_MAX);
@@ -440,6 +441,28 @@ static void stage6_image(void)
 {
     check_copied_store(IMAGE_STAGE6, sizeof IMAGE_STAGE6, &IMAGE_STAGE6_VALUES, IMAGE_STAGE6_MODEL,
                        IMAGE_STAGE6_SLOTS);
+}
+
+/* 2b67a7b, which the oven runs, never wrote the field the unified offset is kept in: it loads as 0 with everything
+ * else unchanged. An offset saved by this firmware then comes back, and the setter holds it to its range. */
+static void image_2b67a7b(void)
+{
+    check_copied_store(IMAGE_2B67A7B, sizeof IMAGE_2B67A7B, &IMAGE_2B67A7B_VALUES, IMAGE_2B67A7B_MODEL,
+                       IMAGE_2B67A7B_SLOTS);
+    CHECK(settings_get()->unified_offset_c_x10 == 0);
+
+    static const int16_t offsets[][2] = {{-185, -185}, {-300, -300}, {300, 300}, {-305, -300}, {305, 300}};
+    for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) {
+        settings_set_unified_offset_c_x10(offsets[i][0]);
+        CHECK(settings_save() == SETTINGS_SAVE_WRITTEN);
+        settings_init();
+        settings_data_t expected = IMAGE_2B67A7B_VALUES;
+        expected.unified_offset_c_x10 = offsets[i][1];
+        CHECK_BYTES(settings_get(), &expected, sizeof expected);
+        CHECK_BYTES(settings_get_heat_model(), IMAGE_2B67A7B_MODEL, sizeof IMAGE_2B67A7B_MODEL);
+    }
+    settings_set_defaults();
+    CHECK(settings_get()->unified_offset_c_x10 == 0);
 }
 
 /* The spare byte of those records, 0 or 255, is now the finish beep: every other field loads unchanged, the setting
@@ -2406,6 +2429,8 @@ static int read_finish_beep(void)
     return beep == 0 ? 0 : beep == 251 ? 1 : beep + 11;
 }
 
+static int read_unified_offset(void) { return settings_get()->unified_offset_c_x10; }
+
 static const setup_value_t setup_values[] = {
     {SET_PROFILE_FAN, set_duty, 1, 5, 0, 100, {{"0%", "100%"}, {"0%", "100%"}}},
     {SET_CASE_FAN, set_case, 5, 4, 200, 700, {{"20.0C", "70.0C"}, {"68.0F", "158.0F"}}},
@@ -2413,6 +2438,7 @@ static const setup_value_t setup_values[] = {
     {SET_LEFT_OFFSET, set_left_offset, 1, 10, -200, 200, {{"-20.0C", "20.0C"}, {"-36.0F", "36.0F"}}},
     {SET_RIGHT_GAIN, set_right_gain, 1, 10, 800, 1200, {{"0.800", "1.200"}, {"0.800", "1.200"}}},
     {SET_RIGHT_OFFSET, set_right_offset, 1, 10, -200, 200, {{"-20.0C", "20.0C"}, {"-36.0F", "36.0F"}}},
+    {SET_UNIFIED_OFFSET, read_unified_offset, 5, 2, -300, 300, {{"-30.0C", "30.0C"}, {"-54.0F", "54.0F"}}},
     {SET_DEADBAND, set_deadband, 5, 4, 5, 300, {{"0.5C", "30.0C"}, {"0.9F", "54.0F"}}},
     {SET_GRAPH_TEMP, set_graph_temp, 5, 2, 0, 100, {{"+0%", "+100%"}, {"+0%", "+100%"}}},
     {SET_FINISH_BEEP, read_finish_beep, 1, 10, 0, 211, {{"DEFAULT", "20.0S"}, {"DEFAULT", "20.0S"}}},
@@ -2454,6 +2480,13 @@ static void hold_to(const setup_value_t *value, uint16_t pin, int limit)
     CHECK(value->read() == limit); /* A press beyond the limit changes nothing. */
 }
 
+static bool value_shown(unsigned item, const char *text)
+{
+    if (item == SET_UNIFIED_OFFSET)
+        return setup_unified_value(setup_page(item), text, true);
+    return setup_value(setup_page(item), text, true);
+}
+
 static void setup_edits_every_value(void)
 {
     for (unsigned fahrenheit = 0; fahrenheit < 2; ++fahrenheit) {
@@ -2477,9 +2510,9 @@ static void setup_edits_every_value(void)
             tap(UP_Pin);
             CHECK(value->read() == (before + value->step > value->max ? value->max : before + value->step));
             hold_to(value, DOWN_Pin, value->min);
-            CHECK(setup_value(setup_page(value->item), value->shown[fahrenheit][0], true));
+            CHECK(value_shown(value->item, value->shown[fahrenheit][0]));
             hold_to(value, UP_Pin, value->max);
-            CHECK(setup_value(setup_page(value->item), value->shown[fahrenheit][1], true));
+            CHECK(value_shown(value->item, value->shown[fahrenheit][1]));
             CHECK(host_flash_erases == erases && host_flash_programs == programs);
             tap(OK_START_Pin);
             CHECK(!ui_editing());
@@ -2539,6 +2572,9 @@ static void setup_shows_the_probe_being_calibrated(void)
     tap(DOWN_Pin);
     CHECK(setup_selected(SET_RIGHT_OFFSET) && lcd_text(6, 0, "TEMP 25.0C", false));
     tap(DOWN_Pin);
+    CHECK(setup_selected(SET_UNIFIED_OFFSET) && lcd_text(6, 0, "AT 200 C", false));
+    CHECK(setup_unified_value(setup_page(SET_UNIFIED_OFFSET), "0.0C", true));
+    tap(DOWN_Pin);
     CHECK(setup_selected(SET_DEADBAND));
     for (unsigned x = 0; x < 108; ++x)
         CHECK(host_lcd[6][x] == 0);
@@ -2559,6 +2595,7 @@ int main(void)
     int failed = test_case("power cut at every save operation across both pages", power_loss);
     failed |= test_case("a store written by 9295408 loads unchanged", previous_firmware_image);
     failed |= test_case("a store written by stage6 loads unchanged", stage6_image);
+    failed |= test_case("a store written by 2b67a7b loads with no unified offset", image_2b67a7b);
     failed |= test_case("old records' spare byte, 0 or 255, gives the old sound", old_records_sound_as_before);
     failed |= test_case("a small flash size refuses every store write", small_flash_refuses_every_write);
     failed |= test_case("the panel shows NOT SAVED on a small flash size", small_flash_shows_not_saved);

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Rewrites tests/settings_9295408.h and tests/settings_stage6.h: builds gen_settings_image.c against each commit's
-# own sources, so that each image is what that firmware really wrote.
+# Rewrites tests/settings_9295408.h, tests/settings_stage6.h and tests/settings_2b67a7b.h: builds gen_settings_image.c
+# against each commit's own sources, so that each image is what that firmware really wrote.
 # For another stage6 head, change STAGE6 and run this again.
 set -eu
 STAGE6=3595ae2
@@ -18,6 +18,8 @@ image() {
         sources=$(ls Src/*.c | grep -v 'main.c\|stm32f1xx_it.c\|hal_msp\|syscalls\|sysmem\|system_stm')
         model=
         if grep -q settings_set_heat_model Inc/settings.h; then model=-DHAS_MODEL; fi
+        if grep -q finish_beep Inc/settings.h; then model="$model -DHAS_BEEP"; fi
+        if grep -q unified_offset Inc/settings.h; then model="$model -DHAS_UNIFIED"; fi
         # The host stubs wrap these two functions; a commit without them ignores the option.
         # shellcheck disable=SC2086 # One argument per source.
         gcc -std=gnu11 -O1 -w $model -Itests/host -IInc "$repo/tests/gen_settings_image.c" $sources \
@@ -29,3 +31,4 @@ image() {
 
 image 9295408 9295408 settings_9295408.h
 image STAGE6 "$STAGE6" settings_stage6.h
+image 2B67A7B 2b67a7b settings_2b67a7b.h

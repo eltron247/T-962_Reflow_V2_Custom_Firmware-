@@ -4,6 +4,7 @@
 #include "faults.h"
 #include "heat_model.h"
 #include "serial_log.h"
+#include "temps.h"
 #include "tune.h"
 #include "ui.h"
 #include <stdio.h>
@@ -60,7 +61,8 @@ static const char *const help[] = {
     X(10, "left gain", 3, 800, 1200, left_gain_x1000, settings_set_left_calibration(value, settings_get()->left_offset_c_x10)) \
     X(11, "right offset C", 1, -200, 200, right_offset_c_x10, settings_set_right_calibration(settings_get()->right_gain_x1000, value)) \
     X(12, "right gain", 3, 800, 1200, right_gain_x1000, settings_set_right_calibration(value, settings_get()->right_offset_c_x10)) \
-    X(13, "finish beep 0.1 s, 0 default, 201-250 tune, 251 off", 0, 0, SETTINGS_BEEP_OFF, finish_beep, settings_set_finish_beep(value))
+    X(13, "finish beep 0.1 s, 0 default, 201-250 tune, 251 off", 0, 0, SETTINGS_BEEP_OFF, finish_beep, settings_set_finish_beep(value)) \
+    X(14, "unified offset C", 1, -SETTINGS_UNIFIED_OFFSET_MAX_C_X10, SETTINGS_UNIFIED_OFFSET_MAX_C_X10, unified_offset_c_x10, settings_set_unified_offset_c_x10(value))
 
 #define SETTING_ACCESSORS(id, name, decimals, min, max, field, set) \
     static int16_t get_##field(const settings_data_t *data) { return data->field; } \
@@ -240,12 +242,13 @@ static void format_values(void)
     bool right_ok = temps->cj_valid && !(app->fault_bits & FAULT_RIGHT_SENSOR);
     char left[8], right[8], actual[8], cj[8], set[8];
 
-    reading(left, left_ok, temps->left_c_x10);
-    reading(right, right_ok, temps->right_c_x10);
-    reading(actual, left_ok && right_ok, temps->oven_avg_c_x10);
+    int16_t mean = (int16_t)((temps->left_c_x10 + temps->right_c_x10) / 2);
+    reading(left, left_ok, app_shown_side_c_x10(temps->left_c_x10, mean));
+    reading(right, right_ok, app_shown_side_c_x10(temps->right_c_x10, mean));
+    reading(actual, left_ok && right_ok, temps_board_c_x10(temps->oven_avg_c_x10));
     reading(cj, temps->cj_valid, temps->cj_c_x10);
-    fixed(set, profile->active ? profile->current_target_c_x10 :
-               bake ? control_hold_target() : 0, 1U);
+    fixed(set, profile->active ? temps_board_setpoint_c_x10(profile->current_target_c_x10) :
+               bake ? control_hold_shown_c_x10() : 0, 1U);
     const supervisor_still_t *still = supervisor_still();
     int drift = (int)(heat_model_state()->drift * 100.0f); /* Hundredths of a degree per second. */
     unsigned drift_size = (unsigned)(drift < 0 ? -drift : drift);
@@ -550,6 +553,23 @@ static const char *write_refusal(void)
     return NULL;
 }
 
+/* What a reply adds when a target asked for is over what a setpoint can reach; otherwise nothing. */
+static const char *limit_note(int16_t asked_c_x10)
+{
+    static char note[24];
+    if (!temps_setpoint_limited(asked_c_x10))
+        return "";
+    char max[8];
+    fixed(max, temps_board_max_c_x10(), 1U);
+    snprintf(note, sizeof note, ", limited to %s C", max);
+    return note;
+}
+
+static const char *profile_limit_note(void)
+{
+    return limit_note(profiles_get_highest_target_c_x10(profiles_get_profile()));
+}
+
 static storage_save_result_t save_change(void)
 {
     unsigned selected = settings_get_last_profile_id();
@@ -597,8 +617,8 @@ static storage_save_result_t save_change(void)
             app_refresh_settings_display();
         }
         ui_serial_profile_changed(write_id, true, write_id != selected);
-        snprintf(line, sizeof line, "Selected profile %u: %s\n",
-                 write_id, profiles_get_profile()->name);
+        snprintf(line, sizeof line, "Selected profile %u: %s%s\n",
+                 write_id, profiles_get_profile()->name, profile_limit_note());
         reply = ONE_LINE;
         prepared = true;
     } else {
@@ -703,13 +723,13 @@ static void start_command(start_t start)
             strcpy(line, "# tune\n");
         } else if (reflow) {
             app_start_profile(now);
-            snprintf(line, sizeof line, "# reflow %s\n", profiles_get_profile()->name);
+            snprintf(line, sizeof line, "# reflow %s%s\n", profiles_get_profile()->name, profile_limit_note());
         } else {
             app_start_hold(now, target * 10U, seconds * 1000U);
             if (seconds)
-                snprintf(line, sizeof line, "# bake %u C %u s\n", target, seconds);
+                snprintf(line, sizeof line, "# bake %u C %u s%s\n", target, seconds, limit_note(target * 10U));
             else
-                snprintf(line, sizeof line, "# bake %u C no timer\n", target);
+                snprintf(line, sizeof line, "# bake %u C no timer%s\n", target, limit_note(target * 10U));
         }
         reply = ONE_LINE;
         prepared = true;

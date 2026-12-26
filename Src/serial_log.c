@@ -3,6 +3,7 @@
 #include "control.h"
 #include "faults.h"
 #include "storage.h"
+#include "temps.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -376,12 +377,14 @@ static void format_row(uint32_t now, const profile_status_t *profile)
     const app_temps_t *temps = &app_get_status()->temps;
     char left[8], right[8], average[8], cj[8];
     int sum = temps->left_c_x10 + temps->right_c_x10;
-    int target = mode == REFLOW ? profile->current_target_c_x10 :
-                 mode == BAKE ? control_hold_target() : 0;
+    /* Board temperatures, all but the cold junction's. */
+    int target = mode == REFLOW ? temps_board_setpoint_c_x10(profile->current_target_c_x10) :
+                 mode == BAKE ? control_hold_shown_c_x10() : 0;
     unsigned long elapsed = now - mode_start;
-    decimal(left, temps->left_c_x10);
-    decimal(right, temps->right_c_x10);
-    decimal(average, (sum + (sum < 0 ? -1 : 1)) / 2);
+    int16_t mean = (int16_t)((sum + (sum < 0 ? -1 : 1)) / 2);
+    decimal(left, app_shown_side_c_x10(temps->left_c_x10, mean));
+    decimal(right, app_shown_side_c_x10(temps->right_c_x10, mean));
+    decimal(average, temps_board_c_x10(mean));
     decimal(cj, temps->cj_c_x10);
     snprintf(row, sizeof row, "%lu.%lu,%s,%s,0.0,0.0,%d,%s,%u,%u,%s,%s\n",
              elapsed / 1000U, elapsed / 100U % 10U, left, right,

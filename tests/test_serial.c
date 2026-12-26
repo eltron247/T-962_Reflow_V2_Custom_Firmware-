@@ -927,7 +927,8 @@ static void diagnostics(void)
         "# 8 graph time scale extra % 10 (0..100)\n# 9 left offset C 0.0 (-20.0..20.0)\n"
         "# 10 left gain 1.000 (0.800..1.200)\n# 11 right offset C 0.0 (-20.0..20.0)\n"
         "# 12 right gain 1.000 (0.800..1.200)\n"
-        "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0 (0..251)\n# ok\n"));
+        "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0 (0..251)\n"
+        "# 14 unified offset C 0.0 (-30.0..30.0)\n# ok\n"));
     clear_wire();
 
     settings_set_left_calibration(812, -7);
@@ -938,7 +939,8 @@ static void diagnostics(void)
                        "# 10 left gain 0.812 (0.800..1.200)\n"
                        "# 11 right offset C 2.6 (-20.0..20.0)\n"
                        "# 12 right gain 1.191 (0.800..1.200)\n"
-                       "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0 (0..251)\n# ok\n"));
+                       "# 13 finish beep 0.1 s, 0 default, 201-250 tune, 251 off 0 (0..251)\n"
+                       "# 14 unified offset C 0.0 (-30.0..30.0)\n# ok\n"));
     clear_wire();
 }
 
@@ -1437,7 +1439,7 @@ static void write_grammar(void)
     static const char *const bad[] = {
         "setting 0 75.\n", "setting 0 .5\n", "setting 0 +75\n", "setting 1 1.0\n",
         "setting 4 -0\n", "setting 9 -20.1\n", "setting 10 1.0000\n",
-        "setting 0 4294967371\n", "setting 6 70.1\n", "setting 14 1\n",
+        "setting 0 4294967371\n", "setting 6 70.1\n", "setting 15 1\n",
         "select profile 13\n", "select profile +1\n", "select profile 1 \n",
         "import profile 1 1,0,2\n", "import profile 1 1,261\n", "import profile 1 1,\n",
         "import profile 1 1,,2\n", "import profile 1 1, 2\n", "import profile 1 1,0\n",

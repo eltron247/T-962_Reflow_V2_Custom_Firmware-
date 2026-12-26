@@ -402,7 +402,7 @@ def test_machine(executable, directory):
         app.restore_parts["other"].set(False)
         app.restore_parts["profiles"].set(False)
         w.press(app.restore_button)  # No question asked: the choice of the file is all it takes.
-        w.until(lambda: w.saw("Restored tuning: 5 values written."), "the restore")
+        w.until(lambda: w.saw("Restored tuning: 6 values written."), "the restore")
         assert "all match" in w.text(app.restore_result)
         for var in app.restore_parts.values():
             var.set(False)

@@ -44,6 +44,7 @@ static uint32_t g_last_temp_update_ms;
 static uint8_t g_run_trace_active;
 static uint32_t g_run_trace_start_ms;
 static uint8_t g_run_summary_cooling;
+static int16_t g_run_trace_offset_c_x10; /* The unified offset the run started at. */
 static uint32_t g_run_last_control_ms;
 static uint16_t g_live_interval_ds;
 static uint8_t g_run_trace_cross_valid;
@@ -116,9 +117,11 @@ static void app_run_trace_update_target_hits(uint32_t now_ms, const profile_stat
         if (g_run_trace.target_hit_valid[step])
             continue;
 
-        int16_t target = profiles_segment(selected, step).target_c_x10;
+        /* Compared as the run follows them, in sensor temperature. The hit is kept as the profile's own number. */
+        int16_t asked = profiles_segment(selected, step).target_c_x10;
+        int16_t target = temps_setpoint_c_x10(asked);
         int16_t previous_target = step == 0U ? profile->start_c_x10 :
-                                               profiles_segment(selected, step - 1U).target_c_x10;
+                                               temps_setpoint_c_x10(profiles_segment(selected, step - 1U).target_c_x10);
         int16_t last_temp = g_run_trace_cross_last_temp_c_x10;
         uint32_t hit_elapsed_ms = now_ms - g_run_trace_start_ms;
         bool rising = target >= previous_target;
@@ -133,7 +136,7 @@ static void app_run_trace_update_target_hits(uint32_t now_ms, const profile_stat
 
         g_run_trace.target_hit_valid[step] = 1U;
         g_run_trace.target_hit_elapsed_ms[step] = hit_elapsed_ms;
-        g_run_trace.target_hit_c_x10[step] = target;
+        g_run_trace.target_hit_c_x10[step] = asked;
     }
     g_run_trace_cross_last_ms = now_ms;
     g_run_trace_cross_last_temp_c_x10 = temp_c_x10;
@@ -144,9 +147,10 @@ static void app_live_sample(uint32_t now_ms, const profile_status_t *profile, bo
 {
     app_live_sample_t *latest = &g_run_trace.live_latest;
     latest->elapsed_ds = (now_ms - g_run_trace_start_ms) / 100U;
+    /* The trace holds board temperatures, as the screen shows them. */
     if (!profile->paused)
-        latest->aim_c_x10 = profile->aim_c_x10;
-    latest->measured_c_x10 = average_valid ? g_app.temps.oven_avg_c_x10 : INT16_MIN;
+        latest->aim_c_x10 = temps_board_setpoint_c_x10(profile->aim_c_x10);
+    latest->measured_c_x10 = average_valid ? temps_board_c_x10(g_app.temps.oven_avg_c_x10) : INT16_MIN;
     g_run_trace.live_profile_ms = profile->elapsed_ms;
 
     uint16_t count = g_run_trace.live_count;
@@ -169,10 +173,16 @@ static void app_run_summary_sample(uint32_t now_ms, bool average_valid)
 {
     uint32_t interval_ms = now_ms - g_run_last_control_ms;
     g_run_last_control_ms = now_ms; /* Never carry an invalid interval forward. */
+    /* A run is counted at one unified offset: one changed during the cool-down ends the count. */
+    if (g_run_trace_offset_c_x10 != settings_get()->unified_offset_c_x10)
+    {
+        g_run_summary_cooling = 0U;
+        return;
+    }
     if (!average_valid)
         return;
 
-    int16_t average = g_app.temps.oven_avg_c_x10;
+    int16_t average = temps_board_c_x10(g_app.temps.oven_avg_c_x10);
     if (g_run_summary_cooling && average < g_run_trace.melting_c_x10 &&
         average < g_run_trace.peak_c_x10 - APP_SUMMARY_PEAK_BAND_C_X10)
     {
@@ -193,6 +203,7 @@ static void app_run_trace_start(uint32_t now_ms, int16_t temp_c_x10, int16_t pea
     app_run_trace_clear();
     g_run_trace.valid = 1U;
     g_run_trace.nominal_duration_ms = nominal_ms;
+    g_run_trace_offset_c_x10 = settings_get()->unified_offset_c_x10;
     g_run_trace_active = 1U;
     g_run_trace_start_ms = now_ms;
     g_run_last_control_ms = now_ms;
@@ -363,14 +374,16 @@ static void app_update_profile_display(void)
     g_app.profile_step_count = profile->step_count;
     g_app.profile_step_elapsed_s = profile->step_elapsed_ms / 1000U;
     g_app.profile_step_remaining_s = profile->step_remaining_ms / 1000U;
+    int16_t target_c_x10 = temps_board_setpoint_c_x10(profile->current_target_c_x10);
+    profile_current_c_x10 = temps_board_c_x10(profile_current_c_x10);
     if (g_app.display_units_f != 0U)
     {
-        g_app.profile_target_display_x10 = temps_c_to_f_x10(profile->current_target_c_x10);
+        g_app.profile_target_display_x10 = temps_c_to_f_x10(target_c_x10);
         g_app.profile_current_display_x10 = temps_c_to_f_x10(profile_current_c_x10);
     }
     else
     {
-        g_app.profile_target_display_x10 = profile->current_target_c_x10;
+        g_app.profile_target_display_x10 = target_c_x10;
         g_app.profile_current_display_x10 = profile_current_c_x10;
     }
 }
@@ -380,22 +393,30 @@ static int16_t display_temp(int16_t value)
     return g_app.display_units_f ? temps_c_to_f_x10(value) : value;
 }
 
+int16_t app_shown_side_c_x10(int16_t side_c_x10, int16_t mean_c_x10)
+{
+    return temps_shown_side_c_x10(side_c_x10, g_app.temps.one_probe ? g_app.temps.oven_avg_c_x10 : mean_c_x10);
+}
+
 static void refresh_display_values(void)
 {
     const settings_data_t *settings = settings_get();
     const control_status_t *control = control_get_status();
-    g_app.control_target_display_x10 = display_temp(profiles_get_status()->active && control->enabled ?
-                                                    control->target_c_x10 : control_hold_target());
-    g_app.control_temp_display_x10 = display_temp(control->control_temp_c_x10);
+    bool following = profiles_get_status()->active && control->enabled;
+    g_app.control_target_display_x10 = display_temp(following ? temps_board_setpoint_c_x10(control->target_c_x10) :
+                                                    control_hold_shown_c_x10());
+    g_app.control_target_limited = !following && control_hold_limited();
+    g_app.control_temp_display_x10 = display_temp(temps_board_c_x10(control->control_temp_c_x10));
     g_app.control_deadband_display_x10 = display_temp(settings->control_deadband_c_x10) - display_temp(0);
     g_app.control_cool_margin_display_x10 = display_temp(settings->control_cool_margin_c_x10) - display_temp(0);
     g_app.profile_fan_duty_percent = settings->profile_fan_duty_percent;
     g_app.case_fan_cj_setpoint_display_x10 = display_temp(settings->case_fan_cj_setpoint_c_x10);
     app_update_profile_display();
-    g_app.temps.left_display_x10 = display_temp(g_app.temps.left_c_x10);
-    g_app.temps.right_display_x10 = display_temp(g_app.temps.right_c_x10);
+    int16_t mean_c_x10 = (int16_t)((g_app.temps.left_c_x10 + g_app.temps.right_c_x10) / 2);
+    g_app.temps.left_display_x10 = display_temp(app_shown_side_c_x10(g_app.temps.left_c_x10, mean_c_x10));
+    g_app.temps.right_display_x10 = display_temp(app_shown_side_c_x10(g_app.temps.right_c_x10, mean_c_x10));
     g_app.temps.cj_display_x10 = display_temp(g_app.temps.cj_c_x10);
-    g_app.temps.oven_avg_display_x10 = display_temp(g_app.temps.oven_avg_c_x10);
+    g_app.temps.oven_avg_display_x10 = display_temp(temps_board_c_x10(g_app.temps.oven_avg_c_x10));
 }
 
 void app_refresh_settings_display(void)
@@ -459,6 +480,7 @@ static void app_update_temperature_snapshot(void)
     g_app.fault_bits = faults_display_bits(&cycle, supervisor_stop()->cause);
     g_app.fault_critical = supervisor_stop()->cause != STOP_NONE;
 
+    g_app.temps.one_probe = (left_valid != 0U) != (right_valid != 0U);
     if ((left_valid != 0U) && (right_valid != 0U))
     {
         g_app.temps.oven_avg_c_x10 = (int16_t)((g_app.temps.left_c_x10 + g_app.temps.right_c_x10) / 2);
@@ -772,6 +794,11 @@ void app_adjust_case_fan_cj_setpoint_c_x10(int16_t delta_c_x10)
     settings_set_case_fan_cj_setpoint_c_x10(value);
 }
 
+void app_adjust_unified_offset_c_x10(int16_t delta_c_x10)
+{
+    settings_set_unified_offset_c_x10((int16_t)(settings_get()->unified_offset_c_x10 + delta_c_x10));
+}
+
 void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10)
 {
     const settings_data_t *settings = settings_get();
@@ -863,7 +890,7 @@ void app_start_profile(uint32_t now_ms)
         profiles_end_preheat(now_ms); /* With the elements already hot, the clock starts now. */
     app_run_trace_start(now_ms, start_c_x10, peak_target);
     supervisor_begin_profile(now_ms, profiles_get_status()->aim_c_x10,
-                             profiles_get_total_duration_ms(profile), peak_target);
+                             profiles_get_total_duration_ms(profile), temps_setpoint_c_x10(peak_target));
     control_set_enabled(1U);
     serial_log_profile_start(now_ms, profiles_get_profile()->name);
     app_update_profile_display();

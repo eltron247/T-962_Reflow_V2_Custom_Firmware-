@@ -70,7 +70,7 @@ typedef struct
     uint8_t rising;
     uint8_t heat_allowed;
     uint8_t cannot_follow;
-    int16_t start_c_x10;
+    int16_t start_c_x10; /* This and the two targets are sensor temperatures. */
     int16_t current_target_c_x10;
     int16_t aim_c_x10;
     uint32_t elapsed_ms;
@@ -117,6 +117,8 @@ uint8_t profiles_segment_count(const profile_t *profile);
 profile_step_t profiles_segment(const profile_t *profile, uint8_t index);
 int16_t profiles_get_highest_target_c_x10(const profile_t *profile);
 uint32_t profiles_get_total_duration_ms(const profile_t *profile);
+/* The running curve at a time: sensor temperature, as start_c_x10 is (temps.h). Every other target here is the
+ * profile's own number. */
 int16_t profiles_get_curve_target_c_x10(const profile_t *profile, uint32_t elapsed_ms, int16_t start_c_x10);
 
 void profiles_set_edit_step(uint8_t step_index);

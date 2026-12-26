@@ -147,7 +147,8 @@ typedef struct
   uint8_t units_f;
   uint8_t temp_scale;
   uint8_t id;
-  int16_t start_c_x10;
+  int16_t start_c_x10; /* Board temperature. */
+  int16_t unified_offset_c_x10;
   uint16_t elapsed_ds;
 } ui_graph_key_t;
 
@@ -965,7 +966,7 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace, bool fahrenheit)
   const profile_t *profile = profiles_get_profile();
   int16_t start = profiles_get_status()->start_c_x10;
   int16_t min_c_x10, max_c_x10;
-  UI_GetGraphScale(profile, start, &min_c_x10, &max_c_x10);
+  UI_GetGraphScale(profile, temps_board_c_x10(start), &min_c_x10, &max_c_x10);
   if (trace->peak_c_x10 > max_c_x10)
     max_c_x10 = trace->peak_c_x10;
 
@@ -986,8 +987,13 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace, bool fahrenheit)
    * look-ahead aim and the nominal curve can differ at this boundary. */
   if (remaining != 0U)
   {
-    last_aim_y = UI_PlotY(profiles_get_curve_target_c_x10(profile, trace->live_profile_ms, start),
-                         min_c_x10, max_c_x10);
+    int16_t from_c_x10 =
+        temps_board_setpoint_c_x10(profiles_get_curve_target_c_x10(profile, trace->live_profile_ms, start));
+    /* The forecast is flat where the profile asks for more than a setpoint can reach. */
+    int16_t limit_c_x10 = temps_board_max_c_x10();
+    if (limit_c_x10 < from_c_x10)
+      limit_c_x10 = from_c_x10;
+    last_aim_y = UI_PlotY(from_c_x10, min_c_x10, max_c_x10);
     uint32_t end_ms = 0U;
     uint8_t segments = profiles_segment_count(profile);
     for (uint8_t i = 0; i < segments; ++i)
@@ -997,12 +1003,39 @@ static void UI_DrawLiveGraph(const app_run_trace_t *trace, bool fahrenheit)
       if (end_ms <= trace->live_profile_ms)
         continue;
       uint8_t x = UI_PlotX(now + end_ms - trace->live_profile_ms, total);
-      uint8_t y = UI_PlotY(segment.target_c_x10, min_c_x10, max_c_x10);
+      int16_t to_c_x10 = segment.target_c_x10;
+      uint8_t y = UI_PlotY(to_c_x10 > limit_c_x10 ? limit_c_x10 : to_c_x10, min_c_x10, max_c_x10);
+      if ((from_c_x10 > limit_c_x10) != (to_c_x10 > limit_c_x10))
+      {
+        uint8_t bend_x = (uint8_t)(last_x + (x - last_x) * (limit_c_x10 - from_c_x10) / (to_c_x10 - from_c_x10));
+        uint8_t bend_y = UI_PlotY(limit_c_x10, min_c_x10, max_c_x10);
+        UI_LivePlotLine(last_x, last_aim_y, bend_x, bend_y, true);
+        last_x = bend_x;
+        last_aim_y = bend_y;
+      }
       UI_LivePlotLine(last_x, last_aim_y, x, y, true);
+      from_c_x10 = to_c_x10;
       last_x = x;
       last_aim_y = y;
     }
   }
+}
+
+/* The profile asks for more than a setpoint can reach: up to where it is followed, at the graph's top left. */
+static void UI_DrawMaxTag(const profile_t *profile, bool fahrenheit)
+{
+  if (!temps_setpoint_limited(profiles_get_highest_target_c_x10(profile)))
+    return;
+  int max = temps_board_max_c_x10();
+  char tiny[12]; /* Whole degrees, truncated: never overstated. */
+  if (fahrenheit)
+    snprintf(tiny, sizeof tiny, "MAX %dF", (max * 9 / 5 + 320) / 10);
+  else
+    snprintf(tiny, sizeof tiny, "MAX %dC", max / 10);
+  for (uint8_t y = 8U; y < 15U; ++y)
+    for (uint8_t x = UI_PLOT_LEFT; x < UI_PLOT_LEFT + LCD_SmallWidth(tiny) + 2U; ++x)
+      LCD_BufferClearPixel(g_ui.lcd_back, x, y);
+  LCD_Small(UI_PLOT_LEFT + 1U, 9U, tiny, false);
 }
 
 #ifdef FREEZE_CHECK
@@ -1236,7 +1269,8 @@ static bool UI_KeepGraph(const ui_graph_key_t *key)
 {
   const ui_graph_key_t *drawn = &g_ui.graph;
   if (drawn->page == key->page && drawn->units_f == key->units_f && drawn->temp_scale == key->temp_scale &&
-      drawn->id == key->id && drawn->start_c_x10 == key->start_c_x10 && drawn->elapsed_ds == key->elapsed_ds)
+      drawn->id == key->id && drawn->start_c_x10 == key->start_c_x10 &&
+      drawn->unified_offset_c_x10 == key->unified_offset_c_x10 && drawn->elapsed_ds == key->elapsed_ds)
     return true;
   g_ui.graph = *key;
   for (uint8_t page = 1U; page < 8U; ++page)
@@ -1269,10 +1303,12 @@ static void UI_DrawRunPage(const app_status_t *status)
     .page = UI_PAGE_PROFILE_STATUS,
     .units_f = fahrenheit,
     .temp_scale = settings_get_graph_temp_scale_extra_percent(),
+    .unified_offset_c_x10 = settings_get()->unified_offset_c_x10,
     .elapsed_ds = trace->live_latest.elapsed_ds,
   };
   if (!UI_KeepGraph(&key))
     UI_DrawLiveGraph(trace, fahrenheit);
+  UI_DrawMaxTag(profiles_get_profile(), fahrenheit);
 
   if (supervisor_sides_apart())
     LCD_BufferWriteName(0U, 0U, "SIDES APART");
@@ -1314,6 +1350,7 @@ static void UI_DrawResultPage(const app_status_t *status)
     .page = UI_PAGE_RESULT,
     .units_f = fahrenheit,
     .temp_scale = settings_get_graph_temp_scale_extra_percent(),
+    .unified_offset_c_x10 = settings_get()->unified_offset_c_x10,
     .elapsed_ds = trace->live_latest.elapsed_ds,
   };
   if (!UI_KeepGraph(&key))
@@ -1321,7 +1358,8 @@ static void UI_DrawResultPage(const app_status_t *status)
     int16_t min_c_x10, max_c_x10;
     uint32_t total = trace->total_elapsed_ms != 0U ? trace->total_elapsed_ms : 1U;
     uint8_t end_x, end_aim_y;
-    UI_GetGraphScale(profiles_get_profile(), profiles_get_status()->start_c_x10, &min_c_x10, &max_c_x10);
+    UI_GetGraphScale(profiles_get_profile(), temps_board_c_x10(profiles_get_status()->start_c_x10), &min_c_x10,
+                     &max_c_x10);
     if (trace->peak_c_x10 > max_c_x10)
       max_c_x10 = trace->peak_c_x10;
     UI_DrawGraphFrame(min_c_x10, max_c_x10, total, fahrenheit);
@@ -1341,6 +1379,12 @@ static void UI_DrawResultPage(const app_status_t *status)
   UI_SideActual(fahrenheit, (status->fault_bits & (FAULT_LEFT_SENSOR | FAULT_RIGHT_SENSOR | FAULT_CJ_SENSOR)) == 0U,
                 UI_WholeDisplayTemp(status->control_temp_display_x10, false));
   UI_DrawBox(49U, 15U, true, "OK", "MENU");
+}
+
+/* A probe's own temperature, without the unified offset, in the display's unit. */
+static int16_t UI_SensorTemp(const app_status_t *status, int16_t c_x10)
+{
+  return status->display_units_f ? temps_c_to_f_x10(c_x10) : c_x10;
 }
 
 /* A temperature to one decimal with its unit, or FAULT. */
@@ -1383,6 +1427,8 @@ static void UI_DrawBakePage(const app_status_t *status)
   UI_FormatTemp(first, sizeof first, true, status->control_target_display_x10, fahrenheit);
   snprintf(line, sizeof line, "SETPOINT %s", first);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 1U, line);
+  if (status->control_target_limited) /* In the small font, which clears the side column. */
+    LCD_Small((uint8_t)(6U * strlen(line) + 3U), 9U, "MAX", false);
   if (timer == 0U)
     snprintf(line, sizeof line, "TIMER OFF");
   else if (timer % 60U == 0U)
@@ -1527,7 +1573,8 @@ static void UI_DrawTuneReady(const app_status_t *status)
   {
     char line[24];
     snprintf(line, sizeof line, "MUST BE UNDER %d%c",
-             UI_WholeDisplayTemp(TUNE_START_MAX_C_X10, status->display_units_f), status->display_units_f ? 'F' : 'C');
+             UI_WholeDisplayTemp(temps_board_c_x10(TUNE_START_MAX_C_X10), status->display_units_f),
+             status->display_units_f ? 'F' : 'C');
     LCD_BufferWriteString(g_ui.lcd_back, 0U, 7U, line);
   }
   UI_DrawBox(22U, 15U, g_ui.tune_item == (uint8_t)UI_TUNE_START, "START", NULL);
@@ -1733,6 +1780,11 @@ static void UI_ValueRightOffset(char *dst, size_t size)
   UI_ValueDifference(dst, size, settings_get()->right_offset_c_x10);
 }
 
+static void UI_ValueUnifiedOffset(char *dst, size_t size)
+{
+  UI_ValueDifference(dst, size, settings_get()->unified_offset_c_x10);
+}
+
 static void UI_ValueDeadband(char *dst, size_t size)
 {
   UI_ValueDifference(dst, size, settings_get()->control_deadband_c_x10);
@@ -1787,6 +1839,7 @@ static void UI_AdjustLeftGain(int steps) { app_adjust_left_cal_gain_x1000((int16
 static void UI_AdjustLeftOffset(int steps) { app_adjust_left_cal_offset_c_x10((int16_t)steps); }
 static void UI_AdjustRightGain(int steps) { app_adjust_right_cal_gain_x1000((int16_t)steps); }
 static void UI_AdjustRightOffset(int steps) { app_adjust_right_cal_offset_c_x10((int16_t)steps); }
+static void UI_AdjustUnifiedOffset(int steps) { app_adjust_unified_offset_c_x10((int16_t)(5 * steps)); }
 static void UI_AdjustDeadband(int steps) { app_adjust_deadband_c_x10((int16_t)(5 * steps)); }
 
 /* A graph scale's extra percentage: 0 to 100 in fives. */
@@ -1811,6 +1864,7 @@ static const ui_setting_t ui_settings[] = {
   {"LEFT OFFSET", UI_ValueLeftOffset, UI_AdjustLeftOffset, NULL, 10U, UI_PROBE_LEFT},
   {"RIGHT GAIN", UI_ValueRightGain, UI_AdjustRightGain, NULL, 10U, UI_PROBE_RIGHT},
   {"RIGHT OFFSET", UI_ValueRightOffset, UI_AdjustRightOffset, NULL, 10U, UI_PROBE_RIGHT},
+  {"UNIFIED OFFSET", UI_ValueUnifiedOffset, UI_AdjustUnifiedOffset, NULL, 2U, UI_PROBE_NONE},
   {"FAN DEADBAND", UI_ValueDeadband, UI_AdjustDeadband, NULL, 4U, UI_PROBE_NONE},
   {"GRAPH TEMP", UI_ValueGraphTemp, UI_AdjustGraphTemp, NULL, 2U, UI_PROBE_NONE},
   {"AUTO TUNE", NULL, NULL, UI_OpenTune, 0U, UI_PROBE_NONE},
@@ -1876,7 +1930,14 @@ static void UI_DrawSetupPage(const app_status_t *status)
     {
       char value[TUNES_NAME_MAX + 1U];
       setting->value(value, sizeof value);
-      UI_WriteValue((uint8_t)(row + 1U), value);
+      if (setting->value == UI_ValueUnifiedOffset) /* The long name leaves room for the small font only. */
+      {
+        const char *difference = value;
+        LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth(difference)), (uint8_t)(8U * row + 9U), difference,
+                  false);
+      }
+      else
+        UI_WriteValue((uint8_t)(row + 1U), value);
     }
     if (first + row == item)
       UI_InvertRow((uint8_t)(row + 1U));
@@ -1889,10 +1950,14 @@ static void UI_DrawSetupPage(const app_status_t *status)
     char temp[10], line[24];
     UI_FormatTemp(temp, sizeof temp,
                   (status->fault_bits & (left ? FAULT_LEFT_SENSOR : FAULT_RIGHT_SENSOR)) == 0U,
-                  left ? status->temps.left_display_x10 : status->temps.right_display_x10, status->display_units_f);
-    snprintf(line, sizeof line, "TEMP %s", temp);
+                  UI_SensorTemp(status, left ? status->temps.left_c_x10 : status->temps.right_c_x10),
+                  status->display_units_f);
+    /* A probe is set by what it reads itself, which with a unified offset is not the temperature shown elsewhere. */
+    snprintf(line, sizeof line, "%s %s", settings_get()->unified_offset_c_x10 ? "SENSOR" : "TEMP", temp);
     LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
   }
+  else if (selected->value == UI_ValueUnifiedOffset) /* Where the offset is the whole of its value. */
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, status->display_units_f ? "AT 392 F" : "AT 200 C");
 
   if (g_ui.edit_mode != UI_EDIT_NONE)
   {
@@ -1921,9 +1986,11 @@ static void UI_DrawDiagPage(const app_status_t *status)
   FormatDiagTripleLine(line, 'F', status->temps.left_filtered_raw, status->temps.right_filtered_raw,
                        status->temps.cj_filtered_raw);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 3U, line);
-  FormatDiagTempDualLine(line, 'L', status->temps.left_display_x10, 'R', status->temps.right_display_x10,
-                         status->display_units_f);
+  FormatDiagTempDualLine(line, 'L', UI_SensorTemp(status, status->temps.left_c_x10), 'R',
+                         UI_SensorTemp(status, status->temps.right_c_x10), status->display_units_f);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 4U, line);
+  if (settings_get()->unified_offset_c_x10) /* These two are without it. */
+    LCD_BufferWriteString(g_ui.lcd_back, 0U, 5U, "SENSOR");
   FormatStorageStatusLine(line);
   LCD_BufferWriteString(g_ui.lcd_back, 0U, 6U, line);
   UI_DrawBox(22U, 15U, g_ui.dialog_item == (uint8_t)UI_DIALOG_ACT, "TEST", NULL);
@@ -2135,7 +2202,7 @@ static void UI_DrawMainMenu(const app_status_t *status)
   char line[24] = "OVEN TEMP FAULT";
   if (status->temps.oven_avg_valid)
   {
-    int whole = UI_WholeDisplayTemp(status->temps.oven_avg_c_x10, status->display_units_f);
+    int whole = UI_WholeDisplayTemp(temps_board_c_x10(status->temps.oven_avg_c_x10), status->display_units_f);
     whole = whole > 999 ? 999 : whole < -99 ? -99 : whole;
     snprintf(line, sizeof line, "OVEN TEMPERATURE %d%c", whole, status->display_units_f ? 'F' : 'C');
   }
@@ -2183,9 +2250,12 @@ static void UI_DrawArrowBox(uint8_t y, bool up)
 static void UI_DrawSelectPage(const app_status_t *status)
 {
   const profile_t *profile = profiles_get_by_id(g_ui.select_id);
-  int16_t start = status->temps.oven_avg_valid ? status->temps.oven_avg_c_x10 : PROFILE_AMBIENT_C_X10;
+  int16_t start = temps_board_c_x10(status->temps.oven_avg_valid ? status->temps.oven_avg_c_x10 :
+                                                                   PROFILE_AMBIENT_C_X10);
+  int16_t offset = settings_get()->unified_offset_c_x10;
   /* Keep the start the graph was drawn from until it has moved by 1 C, so that noise does not redraw it. */
-  if (g_ui.graph.page == UI_PAGE_SELECT && UI_AbsI16(start - g_ui.graph.start_c_x10) < 10)
+  if (g_ui.graph.page == UI_PAGE_SELECT && g_ui.graph.unified_offset_c_x10 == offset &&
+      UI_AbsI16(start - g_ui.graph.start_c_x10) < 10)
     start = g_ui.graph.start_c_x10;
 
   const ui_graph_key_t key = {
@@ -2194,6 +2264,7 @@ static void UI_DrawSelectPage(const app_status_t *status)
     .temp_scale = settings_get_graph_temp_scale_extra_percent(),
     .id = g_ui.select_id,
     .start_c_x10 = start,
+    .unified_offset_c_x10 = offset,
   };
   if (!UI_KeepGraph(&key))
   {
@@ -2206,6 +2277,7 @@ static void UI_DrawSelectPage(const app_status_t *status)
       LCD_Small(UI_PLOT_LEFT + 1U, 9U, "UNTESTED", false);
     }
   }
+  UI_DrawMaxTag(profile, status->display_units_f);
 
   LCD_BufferWriteName(0U, 0U, profile->name);
   if (g_ui.boxes_open)

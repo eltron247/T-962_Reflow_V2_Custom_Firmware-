@@ -2,6 +2,44 @@
 
 See main README for overview.
 
+## Unified offset
+
+The probes are in the oven's air and read higher than the board does. SETUP > UNIFIED OFFSET, or serial
+`setting 14 <C>`, sets by how much, so that the screen, the serial log and the profiles mean the board's temperature.
+It is given at 200 C (392 F) and shrinks to nothing at 25 C: a temperature T above 25 C is shown as
+T + offset * (T - 25) / 175, and one at or below 25 C as it is. It goes from -30.0 to 30.0 C, in steps of 0.5 C on
+the oven and 0.1 C over serial. It is 0.0 as shipped and after FACTORY RESET, and AUTO TUNE leaves it alone. With it
+at 0.0 nothing is converted.
+
+### How to measure it
+
+With the offset at 0.0, run a profile with a piece of solder of a known alloy where the board goes, and watch it.
+When it melts, read the average on the screen. The offset is the alloy's melting point minus that average: Sn63 melts
+at 183 C, so if it melts while the screen reads 202, set -19.0. A reading taken at another temperature than 200 C is
+close enough near it. The figure is right for a rising reflow. It may be too much for a long hold, since part of the
+difference is the board lagging behind the air.
+
+### What it changes
+
+- A profile's setpoints and a BAKE setpoint are board temperatures. The oven heats until its sensors read what
+  makes the board read that. Saved, exported and backed up numbers stay the ones you typed.
+- Everything shown, logged and sent over serial is board temperature: MAIN MENU, the graphs, the running page, the
+  result with its peak and time above melting, BAKE, the AUTO TUNE page, `values` and the log. Each side is shown
+  moved by as much as the average is, so the gap between the sides is the measured one.
+- LEFT and RIGHT GAIN and OFFSET, and DIAGNOSTICS, keep showing what the probes read, marked SENSOR when the offset
+  is not 0.0. The cold junction and the CASE FAN temperature are not converted.
+- The sensors' limits do not move: AUTO TUNE, the stops and their temperatures, and the 280 C trip.
+- A setpoint never asks the sensors for more than 260 C. With a negative offset the highest board temperature is
+  therefore lower (at -18.5 it is 235 C). A profile that asks for more is followed up to there and marked, for
+  example MAX 235C, on SELECT PROFILE and on the running page; BAKE shows the limited setpoint with MAX; and the
+  replies of `select profile`, `reflow` and `bake` end with `, limited to 235.1 C`.
+- A negative offset makes the oven run hotter for the same numbers. At -18.5 the built-in SAC305 profiles' 215 C
+  asks the sensors for 237 C, and is 215 C on the board, which does not melt SAC305 (217 C): raise the peak in a
+  custom copy. A profile you had raised to make up for the board running cold is then raised twice.
+- A serial log taken with an offset holds board temperatures. `tools/fit_heat_model.py` needs logs taken at 0.0.
+- A run is counted at the offset it started with: changing it over serial while the oven cools ends the time above
+  melting and the peak there.
+
 ## AUTO TUNE
 
 SETUP > AUTO TUNE, or the serial command `tune`. About 8 minutes of heating and cooling, then the fit. It fits the

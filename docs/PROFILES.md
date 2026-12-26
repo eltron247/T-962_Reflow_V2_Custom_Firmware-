@@ -28,10 +28,12 @@ stops closing once the fan is off, or if a raw reading stays unchanged for 15 s;
 
 A paste data sheet gives the temperature of the **board**. The firmware's setpoint is the temperature at the oven's
 **air sensors**. The two are not the same, and the difference has not been measured on a T-962 V2. We assume the
-board runs hotter than the sensors under these elements. That is an assumption, not a measurement. Because of it:
+board runs hotter than the sensors under these elements. That is an assumption, not a measurement. The numbers here
+are the ones with no unified offset (docs/USER_GUIDE.md), which is what makes a setpoint mean the board where an oven's
+board has been seen to differ. Because of the assumption:
 
 - each setpoint curve sits at the low end of the published ranges, not in the middle;
-- no built-in asks for more than 215 C at the sensors.
+- no built-in asks for more than 215 C at the sensors (with no unified offset).
 
 The cap has a plain consequence for lead-free paste: **the SAC305 setpoints peak at 215 C, below the 217 C at which
 SAC305 melts.** A board that only reaches the setpoint will not reflow. It reflows only if it runs hotter than the

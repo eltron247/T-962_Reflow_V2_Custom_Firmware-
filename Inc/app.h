@@ -34,6 +34,7 @@ typedef struct
     int16_t oven_avg_c_x10;
     int16_t oven_avg_display_x10;
     uint8_t oven_avg_valid;
+    uint8_t one_probe; /* The average is one probe's reading; the other's is not valid. */
     uint8_t cj_valid;
 } app_temps_t;
 
@@ -43,7 +44,7 @@ typedef struct
 typedef struct
 {
     uint16_t elapsed_ds;
-    int16_t aim_c_x10;
+    int16_t aim_c_x10;      /* Board temperatures, this and the next. */
     int16_t measured_c_x10; /* INT16_MIN when no average is available */
 } app_live_sample_t;
 
@@ -82,6 +83,7 @@ typedef struct
     uint16_t bake_remaining_s;
     uint16_t bake_duration_s; /* The running hold's own timer: 0 when it has none, or no hold runs. */
     int16_t control_target_display_x10;
+    uint8_t control_target_limited; /* The hold asked for more than a setpoint can reach: the target shown is that. */
     int16_t control_temp_display_x10;
     int16_t control_deadband_display_x10;
     int16_t control_cool_margin_display_x10;
@@ -132,6 +134,11 @@ void app_adjust_deadband_c_x10(int16_t delta_c_x10);
 void app_adjust_cool_margin_c_x10(int16_t delta_c_x10);
 void app_adjust_profile_fan_duty_percent(int16_t delta_percent);
 void app_adjust_case_fan_cj_setpoint_c_x10(int16_t delta_c_x10);
+void app_adjust_unified_offset_c_x10(int16_t delta_c_x10);
+/* A side's temperature as shown: moved by what the unified offset moves the average, so that the gap shown is the gap
+ * measured. mean_c_x10 is the two sides' average as the caller rounds it; with one probe alone, that probe's reading
+ * is the average instead. */
+int16_t app_shown_side_c_x10(int16_t side_c_x10, int16_t mean_c_x10);
 void app_adjust_left_cal_offset_c_x10(int16_t delta_c_x10);
 void app_adjust_left_cal_gain_x1000(int16_t delta_x1000);
 void app_adjust_right_cal_offset_c_x10(int16_t delta_c_x10);

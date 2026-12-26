@@ -529,7 +529,7 @@ class App:
         box = ttk.LabelFrame(left, text="Restore", padding=8)
         box.pack(fill="both", expand=True, pady=(8, 0))
         self.restore_parts = {}
-        for key, text in (("tuning", "Tuning: heater model, probe offsets and gains"),
+        for key, text in (("tuning", "Tuning: heater model, offsets and gains"),
                           ("other", "Other settings"), ("profiles", "The eight custom profiles")):
             var = tk.BooleanVar(value=True)
             ttk.Checkbutton(box, text=text, variable=var, command=self.update_buttons).pack(anchor="w")

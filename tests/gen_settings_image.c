@@ -1,6 +1,7 @@
 /* Run inside a checkout of an older commit by gen_settings_image.sh: writes the whole 4 KB store with that commit's
  * own settings, profile and storage code, and prints it with the values that commit reads back from it.
- * Usage: gen NAME COMMIT. HAS_MODEL is defined for a commit that stores the heater model. */
+ * Usage: gen NAME COMMIT. HAS_MODEL is defined for a commit that stores the heater model, HAS_BEEP for one whose
+ * spare byte is finish_beep, and HAS_UNIFIED for one with the unified offset in calib_left_offset_c_x10's place. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,12 +11,16 @@
 #include "supervisor.h"
 #include "storage.h"
 
+#ifndef HAS_UNIFIED
+#define unified_offset_c_x10 calib_left_offset_c_x10
+#endif
+
 static const settings_data_t first = {
     .left_gain_x1000 = 1010, .left_offset_c_x10 = -31, .bake_minutes = 17, .right_gain_x1000 = 990,
     .right_offset_c_x10 = 12, .hold_target_c_x10 = 1230, .control_deadband_c_x10 = 40,
     .control_cool_margin_c_x10 = 90, .display_units_f = 1, .profile_fan_duty_percent = 55, .last_profile_id = 3,
     .graph_temp_scale_extra_percent = 15, .graph_time_scale_extra_percent = 20,
-    .case_fan_cj_setpoint_c_x10 = 400, .calib_left_offset_c_x10 = -7, .calib_right_offset_c_x10 = 9};
+    .case_fan_cj_setpoint_c_x10 = 400, .unified_offset_c_x10 = -7, .calib_right_offset_c_x10 = 9};
 
 #ifdef HAS_MODEL
 static const uint32_t models[2][HEAT_CONSTANTS] = {
@@ -95,7 +100,9 @@ int main(int argc, char **argv)
     second.right_offset_c_x10 = 26;
     second.hold_target_c_x10 = 1455;
     second.bake_minutes = 241;
-    second.calib_left_offset_c_x10 = 18;
+    /* No firmware wrote this field before the unified offset, so 2b67a7b, which the oven runs, holds 0 there. The
+     * older images keep a value, to show that the loader takes what is there. */
+    second.unified_offset_c_x10 = strcmp(name, "2B67A7B") ? 18 : 0;
     second.calib_right_offset_c_x10 = -22;
     save_settings(&second, 1);
 
@@ -128,13 +135,13 @@ int main(int argc, char **argv)
            "    .control_cool_margin_c_x10 = %d, .display_units_f = %u, .profile_fan_duty_percent = %u,\n"
            "    .last_profile_id = %u, .graph_temp_scale_extra_percent = %u,\n"
            "    .graph_time_scale_extra_percent = %u, .case_fan_cj_setpoint_c_x10 = %d,\n"
-           "    .calib_left_offset_c_x10 = %d, .calib_right_offset_c_x10 = %d};\n",
+           "    .unified_offset_c_x10 = %d, .calib_right_offset_c_x10 = %d};\n",
            name, (long)second.left_gain_x1000, second.left_offset_c_x10, second.bake_minutes,
            (long)second.right_gain_x1000, second.right_offset_c_x10, second.hold_target_c_x10,
            second.control_deadband_c_x10, second.control_cool_margin_c_x10, second.display_units_f,
            second.profile_fan_duty_percent, second.last_profile_id, second.graph_temp_scale_extra_percent,
            second.graph_time_scale_extra_percent, second.case_fan_cj_setpoint_c_x10,
-           second.calib_left_offset_c_x10, second.calib_right_offset_c_x10);
+           second.unified_offset_c_x10, second.calib_right_offset_c_x10);
 #ifdef HAS_MODEL
     printf("static const uint32_t IMAGE_%s_MODEL[%u] = {", name, (unsigned)HEAT_CONSTANTS);
     for (unsigned i = 0; i < HEAT_CONSTANTS; ++i)
@@ -186,7 +193,11 @@ int main(int argc, char **argv)
     (void)supervisor_init(host_tick);
     settings_init();
     settings_data_t spare = second;
+#ifdef HAS_BEEP
+    spare.finish_beep = 0xff;
+#else
     spare.reserved[0] = 0xff;
+#endif
     save_settings(&spare, 1);
     print_store("IMAGE", name, "_SPARE_255");
 

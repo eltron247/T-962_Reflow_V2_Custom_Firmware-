@@ -528,8 +528,17 @@ SETTINGS = (
     (11, "right offset C", 1, -200, 200),
     (12, "right gain", 3, 800, 1200),
     (13, "finish beep 0.1 s, 0 default, 201-250 tune, 251 off", 0, 0, 251),
+    (14, "unified offset C", 1, -300, 300),
 )
-TUNING_SETTINGS = (9, 10, 11, 12)  # The probes' offsets and gains.
+TUNING_SETTINGS = (9, 10, 11, 12, 14)  # The probes' offsets and gains, and the unified offset.
+LATER_SETTINGS = (14,)  # Older firmware has no such setting, so a backup made from it has none either.
+
+
+SETTINGS_IDS = tuple(row[0] for row in SETTINGS)
+
+
+def setting_title(number):
+    return f"setting {number} ({SETTINGS[number][1]})"
 
 # Heater model, millionths (Src/settings.c): element lag s, probe lag s, rate C/s, loss /s, convected share.
 MODEL_LOW = (12000000, 2200000, 1500000, 0, 0)
@@ -567,7 +576,7 @@ def parse_settings(reply):
         if number >= len(SETTINGS) or SETTINGS[number][1] != name:
             raise t962.OvenError(f"this firmware's setting {number} is not one this program knows: {name}")
         found[number] = match.group(3).decode("ascii")
-    if len(found) != len(SETTINGS):
+    if any(row[0] not in found and row[0] not in LATER_SETTINGS for row in SETTINGS):
         raise t962.OvenError(f"the oven listed {len(found)} of {len(SETTINGS)} settings")
     return found
 
@@ -603,6 +612,8 @@ def format_backup(firmware, settings, model, profile_reply, when=None):
     lines = [BACKUP_FIRST, f"# firmware: {firmware}", f"# date: {when:%Y-%m-%d %H:%M:%S}",
              "# Each line is a serial command. Restore from the Machine tab.", "# settings"]
     for number, name, *_ in SETTINGS:
+        if number not in settings:
+            continue  # An older firmware.
         lines.append(f"# {number}: {name}")
         lines.append(f"setting {number} {settings[number]}")
     lines += ["# heater model", f"model {model}", "# custom profiles"]
@@ -658,7 +669,8 @@ def parse_backup(path):
             if int(slot) in target:
                 raise bad("repeated profile line")
             target[int(slot)] = data
-    missing = [f"setting {number}" for number, *_ in SETTINGS if number not in settings]
+    missing = [f"setting {number}" for number, *_ in SETTINGS
+               if number not in settings and number not in LATER_SETTINGS]
     missing += [] if model is not None else ["the heater model"]
     missing += [f"slot {slot}" for slot in range(1, SLOTS + 1) if slot not in imports or slot not in names]
     if missing:
@@ -666,11 +678,12 @@ def parse_backup(path):
     return Backup(header, settings, model, {slot: (imports[slot], names[slot]) for slot in imports})
 
 
-def restore_commands(backup, tuning, other, profiles):
-    """[(what it is, command)] for the chosen parts, in the order to send them."""
+def restore_commands(backup, tuning, other, profiles, oven=SETTINGS_IDS):
+    """[(what it is, command)] for the chosen parts, in the order to send them. A setting the file or the oven, whose
+    settings are `oven`, does not have is not sent."""
     commands = []
     for number, name, *_ in SETTINGS:
-        if tuning if number in TUNING_SETTINGS else other:
+        if number in backup.settings and number in oven and (tuning if number in TUNING_SETTINGS else other):
             commands.append((f"setting {number} ({name})", f"setting {number} {backup.settings[number]}".encode()))
     if tuning:
         commands.append(("heater model", f"model {backup.model}".encode()))
@@ -685,7 +698,7 @@ def restore_differences(backup, tuning, other, profiles, settings, model, profil
     """What the oven now holds that is not what was restored."""
     wrong = []
     for number, name, *_ in SETTINGS:
-        if tuning if number in TUNING_SETTINGS else other:
+        if number in backup.settings and number in settings and (tuning if number in TUNING_SETTINGS else other):
             if setting_units(number, settings[number]) != setting_units(number, backup.settings[number]):
                 wrong.append(f"setting {number} ({name}) is {settings[number]}, file has {backup.settings[number]}")
     if tuning:
@@ -700,6 +713,25 @@ def restore_differences(backup, tuning, other, profiles, settings, model, profil
             if actual.get((slot, name)) != value:
                 wrong.append(f"slot {slot} {'name' if name else 'profile'} differs from the file")
     return wrong
+
+
+def restore_left_alone(backup, tuning, other, settings):
+    """What could not be restored because the file or the oven, which listed `settings`, lacks the setting."""
+    said = []
+    for number in LATER_SETTINGS:
+        if not (tuning if number in TUNING_SETTINGS else other):
+            continue
+        if number not in settings and number in backup.settings:
+            said.append(f"This firmware has no {setting_title(number)}: the file's {backup.settings[number]} was not sent.")
+        elif number in settings and number not in backup.settings:
+            said.append(f"The file has no {setting_title(number)}: the oven's {settings[number]} was left as it is.")
+    return said
+
+
+def backup_left_out(settings):
+    """What a backup of an oven that listed `settings` does not hold."""
+    return [f"This firmware has no {setting_title(number)}, so it is not in the file."
+            for number in LATER_SETTINGS if number not in settings]
 
 
 # The oven's refusals in plain words.

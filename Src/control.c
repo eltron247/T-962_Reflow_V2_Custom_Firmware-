@@ -2,6 +2,7 @@
 #include "faults.h"
 #include "heat_model.h"
 #include "settings.h"
+#include "temps.h"
 #include "tune.h"
 #include <string.h>
 
@@ -29,6 +30,7 @@ static bool g_tuning;
 static uint8_t g_fan_overshoot_latch;
 static int16_t g_last_target_c_x10;
 static int16_t g_hold_override_c_x10;
+static bool g_hold_override_sensor; /* The override is AUTO TUNE's target: a sensor temperature as it stands. */
 
 static uint32_t g_model_constants[HEAT_CONSTANTS]; /* As loaded into the model. */
 static bool g_model_seeded;                        /* It has had one good reading to start from. */
@@ -145,7 +147,8 @@ void control_init(void)
 
     g_control.enabled = 0U;
     g_hold_override_c_x10 = 0;
-    g_control.target_c_x10 = settings->hold_target_c_x10;
+    g_hold_override_sensor = false;
+    g_control.target_c_x10 = control_hold_target();
     g_control.deadband_c_x10 = settings->control_deadband_c_x10;
     g_control.cool_margin_c_x10 = settings->control_cool_margin_c_x10;
     g_control.control_temp_c_x10 = 0;
@@ -188,8 +191,11 @@ void control_set_enabled(uint8_t enabled)
     if (g_control.enabled == 0U)
     {
         if (g_hold_override_c_x10)
-            g_control.target_c_x10 = settings_get()->hold_target_c_x10;
-        g_hold_override_c_x10 = 0;
+        {
+            g_hold_override_c_x10 = 0;
+            g_hold_override_sensor = false;
+            g_control.target_c_x10 = control_hold_target();
+        }
         g_control.heat_request = 0U;
         g_control.fan_request = 0U;
         g_control.heat_duty_percent = 0U;
@@ -203,6 +209,7 @@ void control_set_enabled(uint8_t enabled)
 void control_start_hold(int16_t target_override_c_x10)
 {
     g_hold_override_c_x10 = target_override_c_x10;
+    g_hold_override_sensor = false;
     g_control.target_c_x10 = control_hold_target();
     control_set_enabled(1U);
 }
@@ -210,6 +217,8 @@ void control_start_hold(int16_t target_override_c_x10)
 void control_start_tune(void)
 {
     control_start_hold(TUNE_TARGET_C_X10);
+    g_hold_override_sensor = true;
+    g_control.target_c_x10 = control_hold_target();
     g_tuning = true;
 }
 
@@ -218,9 +227,27 @@ bool control_preheated(float rise_c_s)
     return heat_model_element_rise() >= CONTROL_PREHEAT_SHARE * rise_c_s;
 }
 
-int16_t control_hold_target(void)
+/* What the hold was asked for, board temperature: a serial bake's own target, else the saved setpoint. */
+static int16_t control_hold_asked(void)
 {
     return g_hold_override_c_x10 ? g_hold_override_c_x10 : settings_get()->hold_target_c_x10;
+}
+
+int16_t control_hold_target(void)
+{
+    return g_hold_override_sensor ? g_hold_override_c_x10 : temps_setpoint_c_x10(control_hold_asked());
+}
+
+bool control_hold_limited(void)
+{
+    return !g_hold_override_sensor && temps_setpoint_limited(control_hold_asked());
+}
+
+int16_t control_hold_shown_c_x10(void)
+{
+    if (g_hold_override_sensor)
+        return temps_board_c_x10(g_hold_override_c_x10);
+    return control_hold_limited() ? temps_board_max_c_x10() : control_hold_asked();
 }
 
 void control_outputs_applied(bool heat_on, bool fan_on)

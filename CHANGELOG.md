@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- UNIFIED OFFSET (SETUP, serial setting 14): how far the board is from the probes' temperature, at 200 C. With it the
+  screen, the log and the profiles mean the board's temperature. 0.0 as shipped, which changes nothing.
 - Model predictive heat control replaces the on/off heater rule and its duty window.
 - Stops added for frozen probe readings and for readings that no longer answer to the heater.
 - While the fan cools and both sides fall (in a profile at any PROFILE FAN above 0, the off part of its pulses

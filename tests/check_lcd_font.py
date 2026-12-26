@@ -75,8 +75,10 @@ def small_checks(ui):
             for index in text_arguments:
                 text = args[index]
                 literals = re.findall(STRING, text)
-                # The writers pass their own text parameter on; any other variable must be `tiny`.
-                if not literals and text not in ("tiny", "tune->name", "NULL", "((void *)0)", "top", "bottom"):
+                # The writers pass their own text parameter on; any other variable must be `tiny`, or `difference`, a
+                # temperature difference with its unit, whose characters are audited below.
+                if not literals and text not in ("tiny", "difference", "tune->name", "NULL", "((void *)0)", "top",
+                                                 "bottom"):
                     raise ValueError(f"Unaudited small text: {name}(..., {text}, ...)")
                 checks += [f'check_small({literal}, "{name}");' for literal in literals]
         if not calls:
@@ -122,6 +124,7 @@ def check_build(compiler, binary, flags):
     if not names:
         raise ValueError("LCD audit found no tune name")
     checks += [f'check_small({name.strip()}, "tune name");' for name in names]
+    checks.append('check_small("-0123456789.CF", "temperature difference");')
     profiles = preprocess(compiler, "Src/profiles.c", flags)
     for name in re.findall(rf"\.name\s*=\s*({STRINGS})", profiles):
         checks.append(f'check({name.strip()}, "profile name");')

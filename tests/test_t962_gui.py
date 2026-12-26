@@ -414,9 +414,9 @@ def body(path):
 
 # Two sets of settings with no value in common, neither of them the defaults.
 FIRST = {0: "101.5", 1: "33", 2: "7.5", 3: "12.5", 4: "1", 5: "55", 6: "44.4", 7: "21", 8: "22", 9: "-3.4",
-         10: "1.017", 11: "5.6", 12: "0.981", 13: "203"}
+         10: "1.017", 11: "5.6", 12: "0.981", 13: "203", 14: "-18.5"}
 SECOND = {0: "88.0", 1: "7", 2: "3.0", 3: "8.0", 4: "0", 5: "12", 6: "51.0", 7: "33", 8: "44", 9: "2.0",
-          10: "0.950", 11: "-1.5", 12: "1.100", 13: "251"}
+          10: "0.950", 11: "-1.5", 12: "1.100", 13: "251", 14: "4.0"}
 MODEL = "30.000000 9.000000 3.000000 0.002000 0.400000"
 OTHER_MODEL = "20.000000 8.000000 2.000000 0.001000 0.300000"
 
@@ -453,7 +453,8 @@ def test_backup_restore(executable, directory):
             assert differs_everywhere(first, one.backup()) == []
             restored = one.restore(backup)
             assert restored["ok"] and "all match" in restored["message"], restored
-            assert len(restored["written"]) == 14 + 1 + 16
+            assert "unified offset" not in restored["message"], restored  # Both sides have it.
+            assert len(restored["written"]) == 15 + 1 + 16
             third = one.backup()
             assert body(third) == body(first), (body(third), body(first))
             one.disconnect()
@@ -462,7 +463,7 @@ def test_backup_restore(executable, directory):
         set_everything(oven, SECOND, OTHER_MODEL, 3)
         one.connect(oven.port)
         before = files.parse_backup(one.backup())
-        for chosen, ids, count in (((True, False, False), files.TUNING_SETTINGS, 5),
+        for chosen, ids, count in (((True, False, False), files.TUNING_SETTINGS, 6),
                                    ((False, True, False), (0, 1, 2, 3, 4, 5, 6, 7, 8, 13), 10),
                                    ((False, False, True), (), 16)):
             start = len(oven.received())
@@ -521,6 +522,84 @@ def test_restore_checks_the_whole_file(directory):
             raise AssertionError(why)
 
 
+def test_a_setting_one_side_lacks(directory):
+    """Older firmware has no unified offset. It is neither sent nor expected, and the program says what it left."""
+    directory = Path(directory)
+    older = [row for row in files.SETTINGS if row[0] not in files.LATER_SETTINGS]
+    values = lowest_settings()
+    values[14] = "-18.5"
+    new, old = directory / "new.txt", directory / "old.txt"
+    new.write_text(files.format_backup("v", values, "default", numbered_slots()))
+    old.write_text(files.format_backup("v", {row[0]: values[row[0]] for row in older}, "default", numbered_slots()))
+    assert "\nsetting 14 -18.5\n" in new.read_text() and "setting 14" not in old.read_text()
+    assert files.parse_backup(new).settings[14] == "-18.5" and 14 not in files.parse_backup(old).settings
+
+    def drive(script, rows, held, until_command, refuse=None):
+        listing = b"".join(b"# %d %s %s (0..1)\n" % (row[0], row[1].encode(), held[row[0]].encode()) for row in rows)
+        sent = []
+        while not sent or sent[-1] != until_command:
+            line = script.line()
+            if line == FLUSH:
+                script.write(DAMAGED)
+                continue
+            sent.append(line[:-1])
+            if sent[-1] == refuse:
+                script.write(b"# error: busy\n")
+                return sent
+            script.write(listing + b"# ok\n" if sent[-1] == b"list settings" else fixtures.standard_reply(sent[-1]))
+        return sent
+
+    def settings_sent(sent):
+        return [int(line.split()[1]) for line in sent if line.startswith(b"setting ")]
+
+    newer_oven = dict(values)
+    newer_oven[14] = "-7.0"
+    cases = (
+        # The file, the oven's rows and values, what is chosen, the settings sent, what is said.
+        (new, older, values, True, [9, 10, 11, 12],
+         "This firmware has no setting 14 (unified offset C): the file's -18.5 was not sent."),
+        (old, files.SETTINGS, newer_oven, True, [9, 10, 11, 12],
+         "The file has no setting 14 (unified offset C): the oven's -7.0 was left as it is."),
+        (old, older, values, True, [9, 10, 11, 12], None),
+        (new, files.SETTINGS, values, True, [9, 10, 11, 12, 14], None),
+        (new, older, values, False, [0, 1, 2, 3, 4, 5, 6, 7, 8, 13], None),
+    )
+    for number, (path, rows, held, tuning, expected, said) in enumerate(cases):
+        folder = directory / f"case{number}"
+        folder.mkdir()
+        with scripted_session(folder) as (script, one):
+            one.link.restore(files.parse_backup(path), tuning, not tuning, False)
+            sent = drive(script, rows, held, b"backup")
+            restored = one.wait("restored")
+            assert settings_sent(sent) == expected, (number, sent)
+            assert restored["ok"] and "all match" in restored["message"], (number, restored)
+            if said:
+                assert restored["message"].endswith(said), (number, restored)
+            else:
+                assert "unified offset" not in restored["message"], (number, restored)
+
+    folder = directory / "refused"
+    folder.mkdir()
+    with scripted_session(folder) as (script, one):
+        one.link.restore(files.parse_backup(new), True, True, True)
+        assert drive(script, older, values, b"backup", refuse=b"list settings") == [b"list settings"]
+        restored = one.wait("restored")
+        assert not restored["ok"] and not restored["written"], restored
+        assert restored["message"].startswith("Nothing was written: "), restored
+
+    for rows, said in ((older, True), (files.SETTINGS, False)):
+        folder = directory / f"backup{said}"
+        folder.mkdir()
+        with scripted_session(folder) as (script, one):
+            one.link.backup()
+            drive(script, rows, values, b"backup")
+            done = one.wait("backed_up")
+            written = files.parse_backup(done["path"])
+            assert (14 in written.settings) is not said
+            assert ("This firmware has no setting 14 (unified offset C), so it is not in the file."
+                    in done["message"]) is said, done
+
+
 def test_refusals_and_a_running_oven(executable, directory):
     directory = Path(directory)
     # The simulated oven heats as it should; with fixed probes the run would sooner or later stop for NO RISE.
@@ -539,7 +618,7 @@ def test_refusals_and_a_running_oven(executable, directory):
             path.write_text(files.format_backup("v", lowest_settings(), "default", numbered_slots()))
             restored = one.restore(files.parse_backup(path))
             assert not restored["ok"] and "the oven is running" in restored["message"], restored
-            assert "0 of 31 written" in restored["message"], restored
+            assert "0 of 32 written" in restored["message"], restored
             one.link.tune()
             assert "running" in one.wait("tune_refused")["message"]
         # Closing sent nothing but what was asked for, and left the run going.
@@ -1601,6 +1680,8 @@ def main():
         test_backup_restore(executable, fresh("backup"))
         print("PASS back up, change everything, restore, identical; only the chosen parts are written", flush=True)
         test_restore_checks_the_whole_file(fresh("bad"))
+        test_a_setting_one_side_lacks(fresh("lacks"))
+        print("PASS a setting the file or the oven lacks is left alone and said", flush=True)
         print("PASS a bad backup file is refused whole", flush=True)
         test_refusals_and_a_running_oven(executable, fresh("running"))
         print("PASS a running oven: refusals in plain words, connect and close change nothing, STOP stops it", flush=True)

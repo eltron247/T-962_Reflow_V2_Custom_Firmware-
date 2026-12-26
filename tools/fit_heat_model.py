@@ -6,7 +6,8 @@ It reads files and prints. It never opens a serial port and never changes a file
 A log is what tools/t962.py wrote, or the same lines each behind a host time stamp: the CSV rows
 Time,Temp0,Temp1,Temp2,Temp3,Set,Actual,Heat,Fan,ColdJ,Mode, one a second. "#" lines are skipped. A log has to
 begin with the oven cold and unheated. Each side is fitted as its rise from its own reading at rest, so the two
-probes' offsets do not matter.
+probes' offsets do not matter. The log has to be taken with the unified offset at 0 (setting 14): with another value
+its temperatures are the board's, not the sensors'.
 
 The model has no slow wall mass, so it cools far faster than the oven does once the fan has run. The five
 constants are fitted to the rows where the fan has not run since the last heat, and the fan's loss only to the

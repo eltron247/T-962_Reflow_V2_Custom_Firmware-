@@ -24,7 +24,11 @@ void control_start_hold(int16_t target_override_c_x10);
 void control_start_tune(void);
 /* The elements give most of what this rise needs, so a profile's clock may start. */
 bool control_preheated(float rise_c_s);
+/* The hold's setpoint as the controller and the stops take it: sensor temperature. */
 int16_t control_hold_target(void);
+/* The same as shown: the number the user asked for, or the highest the sensors' limit allows when it is over it. */
+int16_t control_hold_shown_c_x10(void);
+bool control_hold_limited(void);
 void control_set_enabled(uint8_t enabled);
 void control_update(int16_t left_c_x10,
                     int16_t right_c_x10,

@@ -1,5 +1,6 @@
 #include "main.h"
 #include "settings.h"
+#include "temps.h"
 #include <stdint.h>
 
 #define CJ_PULLUP_OHMS 5100U
@@ -93,4 +94,62 @@ int16_t temps_right_probe_mv_to_temp_c_x10(uint32_t mv, int16_t cj_temp_c_x10)
 int16_t temps_c_to_f_x10(int16_t cx10)
 {
   return (int16_t)(((int32_t)cx10 * 9 + 2) / 5 + 320);
+}
+
+/* The offset is zero here and whole UNIFIED_SPAN_C_X10 above it: 25 C and 200 C. */
+#define UNIFIED_ZERO_C_X10 250
+#define UNIFIED_SPAN_C_X10 1750
+
+/* Board degrees per UNIFIED_SPAN_C_X10 of sensor degrees above 25 C: 1450 to 2050. */
+static int32_t unified_scale(void)
+{
+  return UNIFIED_SPAN_C_X10 + settings_get()->unified_offset_c_x10;
+}
+
+int16_t temps_board_c_x10(int16_t sensor_c_x10)
+{
+  if (sensor_c_x10 <= UNIFIED_ZERO_C_X10)
+  {
+    return sensor_c_x10;
+  }
+  return (int16_t)(UNIFIED_ZERO_C_X10 +
+                   ((int32_t)(sensor_c_x10 - UNIFIED_ZERO_C_X10) * unified_scale() + UNIFIED_SPAN_C_X10 / 2) /
+                       UNIFIED_SPAN_C_X10);
+}
+
+int16_t temps_sensor_c_x10(int16_t board_c_x10)
+{
+  if (board_c_x10 <= UNIFIED_ZERO_C_X10)
+  {
+    return board_c_x10;
+  }
+  int32_t scale = unified_scale();
+  return (int16_t)(UNIFIED_ZERO_C_X10 +
+                   ((int32_t)(board_c_x10 - UNIFIED_ZERO_C_X10) * UNIFIED_SPAN_C_X10 + scale / 2) / scale);
+}
+
+bool temps_setpoint_limited(int16_t board_c_x10)
+{
+  return temps_sensor_c_x10(board_c_x10) > TEMPS_SETPOINT_MAX_C_X10;
+}
+
+int16_t temps_setpoint_c_x10(int16_t board_c_x10)
+{
+  return temps_setpoint_limited(board_c_x10) ? TEMPS_SETPOINT_MAX_C_X10 : temps_sensor_c_x10(board_c_x10);
+}
+
+int16_t temps_board_max_c_x10(void)
+{
+  return (int16_t)(UNIFIED_ZERO_C_X10 +
+                   (int32_t)(TEMPS_SETPOINT_MAX_C_X10 - UNIFIED_ZERO_C_X10) * unified_scale() / UNIFIED_SPAN_C_X10);
+}
+
+int16_t temps_board_setpoint_c_x10(int16_t sensor_c_x10)
+{
+  return sensor_c_x10 == TEMPS_SETPOINT_MAX_C_X10 ? temps_board_max_c_x10() : temps_board_c_x10(sensor_c_x10);
+}
+
+int16_t temps_shown_side_c_x10(int16_t side_c_x10, int16_t average_c_x10)
+{
+  return (int16_t)(side_c_x10 + temps_board_c_x10(average_c_x10) - average_c_x10);
 }

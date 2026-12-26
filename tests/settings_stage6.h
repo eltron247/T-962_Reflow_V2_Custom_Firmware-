@@ -7,7 +7,7 @@ static const settings_data_t IMAGE_STAGE6_VALUES = {
     .control_cool_margin_c_x10 = 90, .display_units_f = 1, .profile_fan_duty_percent = 55,
     .last_profile_id = 3, .graph_temp_scale_extra_percent = 15,
     .graph_time_scale_extra_percent = 20, .case_fan_cj_setpoint_c_x10 = 400,
-    .calib_left_offset_c_x10 = 18, .calib_right_offset_c_x10 = -22};
+    .unified_offset_c_x10 = 18, .calib_right_offset_c_x10 = -22};
 static const uint32_t IMAGE_STAGE6_MODEL[5] = {31000000U, 6500000U, 2100000U, 3200U, 250000U};
 static const profile_t IMAGE_STAGE6_SLOTS[8] = {
     {.name = "LEAD FREE BOARD 18", .kind = 0, .count = 3,

@@ -61,7 +61,7 @@ static void settings_load_checked(const settings_data_t *data)
     LOAD_FIELD(right_gain_x1000, 800, 1200);
     LOAD_FIELD(left_offset_c_x10, -200, 200);
     LOAD_FIELD(right_offset_c_x10, -200, 200);
-    LOAD_FIELD(calib_left_offset_c_x10, -200, 200);
+    LOAD_FIELD(unified_offset_c_x10, -SETTINGS_UNIFIED_OFFSET_MAX_C_X10, SETTINGS_UNIFIED_OFFSET_MAX_C_X10);
     LOAD_FIELD(calib_right_offset_c_x10, -200, 200);
     LOAD_FIELD(hold_target_c_x10, 300, 2600);
     LOAD_FIELD(bake_minutes, 0, SETTINGS_BAKE_MAX_MINUTES);
@@ -180,6 +180,15 @@ void settings_set_case_fan_cj_setpoint_c_x10(int16_t setpoint_c_x10)
 void settings_set_finish_beep(uint8_t beep)
 {
     g_settings.finish_beep = beep <= SETTINGS_BEEP_OFF ? beep : SETTINGS_BEEP_DEFAULT;
+}
+
+void settings_set_unified_offset_c_x10(int16_t offset_c_x10)
+{
+    if (offset_c_x10 < -SETTINGS_UNIFIED_OFFSET_MAX_C_X10)
+        offset_c_x10 = -SETTINGS_UNIFIED_OFFSET_MAX_C_X10;
+    if (offset_c_x10 > SETTINGS_UNIFIED_OFFSET_MAX_C_X10)
+        offset_c_x10 = SETTINGS_UNIFIED_OFFSET_MAX_C_X10;
+    g_settings.unified_offset_c_x10 = offset_c_x10;
 }
 
 void settings_set_graph_temp_scale_extra_percent(uint8_t extra_percent)
