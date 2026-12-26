@@ -1933,8 +1933,8 @@ static void UI_DrawSetupPage(const app_status_t *status)
       if (setting->value == UI_ValueUnifiedOffset) /* The long name leaves room for the small font only. */
       {
         const char *difference = value;
-        LCD_Small((uint8_t)(UI_PLOT_RIGHT + 1U - LCD_SmallWidth(difference)), (uint8_t)(8U * row + 9U), difference,
-                  false);
+        /* A column short of the other values, as a tune's name is: the C needs an edge of the selected row. */
+        LCD_Small((uint8_t)(UI_PLOT_RIGHT - LCD_SmallWidth(difference)), (uint8_t)(8U * row + 9U), difference, false);
       }
       else
         UI_WriteValue((uint8_t)(row + 1U), value);

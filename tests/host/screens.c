@@ -344,6 +344,7 @@ static void setup_values(unsigned high)
     settings_set_case_fan_cj_setpoint_c_x10(high ? 700 : 200);
     settings_set_left_calibration(high ? 1200 : 800, high ? 200 : -200);
     settings_set_right_calibration(high ? 1200 : 800, high ? 200 : -200);
+    settings_set_unified_offset_c_x10(high ? 300 : -300);
     settings_set_control_deadband_c_x10(high ? 300 : 5);
     settings_set_graph_temp_scale_extra_percent(high ? 100U : 0U);
     settings_set_finish_beep(high ? SETTINGS_BEEP_MAX_DS : SETTINGS_BEEP_DEFAULT);
@@ -354,7 +355,7 @@ static void setup_values(unsigned high)
     choose_setup();
     static const char *const rows[] = {
         "units", "finish beep", "profile fan", "case fan", "left gain", "left offset", "right gain", "right offset",
-        "fan deadband", "graph temp", "auto tune", "heater model", "manual fan", "diagnostics",
+        "unified offset", "fan deadband", "graph temp", "auto tune", "heater model", "manual fan", "diagnostics",
         "factory reset", "back"
     };
     for (unsigned row = 0; row < sizeof rows / sizeof rows[0]; ++row) {
@@ -362,7 +363,7 @@ static void setup_values(unsigned high)
         cycles(2);
         snprintf(name, sizeof name, "setup %s, %s", high ? "max" : "min", rows[row]);
         shot(name);
-        if (row < 10U) {
+        if (row < 11U) {
             tap(OK_START_Pin);
             cycles(2);
             snprintf(name, sizeof name, "setup %s, %s edited", high ? "max" : "min", rows[row]);
@@ -370,7 +371,7 @@ static void setup_values(unsigned high)
             tap(OK_START_Pin);
             cycles(2);
         }
-        if (row == 12U) { /* MANUAL FAN. */
+        if (row == 13U) { /* MANUAL FAN. */
             tap(OK_START_Pin);
             cycles(2);
             snprintf(name, sizeof name, "setup %s, %s on", high ? "max" : "min", rows[row]);
@@ -585,6 +586,92 @@ static void bake_serial_90(void)
     shot("bake, serial bake of 90 s, counting");
 }
 
+/* A unified offset of -18.5: the SETUP rows that show it, and what a profile and a bake over the limit look like. */
+static void unified_setup(void)
+{
+    boot_at(1800);
+    choose_setup();
+    taps(DOWN_Pin, 8);
+    cycles(2);
+    shot("setup, unified offset at 0");
+    tap(OK_START_Pin);
+    taps(DOWN_Pin, 37); /* -18.5 */
+    cycles(2);
+    shot("setup, unified offset -18.5 edited");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("setup, unified offset -18.5");
+    tap(UP_Pin);
+    cycles(2);
+    shot("setup, right offset shows the sensor");
+    taps(UP_Pin, 7);
+    taps(UP_Pin, 3); /* Round the end to DIAGNOSTICS. */
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("diagnostics, unified offset");
+}
+
+static void unified_profile(void)
+{
+    static profile_t hot = {.name = "HOT", .kind = PROFILE_STEPS, .count = 4U,
+                            .values = {1500, 100, 2000, 80, 2500, 90, 2000, 60}};
+    boot();
+    NEED(profiles_replace_slot(7U, &hot) != STORAGE_SAVE_FAILED);
+    settings_set_unified_offset_c_x10(-185);
+    app_refresh_settings_display();
+    serial_line("\n");
+    serial_line("select profile 2\n");
+    cycles(2);
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("unified offset, select SAC305, within the limit");
+    boot();
+    NEED(profiles_replace_slot(7U, &hot) != STORAGE_SAVE_FAILED);
+    settings_set_unified_offset_c_x10(-185);
+    app_refresh_settings_display();
+    serial_line("\n");
+    serial_line("select profile 12\n");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("unified offset, select, over the limit");
+    serial_line("reflow\n");
+    for (unsigned i = 0; !profiles_get_status()->active; ++i) { /* The start waits for the boot log to leave. */
+        NEED(i < 200U);
+        while (host_usart_step() >= 0)
+            ;
+        cycles(1);
+    }
+    oven(600);
+    shot("unified offset, run, over the limit");
+    for (unsigned i = 0; profiles_get_status()->active; ++i) {
+        NEED(i < 4000U);
+        oven(1);
+    }
+    oven(40);
+    shot("unified offset, result");
+}
+
+static void unified_bake(void)
+{
+    boot();
+    settings_set_unified_offset_c_x10(-185);
+    settings_set_hold_target_c_x10(2500);
+    app_refresh_settings_display();
+    open_bake();
+    cycles(2);
+    shot("unified offset, bake, limited setpoint");
+    tap(OK_START_Pin);
+    cycles(2);
+    shot("unified offset, bake, setpoint edited");
+    tap(OK_START_Pin);
+    taps(DOWN_Pin, 2);
+    cycles(2);
+    tap(OK_START_Pin);
+    NEED(app_get_status()->control_enabled);
+    oven(200);
+    shot("unified offset, bake, running");
+}
+
 static void finish_beep_off(void)
 {
     boot();
@@ -598,9 +685,9 @@ static void finish_beep_off(void)
     shot("setup finish beep off, edited");
 }
 
-/* SETUP > AUTO TUNE, ten rows down, and HEATER MODEL after it. */
-static void choose_tune(void) { choose_setup(); taps(DOWN_Pin, 10); tap(OK_START_Pin); }
-static void choose_model(void) { choose_setup(); taps(DOWN_Pin, 11); tap(OK_START_Pin); }
+/* SETUP > AUTO TUNE, eleven rows down, and HEATER MODEL after it. */
+static void choose_tune(void) { choose_setup(); taps(DOWN_Pin, 11); tap(OK_START_Pin); }
+static void choose_model(void) { choose_setup(); taps(DOWN_Pin, 12); tap(OK_START_Pin); }
 
 static void tune_ready(void)
 {
@@ -947,6 +1034,9 @@ static const struct {
     {"start", start_screen, false},
     {"about", about, false},
     {"about, longest", about_longest, false},
+    {"unified, setup", unified_setup, true},
+    {"unified, profile", unified_profile, true},
+    {"unified, bake", unified_bake, true},
     {"bake", bake, true},
     {"bake, longest", bake_longest, true},
     {"bake, warming", bake_warming, true},

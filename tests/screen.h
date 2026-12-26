@@ -263,7 +263,7 @@ static inline bool setup_value(unsigned page, const char *value, bool inverted)
 /* UNIFIED OFFSET's value: its name leaves room for the small font only. */
 static inline bool setup_unified_value(unsigned page, const char *value, bool inverted)
 {
-    return small_text(107U - (4U * (unsigned)strlen(value) - 1U), 8U * page + 1U, value, inverted);
+    return small_text(106U - (4U * (unsigned)strlen(value) - 1U), 8U * page + 1U, value, inverted);
 }
 
 /* From MAIN MENU with the cursor on SELECT PROFILE, to SETUP with this row selected. */
