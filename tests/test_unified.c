@@ -515,7 +515,7 @@ static void stop_run(unsigned n, void *result)
     boot(0, 1.0f);
     set_offset(o);
     int user = sensor == 2600 ? 2600 : board_of(sensor, o); /* At or over the limit, all it can be. */
-    app_adjust_hold_target_c_x10((int16_t)(user - settings_get()->hold_target_c_x10));
+    settings_set_hold_target_c_x10((int16_t)user); /* As serial `setting 0` stores it: the keys stop at the limit. */
     app_toggle_heat_force(host_tick); /* START on the oven. */
     CHECK(control_hold_target() == sensor);
     unsigned i = 0;
@@ -1037,6 +1037,81 @@ static void no_start_while_the_row_is_edited(void)
     offset_to(-100);
 }
 
+/* ---- BAKE's setpoint by the keys ---- */
+
+/* The page's selected SETPOINT row, with or without MAX after it. */
+static bool setpoint_row(const char *text, bool max)
+{
+    cycles(2);
+    return lcd_text(1, 0, text, true) && small_text(93U, 9U, "MAX", true) == max;
+}
+
+/* The row being edited, at this offset and this stored number. */
+static void edit_setpoint(int offset, int stored)
+{
+    if (ui_editing())
+        tap(OK_START_Pin);
+    set_offset(offset);
+    settings_set_hold_target_c_x10((int16_t)stored);
+    app_refresh_settings_display();
+    tap(OK_START_Pin);
+    CHECK(ui_editing());
+}
+
+static int stored_setpoint(void) { return settings_get()->hold_target_c_x10; }
+
+/* UP held down through its repeats: 2 s of the simulated clock, a dozen steps. The number never passes `most`. */
+static void hold_up(int most)
+{
+    key(UP_Pin, true);
+    for (unsigned i = 0; i < 200U; ++i) {
+        pass();
+        CHECK(stored_setpoint() <= most);
+    }
+    key(UP_Pin, false);
+}
+
+static void the_bake_keys_step_from_what_is_shown(void)
+{
+    boot_still(AMBIENT_C, AMBIENT_C);
+    main_menu_screen();
+    tap(UP_Pin);
+    tap(OK_START_Pin); /* BAKE, on its SETPOINT row. */
+
+    /* A number past the limit, from serial or a lower offset: UP leaves it, DOWN steps down from what is shown. */
+    edit_setpoint(-185, 2500);
+    CHECK(setpoint_row("SETPOINT 235.1C", true));
+    tap(UP_Pin);
+    hold_up(2500);
+    CHECK(stored_setpoint() == 2500 && setpoint_row("SETPOINT 235.1C", true));
+    tap(OK_START_Pin); /* SAVE keeps it. */
+    CHECK(!ui_editing() && stored_setpoint() == 2500);
+    edit_setpoint(-185, 2500);
+    tap(DOWN_Pin);
+    CHECK(stored_setpoint() == 2346 && setpoint_row("SETPOINT 234.6C", false));
+    tap(UP_Pin); /* And up to the limit, no further. */
+    CHECK(stored_setpoint() == 2351 && setpoint_row("SETPOINT 235.1C", false));
+    tap(UP_Pin);
+    CHECK(stored_setpoint() == 2351);
+
+    /* From below, a held UP stops at the limit, and one DOWN shows. */
+    edit_setpoint(-185, 2300);
+    hold_up(2351);
+    CHECK(stored_setpoint() == 2351 && setpoint_row("SETPOINT 235.1C", false));
+    tap(DOWN_Pin);
+    CHECK(stored_setpoint() == 2346 && setpoint_row("SETPOINT 234.6C", false));
+
+    /* With the offset raising the limit past 260 C, or none, the setting's own 260 C stops it as before. */
+    static const int offsets[] = {300, 0};
+    for (unsigned n = 0; n < 2U; ++n) {
+        edit_setpoint(offsets[n], 2570);
+        hold_up(2600);
+        CHECK(stored_setpoint() == 2600 && setpoint_row("SETPOINT 260.0C", false));
+        tap(DOWN_Pin);
+        CHECK(stored_setpoint() == 2595);
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1060,5 +1135,6 @@ int main(void)
     failed |= test_case("a waiting write of the offset is dropped by a start", a_waiting_write_is_dropped_by_a_start);
     failed |= test_case("the panel cannot reach the row while anything runs", the_panel_cannot_reach_the_row_in_a_run);
     failed |= test_case("no start is taken while the row is being edited", no_start_while_the_row_is_edited);
+    failed |= test_case("BAKE's keys step from the setpoint shown and stop at the limit", the_bake_keys_step_from_what_is_shown);
     return failed;
 }

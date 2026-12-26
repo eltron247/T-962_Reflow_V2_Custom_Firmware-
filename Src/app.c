@@ -751,8 +751,19 @@ app_refusal_t app_start_tune(uint32_t now_ms)
 
 void app_adjust_hold_target_c_x10(int16_t delta_c_x10)
 {
-    const settings_data_t *settings = settings_get();
-    int16_t value = (int16_t)(settings->hold_target_c_x10 + delta_c_x10);
+    int16_t stored = (int16_t)settings_get()->hold_target_c_x10;
+    int16_t value = (int16_t)(stored + delta_c_x10);
+
+    if (delta_c_x10 > 0)
+    {
+        /* Not past what a setpoint can reach at this offset. A stored number already past that (from a lower offset,
+         * or over serial) is left as it is. */
+        int16_t reach = temps_board_max_c_x10();
+        if (value > reach)
+            value = stored > reach ? stored : reach;
+    }
+    else if (delta_c_x10 < 0 && temps_setpoint_limited(stored))
+        value = (int16_t)(temps_board_max_c_x10() + delta_c_x10); /* Down from what is shown, not from what is kept. */
 
     value = app_clamp_i16(value, APP_TARGET_MIN_C_X10, APP_TARGET_MAX_C_X10);
     settings_set_hold_target_c_x10(value);
