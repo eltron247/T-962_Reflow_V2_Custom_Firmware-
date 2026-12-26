@@ -33,6 +33,8 @@ difference is the board lagging behind the air.
   therefore lower (at -18.5 it is 235 C). A profile that asks for more is followed up to there and marked, for
   example MAX 235C, on SELECT PROFILE and on the running page; BAKE shows the limited setpoint with MAX; and the
   replies of `select profile`, `reflow` and `bake` end with `, limited to 235.1 C`.
+  The limit does not say the oven gets there: a side that runs hotter than the average can reach the 280 C trip
+  first, and the run stops.
 - A negative offset makes the oven run hotter for the same numbers. At -18.5 the built-in SAC305 profiles' 215 C
   asks the sensors for 237 C, and is 215 C on the board, which does not melt SAC305 (217 C): raise the peak in a
   custom copy. A profile you had raised to make up for the board running cold is then raised twice.
