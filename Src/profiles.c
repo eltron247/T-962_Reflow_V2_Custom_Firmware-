@@ -230,12 +230,12 @@ typedef struct
 } curve_point_t;
 
 /* The curve as the run follows it, in sensor temperature: each step's target converted, the line between them
- * straight, and every point held to the sensors' limit. An oven that starts hotter than that falls from where it is. */
+ * straight, and every point held to the sensors' limit. A first step falls from an oven hotter than the limit as it
+ * is. */
 static curve_point_t curve_point(const profile_t *profile, uint32_t elapsed_ms, int16_t start_c_x10)
 {
     curve_point_t point = {0};
     int16_t from_c_x10 = start_c_x10;
-    int16_t limit_c_x10 = start_c_x10 > TEMPS_SETPOINT_MAX_C_X10 ? start_c_x10 : TEMPS_SETPOINT_MAX_C_X10;
     uint8_t count = profiles_segment_count(profile);
     for (uint8_t step = 0; step < count; ++step)
     {
@@ -247,19 +247,19 @@ static curve_point_t curve_point(const profile_t *profile, uint32_t elapsed_ms, 
         {
             int32_t delta = end_c_x10 - from_c_x10;
             int16_t target_c_x10 = (int16_t)(from_c_x10 + delta * (int32_t)elapsed_ms / (int32_t)duration_ms);
-            /* Flat at the limit is a hold, not a rise. */
-            point.rising = delta > 0 && target_c_x10 < limit_c_x10;
-            point.target_c_x10 = target_c_x10 < limit_c_x10 ? target_c_x10 : limit_c_x10;
+            bool over = target_c_x10 >= TEMPS_SETPOINT_MAX_C_X10 &&
+                        (end_c_x10 > TEMPS_SETPOINT_MAX_C_X10 || (step > 0U && from_c_x10 > TEMPS_SETPOINT_MAX_C_X10));
+            point.rising = delta > 0 && !over; /* Flat at the limit is a hold, not a rise. */
+            point.target_c_x10 = over ? TEMPS_SETPOINT_MAX_C_X10 : target_c_x10;
             point.elapsed_ms = elapsed_ms;
             point.remaining_ms = duration_ms - elapsed_ms;
             return point;
         }
         elapsed_ms -= duration_ms;
         from_c_x10 = end_c_x10;
-        limit_c_x10 = TEMPS_SETPOINT_MAX_C_X10;
         point.elapsed_ms = duration_ms;
     }
-    point.target_c_x10 = from_c_x10 < limit_c_x10 ? from_c_x10 : limit_c_x10;
+    point.target_c_x10 = count > 0U && from_c_x10 > TEMPS_SETPOINT_MAX_C_X10 ? TEMPS_SETPOINT_MAX_C_X10 : from_c_x10;
     return point;
 }
 
@@ -357,11 +357,8 @@ void profiles_start(uint32_t now_ms, int16_t start_c_x10)
             peak_asked_c_x10 = segment.target_c_x10;
             g_peak_ms = g_total_ms;
         }
-        /* Heating ends with the last step that holds or rises, and never before the peak: falling tails stay off. The
-         * first step rises or falls from the start temperature, which is the sensors'. */
-        bool holds = step == 0U ? temps_sensor_c_x10(segment.target_c_x10) >= start_c_x10 :
-                                  segment.target_c_x10 >= before_asked_c_x10;
-        if (holds || g_peak_ms == g_total_ms)
+        /* Heating ends with the last step that holds or rises, and never before the peak: falling tails stay off. */
+        if (segment.target_c_x10 >= before_asked_c_x10 || g_peak_ms == g_total_ms)
             g_heat_ms = g_total_ms;
         before_asked_c_x10 = segment.target_c_x10;
     }
