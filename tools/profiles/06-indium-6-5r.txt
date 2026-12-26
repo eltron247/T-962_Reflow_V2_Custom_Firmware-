@@ -1,4 +1,4 @@
-# title: Indium6.5R, soak profile (Sn63/Pb37 or Sn62)
+# title: Indium6.5R, soak (Sn63/Pb37, Sn62)
 # source: Indium, Indium6.5R data sheet, Form 100151 R2, 2025, https://assets.testequity.com/te1/Documents/pdf/Indium/Indium_6.5RSeries_DataSheet_0425.pdf
 # melting: 183
 # sheet peak: 205 to 215 C recommended (205 to 235 C acceptable)

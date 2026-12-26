@@ -1,4 +1,4 @@
-# title: LOWTEMP SNBI (built-in; Sn42/Bi58, Bi57.6/Ag0.4, Bi57/Ag1)
+# title: LOWTEMP SNBI (built-in, Sn/Bi)
 # source: T-962 V2 firmware, built-in profile, Src/profiles.c at e146ddb; sheets and reasons in docs/PROFILES.md
 # melting: 138
 # sheet peak: 165 C (Chip Quik picture); the low-temp sheets span 160 to 190 C
@@ -17,5 +17,6 @@
 # note: FLAG: nominal right side is over 138 C for 108 s; the sheet draws about 60 s for the board (PROFILE FAN 100).
 # note: SIMULATED, the built-in itself from the menu, nominal, PROFILE FAN 33: top L/R/avg 155.4/174.7/164.6 C; over 138 C L/R/avg 44/124/76 s; no stop. Stops in 36 cases: 0.
 # note: SIMULATED, the built-in itself from the menu, nominal, PROFILE FAN 100: top L/R/avg 155.4/173.9/164.6 C; over 138 C L/R/avg 38/114/66 s; no stop. Stops in 36 cases: 0.
+# note: Paste alloys: Sn42/Bi58, Bi57.6/Ag0.4, Bi57/Ag1.
 import steps 1 90.0/90,130.0/90,138.0/30,165.0/30,138.0/30
 name profile 1 LOWTEMP SNBI

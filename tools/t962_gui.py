@@ -17,6 +17,7 @@ from t962_link import Link
 HERE = Path(__file__).resolve().parent
 BAUDS = ("115200", "230400", "57600", "38400", "19200", "9600")
 UNDO_LIMIT = 100
+SAME_FILE = object()  # In an undo step: the change did not alter which file the slot's content belongs to.
 BACKING_UP = "Reading the oven\u2026"
 NO_BACKUP = "The backup was not finished; no file was written."
 TUNE_NEEDS = (
@@ -102,7 +103,9 @@ def scrolled(parent, widget_class, **options):
 
 
 def wrapping(label, margin=4):
-    """Let a label's text wrap to the width it is given."""
+    """Let a label's text wrap to the width its container gives it. It asks for no width of its own: were its request
+    to follow the wrapping, the layout could move it, which rewraps it, which moves it back, and the window freezes."""
+    label.configure(width=1)
     label.bind("<Configure>", lambda event: label.configure(wraplength=max(80, event.width - margin)))
     return label
 
@@ -307,8 +310,18 @@ class App:
         right.rowconfigure(0, weight=1)
         self.graph = Graph(right, width=320, height=240)
         self.graph.grid(row=0, column=0, sticky="nsew")
+        line = ttk.Frame(right)
+        line.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(line, text="Melting point").pack(side="left")
+        self.melting_choice = tk.StringVar()
+        self.melting_box = ttk.Combobox(line, textvariable=self.melting_choice, width=4, state="readonly")
+        self.melting_box.pack(side="left", padx=4)
+        self.melting_box.bind("<<ComboboxSelected>>", lambda _: self.choose_melting())
+        ttk.Label(line, text="C").pack(side="left")
+        self.melting_hint = wrapping(ttk.Label(right, foreground="#666", justify="left"))
+        self.melting_hint.grid(row=2, column=0, sticky="ew")
         self.stats = wrapping(ttk.Label(right, justify="left", anchor="nw"))
-        self.stats.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.stats.grid(row=3, column=0, sticky="ew", pady=(4, 0))
 
     def build_library_tab(self):
         tab = ttk.Frame(self.tabs, padding=6)
@@ -631,7 +644,9 @@ class App:
         entry["oven"] = profile.copy()
         if working is None or files.same(working, before):
             if not files.same(working, profile):
-                entry["working"] = profile.copy()
+                if working is not None:
+                    self.remember(("slot", slot), replaced=True)
+                entry["working"], entry["file"] = profile.copy(), None
 
     def on_slots(self, slots):
         for slot, profile in slots.items():
@@ -650,8 +665,8 @@ class App:
     def on_slot_read(self, slot, profile):
         entry = self.slots[slot]
         if not files.same(entry["working"], profile):
-            self.remember(("slot", slot))
-            entry["working"] = profile.copy()
+            self.remember(("slot", slot), replaced=True)
+            entry["working"], entry["file"] = profile.copy(), None
         entry["oven"] = profile.copy()
         self.keep()
         self.say(f"Read slot {slot} from the oven.")
@@ -892,15 +907,37 @@ class App:
                     f"Steepest rise {numbers['rise']:.2f} C/s   Steepest fall {numbers['fall']:.2f} C/s\n")
             if melting is not None:
                 text += f"Set temperature above melting ({melting} C, {origin}): {numbers['above']:.0f} s\n"
-                rule = files.melting_from_peak(numbers["peak"])
-                if origin == "from the file" and rule != melting:
-                    text += f"The oven itself uses {rule} C for this slot.\n"
-            text += "Drawn from a 25 C start."
-            if profile.kind == "curve":
-                text += " The oven starts a curve from its own temperature, not from point 1."
+            text += ("Drawn from 25 C; a curve starts from the oven's own temperature." if profile.kind == "curve"
+                     else "Drawn from a 25 C start.")
         self.stats.configure(text=text)
+        self.show_melting(profile, builtin)
         self.draw_graph()
         self.update_buttons()
+
+    def show_melting(self, profile, builtin):
+        melting, _ = files.melting_line(profile, builtin)
+        choices = sorted({*files.MELTING_CHOICES, *([] if melting is None else [melting])})
+        self.melting_box.configure(values=[str(value) for value in choices])
+        self.melting_choice.set("" if melting is None else str(melting))
+        pickable = builtin is None and profile is not None
+        self.melting_box.state(["!disabled"] if pickable else ["disabled"])
+        hint = "Fixed for this built-in." if builtin is not None else "For the graph only: not sent to the oven."
+        if builtin is None and profile is not None and profile.melting is not None:
+            rule = files.melting_from_peak(files.stats(profile)["peak"])
+            if rule != profile.melting:
+                hint += f" The oven uses {rule} C."
+        self.melting_hint.configure(text=hint)
+
+    def choose_melting(self):
+        profile = self.profile()
+        if not self.writable() or profile is None or not self.melting_choice.get():
+            return
+        value = int(self.melting_choice.get())
+        if profile.melting != value:  # Choosing the value already guessed fixes it too.
+            self.remember()
+            profile.melting = value
+            self.keep()
+            self.render_derived()
 
     def update_editor_buttons(self):
         profile, row = self.profile(), self.selected_row()
@@ -1029,12 +1066,13 @@ class App:
 
     # Editing
 
-    def remember(self, key=None):
-        """Keep the profile as it is now, for Undo."""
+    def remember(self, key=None, replaced=False):
+        """Keep the profile as it is now, for Undo. When all of it is about to be replaced, its file goes with it."""
         key = key or self.current
-        profile = self.slots[key[1]]["working"]
+        entry = self.slots[key[1]]
+        profile = entry["working"]
         stack = self.undo.setdefault(key, [])
-        stack.append(None if profile is None else profile.copy())
+        stack.append((None if profile is None else profile.copy(), entry["file"] if replaced else SAME_FILE))
         del stack[:-UNDO_LIMIT]
         self.undo_mark = None
 
@@ -1097,11 +1135,15 @@ class App:
         profile.rows[row], profile.rows[row + by] = profile.rows[row + by], profile.rows[row]
         self.changed(row + by)
 
-    def replace(self, profile, key=None):
-        """Put a whole profile into a slot's editor. Undo brings back what was there."""
+    def replace(self, profile, key=None, converted=False):
+        """Put a whole profile into a slot's editor. Undo brings back what was there. Unless it is only the same
+        profile converted, the slot's file is forgotten: Save then asks for a name and writes over nothing."""
         key = key or self.current
-        self.remember(key)
-        self.slots[key[1]]["working"] = profile
+        self.remember(key, replaced=not converted)
+        entry = self.slots[key[1]]
+        entry["working"] = profile
+        if not converted:
+            entry["file"] = None
         self.keep()
         self.select(key)
 
@@ -1120,19 +1162,22 @@ class App:
                 index += 1
             (start, low), (end, high) = points[index], points[index + 1]
             values.append([str(int(low + (high - low) * (at - start) / (end - start) + 0.5))])
-        self.replace(files.Profile(profile.name, "curve", values, profile.melting))
+        self.replace(files.Profile(profile.name, "curve", values, profile.melting), converted=True)
 
     def undo_last(self):
         stack = self.undo.get(self.current)
         if not stack:
             return
-        self.slots[self.current[1]]["working"] = stack.pop()
+        entry = self.slots[self.current[1]]
+        entry["working"], path = stack.pop()
+        if path is not SAME_FILE:
+            entry["file"] = path
         self.undo_mark = None
         self.changed()
 
     def copy_to_slot(self):
         profile = self.profile().copy()
-        profile.melting = None
+        profile.melting = files.BUILTIN_MELTING[self.current[1]]
         slot = int(self.copy_slot.get())
         self.replace(profile, ("slot", slot))
         self.say(f"Copied {profile.name} into the editor for slot {slot}. Save to oven to store it there.")
@@ -1251,7 +1296,6 @@ class App:
         if entry is None or entry.profile is None:
             return
         slot = int(self.load_slot.get())
-        self.slots[slot]["file"] = None
         self.replace(entry.profile.copy(), ("slot", slot))
         self.tabs.select(0)
         self.say(f"Loaded \"{entry.title}\" into the editor for slot {slot}. Save to oven to store it there.")

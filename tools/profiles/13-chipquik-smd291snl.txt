@@ -1,4 +1,4 @@
-# title: Chip Quik SMD291SNL, maker's own curve (SAC305)
+# title: Chip Quik SMD291SNL, CQ sheet (SAC305)
 # source: Chip Quik, SMD291SNL data sheet, rev 1.0, 1994-2015, https://static.datasheets.com/doc/9197116-chip-quik-smd291snl-ds.pdf
 # melting: 217
 # sheet peak: 249 C (drawn picture, labelled)
@@ -13,5 +13,6 @@
 # note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-30 s (under 30 s in 36), right 34-79 s.
 # note: FLAG: nominal left side is over 217 C for only 25 s (under 30 s) at PROFILE FAN 33; joints on the left may not reflow.
 # note: FLAG: nominal right side is over 217 C for 72 s; the sheet draws about 60 s for the board (PROFILE FAN 33).
+# note: This is Chip Quik's own curve for the paste.
 import steps 1 150.0/90,175.0/90,217.0/30,236.0/30,217.0/30,180.0/30
 name profile 1 CQ SMD291SNL

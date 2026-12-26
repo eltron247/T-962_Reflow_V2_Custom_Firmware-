@@ -1,4 +1,4 @@
-# title: AMTECH SynTECH-LF sheet for Chip Quik SMD291SNL (SAC305)
+# title: Chip Quik SMD291SNL, AMTECH (SAC305)
 # source: AMTECH, SynTECH-LF data sheet, Rev 05/10, https://www.electrokit.com/upload/product/41012/41012958/SMD291SNLSMD291SNL10-DS.pdf
 # melting: 217
 # sheet peak: 230 to 249 C
@@ -13,5 +13,6 @@
 # note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-32 s (under 30 s in 31), right 51-88 s.
 # note: FLAG: nominal left side is over 217 C for only 28 s (under 30 s) at PROFILE FAN 33; joints on the left may not reflow.
 # note: FLAG: nominal right side is over 217 C for 81 s; the published limit for the board is 60 s (PROFILE FAN 33).
+# note: This is the AMTECH SynTECH-LF sheet for Chip Quik SMD291SNL.
 import steps 1 100.0/60,145.0/60,219.0/90,236.0/30,219.0/30,183.0/60
 name profile 1 SYNTECH-LF

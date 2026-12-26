@@ -239,6 +239,9 @@ Needs Python 3 with tkinter, and pyserial. Choose the port and press Connect; it
 - **Profile:** the eight custom slots and the five built-ins (read only). Read from and save to the oven (saving
   reads the slot back), edit steps or a curve with a live graph, open and save the same text files that
   `t962.py send` takes, and import or export CSV (seconds, C). Unsaved edits are kept, also after closing.
+  The melting point (138, 183 or 217 C) is yours to choose; it starts from the profile's own value, else from the
+  peak. It draws the graph and the time above melting, is kept in saved files, and is not sent to the oven.
+  Save writes to the file the slot was opened from; once the slot holds something else, it asks for a name.
 - **Library:** the profiles in `tools/profiles/`, each with its source and notes, to load into a slot's editor.
 - **Machine:** back up and restore the settings, the heater model and the custom profiles; start AUTO TUNE and keep
   its report.

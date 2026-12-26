@@ -1,4 +1,4 @@
-# title: TI ADC SAC305 (custom profile for SAC305 paste)
+# title: TI ADC board, custom (SAC305)
 # source: This project, accepted custom profile for a TI ADC board, 2026-12-25; no single paste sheet
 # melting: 217
 # sheet peak: none of its own (the SAC305 sheets publish 230 to 262 C)
@@ -10,5 +10,6 @@
 # note: Setpoint from a 22.6 C start: at or above 217 C for about 78 s. Fastest rising step from 20 C: 1.30 C/s.
 # note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 225.9/246.5/236.2 C; over 217 C L/R/avg 48/99/74 s; no stop.
 # note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 14-52 s (under 30 s in 7), right 82-105 s.
+# note: A custom profile for SAC305 paste.
 import steps 1 150.0/100,170.0/80,236.0/90,235.9/5,235.9/10,200.0/70
 name profile 1 TI ADC SAC305

@@ -1,4 +1,4 @@
-# title: Indium NC-SMQ92J, straight ramp (Sn63/Pb37 or Sn62)
+# title: Indium NC-SMQ92J, ramp (Sn63/Pb37, Sn62)
 # source: Indium, NC-SMQ92J data sheet, Form 97703 R13, 2018, https://assets.testequity.com/te1/Documents/pdf/Indium.ncsmq92j.datasheet.pdf
 # melting: 183
 # sheet peak: 210 to 230 C recommended (195 to 233 C acceptable)

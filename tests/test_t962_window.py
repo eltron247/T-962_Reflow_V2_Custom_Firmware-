@@ -136,15 +136,19 @@ class Window:
                     wrong.append((caption[:40], "not shown"))
                 continue
             wraps = "wraplength" in widget.keys() and str(widget.cget("wraplength")) not in ("0", "")
-            narrow = not wraps and widget.winfo_width() < widget.winfo_reqwidth()
+            narrow = widget.winfo_width() < (80 if wraps else widget.winfo_reqwidth())
             short = widget.winfo_height() < widget.winfo_reqheight()
             outside = (widget.winfo_rootx() + widget.winfo_width() > right or
                        widget.winfo_rooty() + widget.winfo_height() > bottom)
             if narrow or short or outside:
                 wrong.append((caption[:40], widget.winfo_width(), widget.winfo_reqwidth(),
                               widget.winfo_height(), widget.winfo_reqheight(), outside))
-        # The tables, lists and graphs must keep a usable size.
         app = self.app
+        # A name in a list is read without scrolling sideways.
+        for name, listbox in (("library titles", app.library_list), ("slot names", app.slot_list)):
+            if listbox.winfo_ismapped() and listbox.xview() != (0.0, 1.0):
+                wrong.append((name, "cut off", listbox.xview()))
+        # The tables, lists and graphs must keep a usable size.
         for name, widget, width, height in (("steps", app.table, 200, 60), ("slots", app.slot_list, 150, 200),
                                             ("graph", app.graph, 250, 150),
                                             ("library graph", app.library_graph, 300, 120),
@@ -154,6 +158,30 @@ class Window:
             if widget.winfo_ismapped() and (widget.winfo_width() < width or widget.winfo_height() < height):
                 wrong.append((name, widget.winfo_width(), widget.winfo_height()))
         return wrong
+
+    def check_wrapping(self):
+        """A label that wraps to its own width must ask for the same width however it wraps. Otherwise the layout can
+        move it, which rewraps it, which moves it back, for ever: update() never returns and the window freezes."""
+        labels, widgets = [], [self.root]
+        while widgets:
+            widget = widgets.pop()
+            widgets.extend(widget.winfo_children())
+            if "wraplength" in (widget.keys() or ()) and widget.bind("<Configure>"):
+                labels.append(widget)
+        assert len(labels) >= 10, labels
+        wrong = []
+        for label in labels:
+            text, wrap = label.cget("text"), str(label.cget("wraplength"))
+            label.configure(text="a path or a sentence " * 12)
+            asked = []
+            for width in (100, 400):
+                label.configure(wraplength=width)
+                asked.append(label.winfo_reqwidth())
+            label.configure(text=text, wraplength=wrap or 0)
+            if asked[0] != asked[1]:
+                wrong.append((str(label), str(text)[:30], asked))
+        assert not wrong, f"the width asked for follows the wrapping: {wrong}"
+        self.root.update()
 
     def check_layout(self, where):
         for size in SIZES:
@@ -193,6 +221,7 @@ def test_profiles(executable, directory):
             assert "not connected" in app.tool_reason.cget("text")
             assert w.disabled(app.backup_button) and w.disabled(app.tune_button)
             assert app.port.get() == oven.port and not app.connected and oven.received() == b""
+            w.check_wrapping()
             w.check_layout("before connecting")
 
             w.connect()
@@ -485,6 +514,219 @@ def test_running_at_connect_and_cable(executable, directory):
                 w.until(lambda: not app.connected, "the disconnect")
 
 
+def choose_melting(w, value):
+    assert not w.app.melting_box.instate(["disabled"])
+    w.app.melting_choice.set(str(value))
+    w.app.melting_box.event_generate("<<ComboboxSelected>>")
+    w.root.update()
+
+
+def answered(w, event, action):
+    """Press something and wait for the event it leads to."""
+    seen = w.app.seen.get(event, 0)
+    action()
+    w.until(lambda: w.app.seen.get(event, 0) > seen, f"the event {event}")
+
+
+def test_melting_point(executable, directory):
+    data = directory / "data"
+    saved, table, odd = directory / "saved.txt", directory / "saved.csv", directory / "odd.txt"
+    odd.write_text("# melting: 221\nimport steps 1 150/90,240/30\n")
+    with host_oven(executable, directory) as oven:
+        with window(data, oven.port) as w:
+            app = w.app
+            shown = lambda: (app.melting_choice.get(), app.graph.melting)
+            w.connect()
+            # A built-in's is fixed, and a copy starts with it although its peak of 215 C would suggest 183.
+            w.builtin(2)
+            assert shown() == ("217", 217) and app.melting_box.instate(["disabled"])
+            assert "Fixed" in app.melting_hint.cget("text")
+            app.copy_slot.set("1")
+            w.press(app.tool["copy"])
+            assert shown() == ("217", 217) and w.working(1).melting == 217
+
+            w.slot(2)  # Peak 215 C, nothing chosen: guessed from the peak.
+            assert shown() == ("183", 183) and w.working(2).melting is None
+            assert "not sent to the oven" in app.melting_hint.cget("text")
+            at_183 = app.stats.cget("text")
+            choose_melting(w, 217)
+            assert shown() == ("217", 217) and w.working(2).melting == 217
+            assert app.graph.find_withtag("melting")
+            text = app.stats.cget("text")
+            assert "above melting (217 C, as chosen): 0 s" in text and text != at_183, text
+            assert "The oven uses 183 C." in app.melting_hint.cget("text")
+            assert app.slot_list.get(1) == "2  CUSTOM 2"  # Nothing the oven stores has changed.
+            w.slot(3)
+            assert shown() == ("183", 183)
+            w.slot(2)
+            assert shown() == ("217", 217)
+            w.press(app.tool["undo"])
+            assert shown() == ("183", 183) and w.working(2).melting is None
+            choose_melting(w, 217)
+
+            # Kept through a save and the read that follows it, and through connecting again.
+            start = len(oven.received())
+            answered(w, "saved", lambda: w.press(app.tool["save_oven"]))
+            answered(w, "slot_read", lambda: w.press(app.tool["read"]))
+            assert shown() == ("217", 217) and w.working(2).melting == 217
+            assert b"melting" not in oven.received()[start:]
+            w.press(app.connect_button)
+            w.until(lambda: not app.connected, "the disconnect")
+            w.connect()
+            assert shown() == ("217", 217)
+            w.press(app.curve_button)
+            assert shown() == ("217", 217) and w.working(2).kind == "curve"
+            w.check_layout("a curve with a chosen melting point")  # The most text there is under the graph.
+            w.press(app.tool["undo"])
+
+            # It travels in the files.
+            app.ask_save = lambda **_: str(saved)
+            w.press(app.tool["save"])
+            app.ask_save = lambda **_: str(table)
+            w.press(app.tool["export"])
+            assert "# melting: 217\n" in saved.read_text() and "# melting: 217\n" in table.read_text()
+            for slot, path in ((4, saved), (5, table)):
+                w.slot(slot)
+                app.ask_open = lambda **_: str(path)
+                w.press(app.tool["open"])
+                assert shown() == ("217", 217) and w.working(slot).melting == 217, path
+
+            # Choosing the guessed value fixes it; a value never chosen follows the peak.
+            w.slot(6)
+            choose_melting(w, 183)
+            w.step(2, "240")
+            assert shown() == ("183", 183)
+            w.slot(7)
+            w.step(2, "240")
+            assert shown() == ("217", 217) and w.working(7).melting is None
+
+            # A file's own value, offered beside the three; and a library profile's.
+            app.ask_open = lambda **_: str(odd)
+            w.press(app.tool["open"])
+            assert shown() == ("221", 221) and app.melting_box.cget("values") == ("138", "183", "217", "221")
+            index = next(i for i, e in enumerate(app.entries) if e.melting == 138)
+            app.tabs.select(1)
+            w.root.update()
+            w.pick(app.library_list, index)
+            app.load_slot.set("8")
+            w.press(app.load_button)
+            assert shown() == ("138", 138)
+            w.check_layout("melting chosen")
+            w.slot(2)
+
+        assert cli(oven.port, "send", saved, 4).returncode == 0  # The comment does not trouble the command line.
+        with window(data, oven.port) as w:
+            assert w.app.current == ("slot", 2) and w.app.melting_choice.get() == "217"
+
+
+# Save writes to the file a slot was opened from. These are the ways the slot comes to hold something else; after each,
+# Save must ask for a name and leave the file alone.
+
+class Opened:
+    def __init__(self, w, oven, directory):
+        self.w, self.oven, self.directory = w, oven, directory
+        self.first, self.second = directory / "first.txt", directory / "second.txt"
+        for path, name, temp in ((self.first, "First", "150"), (self.second, "Second", "160")):
+            files.write_file(path, files.to_text(files.Profile(name, "steps", [[temp, "90"], ["215", "45"]])))
+        self.kept = {path: path.read_bytes() for path in (self.first, self.second)}
+        self.names_asked = 0
+
+    def open(self, slot, path):
+        self.w.slot(slot)
+        self.w.app.ask_open = lambda **_: str(path)
+        self.w.press(self.w.app.tool["open"])
+
+    def save(self, to=None):
+        """Press Save. `to` is the opened file it should write without asking; None means it must ask."""
+        asked = []
+        new = self.directory / f"new{self.names_asked}.txt"
+        self.w.app.ask_save = lambda **_: asked.append(1) or str(new)
+        before = {path: path.read_bytes() for path in self.kept}
+        self.w.press(self.w.app.tool["save"])
+        self.w.check()
+        changed = [path.name for path in before if path.read_bytes() != before[path]]
+        assert not [name for name in changed if to is None or name != to.name], f"Save wrote over {changed}"
+        if to is None:
+            assert asked and new.exists(), "Save did not ask for a name"
+            self.names_asked += 1
+        else:
+            assert not asked, "Save asked for a name"
+
+
+def after_read(o):
+    o.open(1, o.first)
+    answered(o.w, "slot_read", lambda: o.w.press(o.w.app.tool["read"]))
+    o.save()
+
+
+def after_read_undone(o):
+    o.open(2, o.first)
+    answered(o.w, "slot_read", lambda: o.w.press(o.w.app.tool["read"]))
+    o.w.press(o.w.app.tool["undo"])
+    o.save(to=o.first)
+
+
+def after_copy(o):
+    o.open(3, o.first)
+    o.w.builtin(0)
+    o.w.app.copy_slot.set("3")
+    o.w.press(o.w.app.tool["copy"])
+    o.save()
+
+
+def after_blank(o):
+    o.open(4, o.first)
+    o.w.press(o.w.app.blank_button)
+    o.save()
+
+
+def after_library(o):
+    o.open(5, o.first)
+    o.w.app.load_slot.set("5")
+    o.w.press(o.w.app.load_button)
+    o.save()
+
+
+def after_open_undone(o):
+    o.open(6, o.first)
+    o.open(6, o.second)
+    o.w.press(o.w.app.tool["undo"])
+    assert o.w.working(6).name == "First"
+    o.save(to=o.first)
+    assert o.second.read_bytes() == o.kept[o.second]
+
+
+def after_the_oven_changed(o):
+    app = o.w.app
+    o.open(7, o.first)
+    answered(o.w, "saved", lambda: o.w.press(app.tool["save_oven"]))  # Unedited now: the oven holds the same.
+    o.w.press(app.connect_button)
+    o.w.until(lambda: not app.connected, "the disconnect")
+    assert cli(o.oven.port, "send", o.second, 7).returncode == 0
+    o.w.connect()
+    assert o.w.working(7).name == "Second", "the oven's copy did not replace the unedited one"
+    o.save()
+
+
+def after_a_curve(o):
+    o.open(8, o.first)
+    o.w.press(o.w.app.curve_button)  # The same profile in the other form: still that file's.
+    o.save(to=o.first)
+
+
+SAVE_CASES = (after_read, after_read_undone, after_copy, after_blank, after_library, after_open_undone,
+              after_the_oven_changed, after_a_curve)
+
+
+def test_save_after_the_slot_changed(executable, directory, cases=SAVE_CASES):
+    for case in cases:
+        folder = directory / case.__name__
+        folder.mkdir()
+        with host_oven(executable, folder) as oven, window(folder / "data", oven.port) as w:
+            w.connect()
+            case(Opened(w, oven, folder))
+
+
 def main():
     try:
         import serial  # noqa: F401
@@ -498,9 +740,11 @@ def main():
         return 2
     serial_guard.install()
     executable = Path(sys.argv[1]).resolve()
-    fixtures.watchdog(600)
+    fixtures.watchdog(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
     with tempfile.TemporaryDirectory(prefix="t962-window-test-") as temporary:
         for name, test in (("profiles: edit, save, read, files, library, edits kept", test_profiles),
+                           ("melting point chosen, kept and written to files", test_melting_point),
+                           ("Save never writes another profile over an opened file", test_save_after_the_slot_changed),
                            ("machine: back up, restore, a bad file", test_machine),
                            ("STOP and AUTO TUNE", test_stop_and_tune),
                            ("running at connect, cable pulled, reconnect", test_running_at_connect_and_cable)):

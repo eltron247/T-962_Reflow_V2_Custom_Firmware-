@@ -1,4 +1,4 @@
-# title: Indium8.9HF, straight ramp with a peak hold (SAC305)
+# title: Indium8.9HF, ramp, peak hold (SAC305)
 # source: Indium, Indium8.9HF data sheet, 99211 R6, 2026, https://www.indium.com/wp-content/uploads/2025/01/Indium8.9HF-T5-and-T6-Powders-PDS-99211-R6-1.pdf
 # melting: 217
 # sheet peak: 230 to 260 C recommended (230 to 262 C acceptable)

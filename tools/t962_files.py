@@ -26,6 +26,7 @@ START_C = 25.0  # What a ramp starts from when the oven's own temperature is not
 
 BUILTIN_NAMES = ("SN63PB37", "SN63PB37 RAMP", "SAC305", "LOWTEMP SNBI", "SAC305 RAMP")
 BUILTIN_MELTING = (183, 183, 217, 138, 217)
+MELTING_CHOICES = (138, 183, 217)  # What the editor offers. A file may bring another value of its own.
 
 
 def melting_from_peak(peak):
@@ -38,7 +39,8 @@ class Profile:
     name: str = ""
     kind: str = "steps"                        # "steps" or "curve"
     rows: list = field(default_factory=list)   # Text as typed: [C, seconds] for steps, [C] for a curve.
-    melting: Optional[int] = None              # A library file's own melting point; the oven does not store it.
+    melting: Optional[int] = None              # Chosen, or the profile's own. None: guessed from the peak.
+    # The oven stores no melting point; it only draws the graph's line and the time above it.
 
     def copy(self):
         return copy.deepcopy(self)
@@ -234,7 +236,7 @@ def melting_line(profile, builtin=None):
     if profile is None:
         return None, ""
     if profile.melting is not None:
-        return profile.melting, "from the file"
+        return profile.melting, "as chosen"
     peak = stats(profile)["peak"]
     return (melting_from_peak(peak), "from the peak") if peak else (None, "")
 

@@ -1,4 +1,4 @@
-# title: AIM NC254, long profile (Sn63/Pb37 or Sn62)
+# title: AIM NC254, long (Sn63/Pb37, Sn62)
 # source: AIM, NC254 technical data sheet, Rev 6, https://farnell.com/datasheets/1770478.pdf
 # melting: 183
 # sheet peak: 210 to 220 C (table); about 210 to 228 C (drawn window)
