@@ -6,6 +6,7 @@
 File choosers are replaced by the paths the test picks. Every port is a pseudo-terminal the test made."""
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import shutil
 import stat
@@ -27,12 +28,15 @@ SIZES = ("1100x720", "900x600")
 
 
 class Window:
-    def __init__(self, data, port, library=None):
+    def __init__(self, data, port, library=None, ports=None, prepare=None):
         import serial
         import tkinter as tk
-        self.ports = [port]
-        listed = SimpleNamespace(comports=lambda: [SimpleNamespace(device=p) for p in self.ports])
+        self.ports = [port] if ports is None else ports  # Names, or whole listing entries.
+        listed = SimpleNamespace(comports=lambda: [fixtures.listed_port(p) if isinstance(p, str) else p
+                                                   for p in self.ports])
         self.root = tk.Tk()
+        if prepare:
+            prepare(self.root)
         self.app = t962_gui.App(self.root, serial, listed, data, library or fixtures.TOOLS / "profiles", port)
         self.root.geometry("1100x720+0+0")
         self.failures = []
@@ -119,7 +123,7 @@ class Window:
     def clipped(self):
         """Controls that are cut off or squeezed below the size they ask for."""
         import tkinter as tk
-        from tkinter import ttk
+        from tkinter import font as tkfont, ttk
         self.root.update()
         wrong = []
         right = self.root.winfo_rootx() + self.root.winfo_width()
@@ -141,6 +145,9 @@ class Window:
                 continue
             wraps = "wraplength" in widget.keys() and str(widget.cget("wraplength")) not in ("0", "")
             narrow = widget.winfo_width() < (80 if wraps else widget.winfo_reqwidth())
+            if widget is self.app.port_box:  # It gives way in a narrow window, as far as its text allows.
+                text = tkfont.nametofont("TkTextFont").measure(widget.get())
+                narrow = widget.winfo_width() < max(150, text + 24)
             short = widget.winfo_height() < widget.winfo_reqheight()
             outside = (widget.winfo_rootx() + widget.winfo_width() > right or
                        widget.winfo_rooty() + widget.winfo_height() > bottom)
@@ -205,8 +212,8 @@ class Window:
 
 
 @contextmanager
-def window(data, port, library=None):
-    one = Window(data, port, library)
+def window(data, port, library=None, **options):
+    one = Window(data, port, library, **options)
     try:
         yield one
         one.check()
@@ -1251,6 +1258,168 @@ def test_chooser_keeps_its_slot(executable, directory):
         assert app.closed and not app.link.thread.is_alive()
 
 
+PROLIFIC = "Prolific PL2303GT USB Serial COM Port"
+
+
+def test_port_box(executable, directory):
+    from tkinter import font as tkfont
+    listed_port = fixtures.listed_port
+    data = directory / "data"
+    # Stand-in names: none of these is opened, and only the pseudo-terminal is ever connected to.
+    dead = [listed_port(f"/dev/ttyS{n}", hwid="n/a") for n in (90, 91)]
+    built_in = [listed_port(f"/dev/ttyS{n}", f"ttyS{n}", hwid="PNP0501") for n in (92, 93)]
+
+    def fits(w):
+        w.root.update()
+        text = tkfont.nametofont("TkTextFont").measure(w.app.port.get())
+        assert w.app.port_box.winfo_width() >= text + 24, (w.app.port.get(), w.app.port_box.winfo_width(), text)
+
+    with host_oven(executable, directory) as oven:
+        usb = listed_port(oven.port, "USB-Serial Controller", vid=0x67b)
+        label = f"{oven.port} - USB-Serial Controller"
+        ports = [*dead, *built_in, usb]
+        with window(data, None, ports=ports) as w:
+            app = w.app
+            assert list(app.port_box.cget("values")) == [label, "/dev/ttyS92", "/dev/ttyS93"]
+            assert app.port.get() == label  # The one USB port.
+            fits(w)
+            w.check_layout("a USB port with its description")
+            w.connect()
+            assert w.saw(f"Opened {oven.port}.")
+            w.press(app.connect_button)
+            w.until(lambda: not app.connected, "the port to close")
+            assert app.stop_reason.cget("text") == "STOP needs a connection"
+            w.check_layout("after disconnecting")  # The readings' row holds the reason under STOP.
+        assert json.loads((data / "editor.json").read_text())["port"] == oven.port  # The name, not the label.
+
+        # The saved file, as an editor on Windows might leave it, and --port.
+        state = data / "editor.json"
+        state.write_bytes(b"\xef\xbb\xbf" + state.read_bytes())
+        with window(data, None, ports=ports) as w:
+            assert w.app.port.get() == label and not w.saw("could not be read")
+        for given, shown in ((oven.port, label), ("/dev/ttyS90", "/dev/ttyS90")):  # A port left out can be asked for.
+            with window(data, given, ports=ports) as w:
+                assert w.app.port.get() == shown
+
+        with window(directory / "other", None, ports=list(ports)) as w:
+            app = w.app
+            w.ports.remove(usb)  # Pulled out.
+            w.press(app.refresh_button)
+            assert app.port.get() == "" and app.connect_reason.cget("text") == "Choose a port."
+            w.ports.append(usb)
+            w.press(app.refresh_button)
+            assert app.port.get() == label
+            app.port.set("/dev/pts/999999")  # Typed.
+            w.press(app.refresh_button)
+            assert app.port.get() == "/dev/pts/999999"
+            w.press(app.connect_button)
+            w.until(lambda: w.saw("Cannot open /dev/pts/999999:"), "the typed port to be tried")
+
+    # Windows's names, which end in the port's own. Two USB ports: neither is chosen.
+    ports = [listed_port(name, f"{PROLIFIC} ({name})", vid=0x67b) for name in ("COM10", "COM3")]
+    with window(directory / "windows", None, ports=ports) as w:
+        app = w.app
+        assert list(app.port_box.cget("values")) == [f"COM3 - {PROLIFIC}", f"COM10 - {PROLIFIC}"]
+        assert app.port.get() == ""
+        w.check_layout("two USB ports, none chosen")
+        app.port_box.current(1)
+        w.root.update()
+        fits(w)
+        w.check_layout("a long port name chosen")
+
+        def drop_list_holds(longest):
+            w.root.tk.call("ttk::combobox::Post", app.port_box)
+            listbox = f"{app.port_box}.popdown.f.l"
+            w.until(lambda: mapped(w, listbox), "the drop list")
+            width = int(w.root.tk.eval(f"winfo width {listbox}"))
+            w.root.tk.call("ttk::combobox::Unpost", app.port_box)
+            w.root.update()
+            assert width >= tkfont.nametofont("TkDefaultFont").measure(longest), (width, longest)
+
+        w.root.geometry("900x600+0+0")
+        drop_list_holds(f"COM10 - {PROLIFIC}")
+        ports[0].description = "A serial adapter whose maker gave it a much longer name than the box will ever hold"
+        w.press(app.refresh_button)
+        drop_list_holds(f"COM10 - {ports[0].description}")
+        assert app.port.get() == f"COM10 - {ports[0].description}" and app.device() == "COM10"
+
+
+def test_suggested_file_name(executable, directory):
+    with window(directory / "data", None, ports=[]) as w:
+        app = w.app
+        suggested = []
+        app.ask_save = lambda **options: suggested.append(options["initialfile"]) or ""
+        w.press(app.blank_button)
+        for name, button in (("SAC305 <A/B>", "export"), ("CON", "save")):
+            w.type(app.name_entry, name)
+            w.press(app.tool[button])
+        assert suggested == ["SAC305 -A-B-.csv", "profile CON.txt"], suggested
+
+
+def test_display_scale(executable, directory):
+    """Windows at 150 %, stood in for by Tk's own scaling and fonts sized in points, as Windows has them."""
+    from tkinter import font as tkfont, ttk
+
+    def at_150(root):
+        root.tk.call("tk", "scaling", 2.0)  # 144 dots per inch.
+        for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont"):
+            tkfont.nametofont(name, root).configure(size=9)
+
+    def row_height(w):
+        return str(ttk.Style(w.root).lookup("Treeview", "rowheight"))
+
+    with host_oven(executable, directory) as oven:
+        with fixtures.platform("linux"), window(directory / "linux", oven.port, prepare=at_150) as w:
+            assert w.root.minsize() == (900, 600) and not row_height(w)  # Linux is as it was.
+        with fixtures.platform(), window(directory / "data", oven.port, prepare=at_150) as w:
+            app = w.app
+            screen = w.root.winfo_screenwidth(), w.root.winfo_screenheight()
+            least = w.root.minsize()
+            assert least[0] <= screen[0] and least[1] < screen[1], (least, screen)
+            w.connect()
+            line = tkfont.nametofont("TkDefaultFont", w.root).metrics("linespace")
+            assert int(row_height(w) or 20) >= line, (row_height(w), line)  # 20: Tk's own, which cuts the text.
+            assert abs(app.scale - 1.5) < 0.02, app.scale
+            w.root.geometry(f"{screen[0]}x{screen[1]}+0+0")
+            w.until(lambda: app.graph.winfo_width() > 100, "the graph")
+            labels = [item for item in app.graph.find_all() if app.graph.type(item) == "text"]
+            assert labels
+            for item in labels:  # The margins hold the scaled figures.
+                left, top, right, bottom = app.graph.bbox(item)
+                assert left >= 0 and bottom <= app.graph.winfo_height(), (app.graph.itemcget(item, "text"),
+                                                                          app.graph.bbox(item))
+            assert app.stop_button.winfo_ismapped()
+
+
+def test_cannot_start(executable, directory):
+    """Without pyserial a window says what to run. Here Tk's real message box, answered from inside."""
+    import tkinter as tk
+    said = []
+
+    class Answered(tk.Tk):
+        def withdraw(self):
+            super().withdraw()
+            self.after(10, self.look)
+
+        def look(self):
+            box = ".__tk__messagebox"
+            if not int(self.tk.eval(f"winfo exists {box}.ok")):
+                self.after(10, self.look)
+                return
+            said.append(self.tk.eval(f"{box}.msg cget -text"))
+            self.tk.eval(f"{box}.ok invoke")
+
+    fixtures.waiting[0] = "the message box about pyserial"
+    before = sys.modules["serial"]
+    sys.modules["serial"] = None
+    try:
+        with fixtures.patched(t962_gui.tk, "Tk", Answered):
+            assert t962_gui.main([]) == 2
+    finally:
+        sys.modules["serial"] = before
+    assert len(said) == 1 and "sudo apt install python3-serial" in said[0], said
+
+
 def main():
     try:
         import serial  # noqa: F401
@@ -1281,7 +1450,11 @@ def main():
                            ("one bad event does not stop the rest", test_one_bad_event),
                            ("back up and restore held during AUTO TUNE", test_held_during_a_tune),
                            ("STOP works with a file chooser open", test_chooser_leaves_stop_working),
-                           ("a chooser keeps to its slot, one at a time", test_chooser_keeps_its_slot)):
+                           ("a chooser keeps to its slot, one at a time", test_chooser_keeps_its_slot),
+                           ("the port box: names, descriptions, drop list, typed and pulled ports", test_port_box),
+                           ("a file name both systems take is suggested", test_suggested_file_name),
+                           ("Windows display scale: sizes follow it and fit the screen", test_display_scale),
+                           ("pyserial missing: a window says what to run", test_cannot_start)):
             directory = Path(temporary) / test.__name__
             directory.mkdir()
             test(executable, directory)

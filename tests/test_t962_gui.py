@@ -1246,6 +1246,315 @@ def test_a_timeout_forgets_what_was_owed():
         t962.time = original
 
 
+# Windows: what differs there, tried on Linux through a changed sys.platform and stand-ins.
+
+def window_module():
+    """t962_gui needs tkinter, which these tests otherwise do not."""
+    try:
+        import t962_gui
+    except ImportError:
+        return None
+    return t962_gui
+
+
+def test_files_from_windows(executable, directory):
+    """A byte order mark and CRLF, as Notepad and Excel may write them."""
+    directory = Path(directory)
+    body = b"# title: From Notepad\r\n# melting: 217\r\nimport steps 1 150/90,215/30\r\nname profile 1 NOTEPAD\r\n"
+    expected = steps("NOTEPAD", ("150", 90), ("215", 30), melting=217)
+    for number, data in enumerate((b"\xef\xbb\xbf" + body, b"\xef\xbb\xbfimport steps 1 150/90,215/30\r\n")):
+        path = directory / f"{number}.txt"
+        path.write_bytes(data)
+        assert len(t962.read_profile_file(path, None)) == 2 - number
+        loaded, _ = files.load_file(path)
+        assert [row[0] for row in loaded.rows] == ["150.0", "215.0"], loaded
+    path = directory / "0.txt"
+    assert files.same(files.load_file(path)[0], expected)
+    assert files.kept_comments(path) == ["# title: From Notepad", "# melting: 217"]
+    entry = files.library_entry(path)
+    assert not entry.error and entry.title == "From Notepad" and files.same(entry.profile, expected), entry
+    with host_oven(executable, directory) as oven:  # The command line takes it too.
+        done = cli(oven.port, "send", path, 4)
+        assert done.returncode == 0, done.stderr
+
+    # A backup opened and saved on Windows.
+    text = files.format_backup("v", lowest_settings(), "default", numbered_slots())
+    plain, windows = directory / "plain.txt", directory / "windows.txt"
+    plain.write_bytes(text.encode())
+    windows.write_bytes(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode())
+    assert files.parse_backup(windows) == files.parse_backup(plain)
+
+
+def as_saved_by_a_spreadsheet(text):
+    """A CSV opened and saved again: every line as wide as the table, CRLF, a byte order mark."""
+    rows = text.splitlines()
+    width = max(row.count(",") for row in rows)
+    return b"\xef\xbb\xbf" + "".join(row + "," * (width - row.count(",")) + "\r\n" for row in rows).encode()
+
+
+def test_csv_back_from_a_spreadsheet(directory):
+    path = Path(directory) / "sheet.csv"
+    for profile in (steps("SHEET", ("150", 90), ("215.5", 45), melting=217),
+                    curve("A CURVE", 25, 60, 100, 150, 200, 220)):  # Few enough points to be taken for steps.
+        path.write_bytes(as_saved_by_a_spreadsheet(files.to_csv(profile)))
+        loaded, note = files.load_file(path)
+        assert files.same(loaded, profile) and loaded.melting == profile.melting and not note, (loaded, profile)
+    ends_with_a_comma = steps("A, B,", ("150", 90), melting=183)  # As written here: nothing is taken off.
+    files.write_file(path, files.to_csv(ends_with_a_comma))
+    assert files.same(files.load_file(path)[0], ends_with_a_comma)
+
+
+@contextmanager
+def windows_files(held=None):
+    """Replacing and removing files as Windows does: not onto a read-only file or one held open, and a read-only file
+    cannot be removed."""
+    real_replace, real_unlink = Path.replace, Path.unlink
+
+    def read_only(path):
+        return path.exists() and not path.stat().st_mode & stat.S_IWUSR
+
+    def replace(self, target):
+        if Path(target) == held or read_only(Path(target)):
+            raise PermissionError(13, "Access is denied")
+        return real_replace(self, target)
+
+    def unlink(self, *args, **kwargs):
+        if read_only(self):
+            raise PermissionError(13, "Access is denied")
+        return real_unlink(self, *args, **kwargs)
+
+    with fixtures.patched(Path, "replace", replace), fixtures.patched(Path, "unlink", unlink):
+        yield
+
+
+class Replies:
+    """An oven that only answers "backup"."""
+
+    def command(self, command):
+        lines = fixtures.standard_reply(command).splitlines()
+        return lines[:-1], lines[-1]
+
+
+def test_replacing_a_file_windows_refuses(directory):
+    directory = Path(directory)
+    path = directory / "profile.txt"
+    writers = (lambda: files.write_file(path, "new\n"), lambda: t962.save_profiles(Replies(), path))
+    for mode, held, words in ((0o444, None, "it is read-only"), (0o644, path, "another program has it open")):
+        for write in writers:
+            path.write_text("old\n")
+            path.chmod(mode)
+            with fixtures.platform(), windows_files(held):
+                try:
+                    write()
+                except OSError as exc:
+                    assert words in str(exc) and str(path) in str(exc), exc
+                else:
+                    raise AssertionError("the refusal was not reported")
+            assert list(directory.iterdir()) == [path], list(directory.iterdir())  # No temporary file is left.
+            assert path.read_text() == "old\n" and stat.S_IMODE(path.stat().st_mode) == mode
+            path.chmod(0o644)
+    # Linux: its own error, as before.
+    with windows_files(path):
+        try:
+            files.write_file(path, "new\n")
+        except PermissionError as exc:
+            assert "Access is denied" in str(exc)
+        else:
+            raise AssertionError("the refusal was not reported")
+
+
+class WindowsSerial:
+    """Stands in for pyserial on Windows: no device is behind it. `refusal` is what opening raises."""
+
+    EIGHTBITS, PARITY_NONE, STOPBITS_ONE = 8, "N", 1
+
+    def __init__(self, refusal=""):
+        self.refusal, self.unplugged = refusal, False
+
+    def Serial(self, **_):
+        owner = self
+
+        class Port:
+            def open(self):
+                if owner.refusal:
+                    raise OSError(owner.refusal)
+
+            def close(self):
+                pass
+
+            def write(self, data):
+                return len(data)
+
+            @property
+            def in_waiting(self):
+                owner.unplugged = True
+                raise OSError("ClearCommError failed (PermissionError(13, 'Zugriff verweigert', None, 22))")
+
+        return Port()
+
+
+def refused(serial, kind):
+    try:
+        t962.open_port(serial, "COM3")
+    except kind as exc:
+        return str(exc)
+    raise AssertionError("it opened")
+
+
+def test_busy_port_on_windows(directory):
+    german = WindowsSerial("could not open port 'COM3': PermissionError(13, 'Zugriff verweigert', None, 5)")
+    missing = WindowsSerial("could not open port 'COM3': FileNotFoundError(2, 'Das System kann die Datei nicht "
+                            "finden.', None, 2)")
+    with fixtures.platform():
+        assert "in use by another program" in refused(german, t962.PortBusy)
+        assert "in use" not in refused(missing, t962.InputError)
+        link_events = queue.Queue()
+        link = Link(lambda event, **details: link_events.put((event, details)), german, Path(directory) / "data")
+        link.connect("COM3", 115200)
+        fixtures.waiting[0] = "the refusal to be reported"
+        while True:
+            name, details = link_events.get()
+            if name == "disconnected":
+                break
+        assert "in use by another program" in details["message"] and not details["lost"], details
+        link.close()
+        # A pulled cable is error 13 there too: that is a lost link, not a port in use.
+        pulled = WindowsSerial()
+        link = Link(lambda event, **details: link_events.put((event, details)), pulled, Path(directory) / "data")
+        link.connect("COM3", 115200)
+        fixtures.waiting[0] = "the lost link to be reported"
+        while True:
+            name, details = link_events.get()
+            if name == "disconnected":
+                break
+        link.close()
+        assert pulled.unplugged and details["lost"] and "was lost" in details["message"], details
+        assert "in use" not in details["message"], details
+    with fixtures.platform("linux"):  # There error 13 means no permission: as before.
+        assert "Zugriff verweigert" in refused(german, t962.InputError)
+
+
+def test_port_list(gui):
+    listed_port = fixtures.listed_port
+    found = [listed_port("/dev/ttyS0", hwid="n/a"), listed_port("/dev/ttyS1", "ttyS1", hwid="PNP0501"),
+             listed_port("COM10", "Prolific PL2303GT USB Serial COM Port (COM10)", vid=0x67b),
+             listed_port("/dev/ttyUSB0", "USB-Serial Controller", vid=0x67b),
+             listed_port("COM3", "Prolific PL2303GT USB Serial COM Port (COM3)", vid=0x67b),
+             listed_port("COM1", "Communications Port (COM1)", hwid="ACPI\\PNP0501\\1"),
+             listed_port("/dev/ttyACM0", "ttyACM0", vid=0x483), listed_port("", "a modem", hwid="ROOT")]
+    assert gui.port_list(found) == [
+        ("/dev/ttyACM0", "/dev/ttyACM0", True),
+        ("/dev/ttyUSB0", "/dev/ttyUSB0 - USB-Serial Controller", True),
+        ("COM3", "COM3 - Prolific PL2303GT USB Serial COM Port", True),
+        ("COM10", "COM10 - Prolific PL2303GT USB Serial COM Port", True),
+        ("/dev/ttyS1", "/dev/ttyS1", False),
+        ("COM1", "COM1 - Communications Port", False)], gui.port_list(found)
+
+
+def test_suggested_names(gui):
+    for name, expected in (("SAC305 <A/B>", "SAC305 -A-B-"), ('a:b"c\\d|e?f*g', "a-b-c-d-e-f-g"), ("CON", "profile CON"),
+                           ("nul", "profile nul"), ("COM1", "profile COM1"), ("LPT1.x", "profile LPT1.x"),
+                           ("com1 .b", "profile com1 .b"), (" trailing. . ", "trailing"), ("...", "profile"),
+                           ("", "profile"), ("COM10", "COM10"), ("CONSTANT", "CONSTANT"),
+                           ("MG 4860P 205C", "MG 4860P 205C")):
+        assert gui.suggested_name(name, ".csv") == expected + ".csv", (name, gui.suggested_name(name, ".csv"))
+
+
+def test_windows_scaling(gui):
+    asked = []
+
+    def windll(shcore=True):
+        def aware(value):
+            if not shcore:
+                raise OSError("no shcore")
+            asked.append(("shcore", value))
+        return SimpleNamespace(shcore=SimpleNamespace(SetProcessDpiAwareness=aware),
+                               user32=SimpleNamespace(SetProcessDPIAware=lambda: asked.append(("user32",))))
+
+    with fixtures.platform("linux"):
+        gui.declare_dpi_aware(windll())
+    assert not asked
+    with fixtures.platform():
+        gui.declare_dpi_aware(windll())
+        gui.declare_dpi_aware(windll(shcore=False))
+    assert asked == [("shcore", 1), ("user32",)], asked
+
+    root = SimpleNamespace(winfo_fpixels=lambda _: 144.0)
+    with fixtures.platform("linux"):
+        assert gui.display_scale(root) == 1.0
+        assert gui.window_size(1.0, 800, 600) == ("1100x720", (900, 600))  # As before, whatever the screen.
+    with fixtures.platform():
+        assert gui.display_scale(root) == 1.5
+        assert gui.window_size(1.0, 1920, 1080) == ("1100x720", (900, 600))
+        assert gui.window_size(1.25, 2560, 1440) == ("1375x900", (1125, 750))
+        assert gui.window_size(1.5, 1920, 1080) == ("1650x960+0+0", (1350, 900))
+        assert gui.window_size(1.5, 1366, 768) == ("1366x648+0+0", (1350, 648))
+
+
+def test_aware_before_the_window(gui):
+    import tkinter
+    order = []
+
+    def no_display():
+        order.append("Tk")
+        raise tkinter.TclError("no display in this test")
+
+    with fixtures.patched(gui, "declare_dpi_aware", lambda: order.append("declare")), \
+            fixtures.patched(gui.tk, "Tk", no_display):
+        assert gui.main([]) == 2
+    assert order == ["declare", "Tk"], order
+
+
+def test_pyserial_missing(gui):
+    for system, command in (("win32", "py -m pip install pyserial"), ("linux", "sudo apt install python3-serial"),
+                            ("darwin", "python3 -m pip install pyserial")):
+        shown = []
+        with fixtures.platform(system), fixtures.patched(gui, "show_error", shown.append), \
+                without_module("serial"):
+            assert gui.main([]) == 2
+        assert len(shown) == 1 and "pyserial" in shown[0] and f"\n{command}\n" in shown[0], (system, shown)
+        assert ("pip" in shown[0]) == (system != "linux"), shown
+
+    # The window itself, with no console at all, as under pythonw.
+    import tkinter
+    done = []
+    root = SimpleNamespace(withdraw=lambda: done.append("withdraw"), destroy=lambda: done.append("destroy"))
+    box = SimpleNamespace(showerror=lambda title, text, parent: done.append((title, text, parent is root)))
+
+    def no_display():
+        raise tkinter.TclError("no display")
+
+    with fixtures.patched(sys, "stderr", None), fixtures.patched(sys, "stdout", None), \
+            fixtures.patched(gui, "messagebox", box):
+        with fixtures.patched(gui.tk, "Tk", lambda: root):
+            gui.show_error("what to do")
+        with fixtures.patched(gui.tk, "Tk", no_display):
+            gui.show_error("nowhere to say it")
+    assert done == ["withdraw", ("T-962 V2", "what to do", True), "destroy"], done
+
+
+@contextmanager
+def without_module(name):
+    """Importing it fails, as when it is not installed."""
+    missing = object()
+    before = sys.modules.get(name, missing)
+    sys.modules[name] = None
+    try:
+        yield
+    finally:
+        if before is missing:
+            del sys.modules[name]
+        else:
+            sys.modules[name] = before
+
+
+def test_double_click_file():
+    """t962_gui.pyw runs the program. --help ends it before any port is looked for."""
+    done = subprocess.run([sys.executable, str(fixtures.TESTS / "serial_guard.py"),
+                           str(fixtures.TOOLS / "t962_gui.pyw"), "--help"], capture_output=True)
+    assert done.returncode == 0 and b"--port" in done.stdout, (done.returncode, done.stderr)
+
+
 def check_the_guard(directory):
     """The guard stops an open before it happens. An ordinary file stands in for a forbidden device."""
     import serial
@@ -1332,6 +1641,29 @@ def main():
         print("PASS a program holding the port without a lock is named and the port left alone", flush=True)
         test_cable_pulled(executable, fresh("pulled"))
         print("PASS cable pulled idle, waiting and before STOP; connects again", flush=True)
+        test_files_from_windows(executable, fresh("bom"))
+        test_csv_back_from_a_spreadsheet(fresh("sheet"))
+        print("PASS a byte order mark and CRLF are read; a CSV saved again by a spreadsheet keeps its meaning",
+              flush=True)
+        test_replacing_a_file_windows_refuses(fresh("refused"))
+        print("PASS Windows: a read-only or held file is named in plain words and nothing is left behind", flush=True)
+        test_busy_port_on_windows(fresh("winbusy"))
+        print("PASS Windows: a port in use is told apart from a pulled cable in any language", flush=True)
+        gui = window_module()
+        if gui is None:
+            print("SKIP window helpers (tkinter is unavailable)", flush=True)
+            return
+        test_port_list(gui)
+        test_suggested_names(gui)
+        print("PASS USB ports first in natural order, dead ones left out; file names both systems take", flush=True)
+        test_windows_scaling(gui)
+        test_aware_before_the_window(gui)
+        print("PASS Windows: declared DPI aware before the window; sizes follow the scale and fit the screen",
+              flush=True)
+        test_pyserial_missing(gui)
+        test_double_click_file()
+        print("PASS pyserial missing is said in a window with its command; t962_gui.pyw starts the program",
+              flush=True)
 
 
 if __name__ == "__main__":

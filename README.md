@@ -233,7 +233,16 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 
     python3 tools/t962_gui.py [--port PORT] [--data DIR] [--library DIR]
 
-Needs Python 3 with tkinter, and pyserial. Choose the port and press Connect; it never connects by itself.
+Needs Python 3 with tkinter, and pyserial. On Debian or Ubuntu: `sudo apt install python3-tk python3-serial`. On
+macOS: `python3 -m pip install pyserial`. On Windows:
+
+1. Install Python 3 from python.org. Keep "tcl/tk and IDLE" ticked: the window needs it.
+2. In Command Prompt, run `py -m pip install pyserial`.
+3. Install the driver for your USB serial adapter, from the adapter's maker, unless Windows has done it already.
+   Device Manager then lists the adapter under "Ports (COM & LPT)".
+4. Double-click `tools\t962_gui.pyw`. To give it options, run `py tools\t962_gui.py --port COM3`.
+
+Choose the port and press Connect; it never connects by itself. USB ports are listed first, with their names.
 `--port` only fills in the port box. STOP stops the oven at any time; there is no button to start a reflow.
 One limit: on Windows and macOS the system's own file window takes all input, so STOP cannot be clicked while one
 is open. Close it first, or use the oven's buttons. On Linux STOP works with the file window open.
@@ -244,6 +253,8 @@ is open. Close it first, or use the oven's buttons. On Linux STOP works with the
   The melting point (138, 183 or 217 C) is yours to choose; it starts from the profile's own value, else from the
   peak. It draws the graph and the time above melting, is kept in saved files, and is not sent to the oven.
   Save writes to the file the slot was opened from; once the slot holds something else, it asks for a name.
+  Files move between Linux and Windows as they are. A file open in another program may not be writable on Windows:
+  close it there first.
 - **Library:** the profiles in `tools/profiles/`, each with its source and notes, to load into a slot's editor.
 - **Machine:** back up and restore the settings, the heater model and the custom profiles; start AUTO TUNE and keep
   its report.

@@ -2,9 +2,11 @@
 """Serial command and logging tool for the T-962 V2 firmware."""
 
 import argparse
+import codecs
 from collections import deque
 from contextlib import suppress
 from decimal import Decimal
+import os
 from pathlib import Path
 import re
 import sys
@@ -99,6 +101,8 @@ def read_profile_file(path, slot):
     with open(path, "rb") as source:
         lines = (line for raw in source for line in line_text(raw).split(b"\r"))
         for number, line in enumerate(lines, 1):
+            if number == 1 and line.startswith(codecs.BOM_UTF8):  # Windows editors may put one there.
+                line = line[len(codecs.BOM_UTF8):]
             if not line.strip(b" \t") or line.lstrip(b" \t").startswith(b"#"):
                 continue
             match = profile_line(line)
@@ -129,6 +133,10 @@ def choose_port(requested, list_ports):
 def port_busy(exc):
     """Whether opening failed because another program has the port."""
     text = str(exc)
+    # Windows words its errors in the user's language: go by the numbers. 5 is "access denied", 32 "sharing violation".
+    # On Linux, error 13 means this user may not open the port.
+    if sys.platform == "win32" and re.search(r"could not open port .*PermissionError\(13, .*, None, (5|32)\)", text):
+        return True
     return any(sign in text for sign in ("exclusively lock", "Errno 16", "Access is denied"))
 
 
@@ -343,6 +351,23 @@ def read_profiles(oven, profile_id=None):
     return reply
 
 
+def replace_file(temporary, destination):
+    """Put a finished temporary file in the destination's place. Windows refuses when the destination is read-only or
+    another program holds it open: say so in plain words."""
+    destination = Path(destination)
+    try:
+        Path(temporary).replace(destination)
+    except PermissionError as exc:
+        if sys.platform != "win32":
+            raise
+        if destination.exists() and not os.access(destination, os.W_OK):
+            why = "it is read-only"
+        else:
+            why = ("another program has it open (a spreadsheet, for example), or you may not write there. "
+                   "Close it in that program and try again")
+        raise OSError(f"cannot write {destination}: {why}") from exc
+
+
 def save_profiles(oven, path, profile_id=None):
     reply = read_profiles(oven, profile_id)
     destination = Path(path)
@@ -351,7 +376,7 @@ def save_profiles(oven, path, profile_id=None):
         with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as target:
             temporary = Path(target.name)
             target.write(b"\n".join(reply) + b"\n")
-        temporary.replace(destination)
+        replace_file(temporary, destination)
     finally:
         if temporary is not None:
             with suppress(FileNotFoundError):

@@ -3,12 +3,14 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import queue
+import re
 import sys
 import time
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 import t962
 import t962_files as files
@@ -43,6 +45,97 @@ TUNE_NEEDS = (
     "The oven saves the heater model and the probe offsets by itself."
 )
 BAD = "#ffd6d6"
+PORT_WIDTHS = (24, 44)  # The port box, in characters: what it was, and the widest that leaves the rest of its row room.
+
+
+def declare_dpi_aware(windll=None):
+    """Tell Windows this program follows the display's scale, or Windows stretches its window and it looks blurred.
+    Before the first tk.Tk()."""
+    if sys.platform != "win32":
+        return
+    if windll is None:
+        from ctypes import windll
+    try:
+        windll.shcore.SetProcessDpiAwareness(1)  # The main display's scale; Tk 8.6 cannot follow one per display.
+    except (AttributeError, OSError):
+        try:
+            windll.user32.SetProcessDPIAware()  # Before Windows 8.1.
+        except (AttributeError, OSError):
+            pass
+
+
+def display_scale(root):
+    """How much larger than usual Windows draws: 1.5 at 150 %. Sizes given in pixels are multiplied by it. Elsewhere 1:
+    the window is as it always was."""
+    return root.winfo_fpixels("1i") / 96 if sys.platform == "win32" else 1.0
+
+
+def window_size(scale, screen_width, screen_height):
+    """(geometry, minimum size). On Windows neither is larger than the screen less the title bar and task bar."""
+    width, height, least_width, least_height = (round(size * scale) for size in (1100, 720, 900, 600))
+    place = ""
+    if sys.platform == "win32":
+        room = screen_height - round(80 * scale)
+        if width > screen_width or height > room:
+            place = "+0+0"  # It fills the screen: left where Windows puts it, the bottom would be off it.
+        width, height = min(width, screen_width), min(height, room)
+        least_width, least_height = min(least_width, width), min(least_height, height)
+    return f"{width}x{height}{place}", (least_width, least_height)
+
+
+def port_order(device):
+    """COM3 before COM10."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"([0-9]+)", device)]
+
+
+def port_list(found):
+    """[(device, label, is a USB port)] for the port box: USB ports first. Ports the system knows nothing about (the
+    dead /dev/ttyS ones on Linux) are left out; their names can still be typed."""
+    listed = {}
+    for port in found:
+        if not port.device or port.hwid == "n/a":
+            continue
+        usb = port.vid is not None
+        text, repeated = port.description or "", f" ({port.device})"
+        if text.endswith(repeated):  # Windows adds the port's name itself.
+            text = text[:-len(repeated)]
+        useless = text in ("", "n/a", port.device, port.device.rsplit("/", 1)[-1])
+        listed[port.device] = (port.device, port.device if useless else f"{port.device} - {text}", usb)
+    return sorted(listed.values(), key=lambda entry: (not entry[2], port_order(entry[0])))
+
+
+def suggested_name(name, suffix):
+    """A file name from a profile's name that Windows and Linux both take."""
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", name).strip(" .") or "profile"
+    # Windows keeps these names for devices, with any extension.
+    if re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9]", stem.split(".")[0].rstrip(), re.IGNORECASE):
+        stem = f"profile {stem}"
+    return stem + suffix
+
+
+def install_advice():
+    """What to say when pyserial is not there."""
+    if sys.platform == "win32":
+        where, command = "Open Command Prompt and run:", "py -m pip install pyserial"
+    elif sys.platform == "darwin":
+        where, command = "Open Terminal and run:", "python3 -m pip install pyserial"
+    else:
+        where, command = "On Debian or Ubuntu, open a terminal and run:", "sudo apt install python3-serial"
+    return (f"This program needs pyserial, which is not installed.\n\n{where}\n\n{command}\n\n"
+            "Then start this program again.")
+
+
+def show_error(text):
+    """Say why the program cannot start, in a window: started by a double click, it has no console to be read."""
+    print(text, file=sys.stderr)  # Goes nowhere, harmlessly, when there is no console.
+    declare_dpi_aware()
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return
+    root.withdraw()
+    messagebox.showerror("T-962 V2", text, parent=root)
+    root.destroy()
 
 
 def shown(value):
@@ -56,8 +149,9 @@ def clock(seconds):
 class Graph(tk.Canvas):
     """Set temperature against time, with the melting line."""
 
-    def __init__(self, parent, **options):
+    def __init__(self, parent, scale=1.0, **options):
         super().__init__(parent, background="white", highlightthickness=1, highlightbackground="#bbb", **options)
+        self.scale = scale
         self.points, self.melting, self.mark = [], None, None
         self.bind("<Configure>", lambda _: self.draw())
 
@@ -68,8 +162,12 @@ class Graph(tk.Canvas):
     def draw(self):
         self.delete("all")
         width, height = self.winfo_width(), self.winfo_height()
-        left, right, top, bottom = 38, width - 20, 10, height - 22
-        if right - left < 40 or bottom - top < 40:
+
+        def px(size):
+            return round(size * self.scale)
+
+        left, right, top, bottom = px(38), width - px(20), px(10), height - px(22)
+        if right - left < px(40) or bottom - top < px(40):
             return
         end = max([60.0] + [t for t, _ in self.points])
         high = max([275.0] + [c + 15 for _, c in self.points])
@@ -80,25 +178,25 @@ class Graph(tk.Canvas):
         for degrees in range(0, int(high) + 1, 50):
             y = place(0, degrees)[1]
             self.create_line(left, y, right, y, fill="#e4e4e4")
-            self.create_text(left - 4, y, text=str(degrees), anchor="e", fill="#555")
-        room = max(2, (right - left) // 60)
+            self.create_text(left - px(4), y, text=str(degrees), anchor="e", fill="#555")
+        room = max(2, (right - left) // px(60))
         step = next((s for s in (10, 30, 60, 120, 300, 600) if end / s <= room), 900)
         for seconds in range(0, int(end) + 1, step):
             x = place(seconds, 0)[0]
             self.create_line(x, top, x, bottom, fill="#eeeeee")
-            self.create_text(x, bottom + 4, text=clock(seconds), anchor="n", fill="#555")
+            self.create_text(x, bottom + px(4), text=clock(seconds), anchor="n", fill="#555")
         self.create_line(left, bottom, right, bottom)
         self.create_line(left, top, left, bottom)
         if self.melting is not None:
             y = place(0, self.melting)[1]
-            self.create_line(left, y, right, y, fill="#c62828", dash=(5, 3), tags="melting")
-            self.create_text(left + 6, y - 2, text=f"melting {self.melting} C", anchor="sw", fill="#c62828")
+            self.create_line(left, y, right, y, fill="#c62828", dash=(px(5), px(3)), tags="melting")
+            self.create_text(left + px(6), y - px(2), text=f"melting {self.melting} C", anchor="sw", fill="#c62828")
         if len(self.points) > 1:
-            self.create_line(*[v for point in self.points for v in place(*point)], fill="#1565c0", width=2,
+            self.create_line(*[v for point in self.points for v in place(*point)], fill="#1565c0", width=px(2),
                              tags="curve")
             for index, point in enumerate(self.points):
                 x, y = place(*point)
-                radius = 5 if index == self.mark else 2
+                radius = px(5) if index == self.mark else px(2)
                 self.create_oval(x - radius, y - radius, x + radius, y + radius, fill="#1565c0", outline="#1565c0")
 
 
@@ -173,8 +271,13 @@ class App:
         saved_port = self.load_state()
 
         root.title("T-962 V2")
-        root.geometry("1100x720")
-        root.minsize(900, 600)
+        self.scale = display_scale(root)
+        geometry, least = window_size(self.scale, root.winfo_screenwidth(), root.winfo_screenheight())
+        root.geometry(geometry)
+        root.minsize(*least)
+        if sys.platform == "win32":  # Tk 8.6 gives a table's rows a fixed height in pixels, which cuts scaled text.
+            line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+            ttk.Style(root).configure("Treeview", rowheight=line + self.px(4))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.build_top()
         foot = ttk.Frame(root)
@@ -189,12 +292,16 @@ class App:
         self.build_library_tab()
         self.build_machine_tab()
 
+        self.present, self.labels = set(), {}  # The ports last found; the port box's text for each listed one.
         self.refresh_ports(first=port or saved_port, given=port is not None)
         self.render()
         self.load_library()
         self.pump_id = root.after(30, self.pump)
 
     # The window
+
+    def px(self, size):
+        return round(size * self.scale)
 
     def build_top(self):
         top = ttk.Frame(self.root, padding=(8, 6, 8, 0))
@@ -203,26 +310,31 @@ class App:
                                      background="#c62828", foreground="white", activebackground="#8e0000",
                                      activeforeground="white", disabledforeground="#f4f4f4", command=self.stop)
         self.stop_button.pack(side="right", padx=(6, 0))
-        self.stop_reason = ttk.Label(top, foreground="#666")
-        self.stop_reason.pack(side="right")
-        ttk.Label(top, text="Port").pack(side="left")
+        # A grid, so that a narrow window takes the room from the port box and from nothing else.
+        line = ttk.Frame(top)
+        line.pack(side="left")
+        line.columnconfigure(1, weight=1)
+        ttk.Label(line, text="Port").grid(row=0, column=0)
         self.port = tk.StringVar()
-        self.port_box = ttk.Combobox(top, textvariable=self.port, width=24)
-        self.port_box.pack(side="left", padx=4)
-        self.refresh_button = ttk.Button(top, text="Refresh", command=self.refresh_ports)
-        self.refresh_button.pack(side="left")
-        ttk.Label(top, text="Baud").pack(side="left", padx=(12, 4))
+        self.port_box = ttk.Combobox(line, textvariable=self.port, width=PORT_WIDTHS[0], style="Port.TCombobox",
+                                     postcommand=self.widen_port_list)
+        self.port_box.grid(row=0, column=1, sticky="ew", padx=4)
+        self.refresh_button = ttk.Button(line, text="Refresh", command=self.refresh_ports)
+        self.refresh_button.grid(row=0, column=2)
+        ttk.Label(line, text="Baud").grid(row=0, column=3, padx=(12, 4))
         self.baud = tk.StringVar(value=BAUDS[0])
-        self.baud_box = ttk.Combobox(top, textvariable=self.baud, values=BAUDS, width=8)
-        self.baud_box.pack(side="left")
-        self.connect_button = ttk.Button(top, text="Connect", command=self.toggle_connection)
-        self.connect_button.pack(side="left", padx=8)
-        self.connect_reason = ttk.Label(top, foreground="#666")
-        self.connect_reason.pack(side="left")
+        self.baud_box = ttk.Combobox(line, textvariable=self.baud, values=BAUDS, width=8)
+        self.baud_box.grid(row=0, column=4)
+        self.connect_button = ttk.Button(line, text="Connect", command=self.toggle_connection)
+        self.connect_button.grid(row=0, column=5, padx=8)
+        self.connect_reason = ttk.Label(line, foreground="#666")
+        self.connect_reason.grid(row=0, column=6)
         self.port.trace_add("write", lambda *_: self.update_buttons())
 
         status = ttk.Frame(self.root, padding=(8, 4, 8, 0))
         status.pack(fill="x")
+        self.stop_reason = ttk.Label(status, foreground="#666")  # Under STOP.
+        self.stop_reason.pack(side="right")
         self.status = {}
         for key in ("left", "right", "average", "mode", "heater"):
             label = ttk.Label(status)
@@ -290,7 +402,7 @@ class App:
                                      selectmode="browse")
         frame.grid(row=3, column=0, sticky="nsew")
         for column, width in (("n", 50), ("a", 110), ("b", 110)):
-            self.table.column(column, width=width, anchor="e", stretch=True)
+            self.table.column(column, width=self.px(width), anchor="e", stretch=True)
         self.table.bind("<<TreeviewSelect>>", lambda _: self.fill_fields())
 
         fields = ttk.Frame(editor)
@@ -328,7 +440,7 @@ class App:
         right.grid(row=2, column=2, sticky="nsew")
         right.columnconfigure(0, weight=1)
         right.rowconfigure(0, weight=1)
-        self.graph = Graph(right, width=320, height=240)
+        self.graph = Graph(right, self.scale, width=self.px(320), height=self.px(240))
         self.graph.grid(row=0, column=0, sticky="nsew")
         line = ttk.Frame(right)
         line.grid(row=1, column=0, sticky="w", pady=(4, 0))
@@ -354,7 +466,7 @@ class App:
         across.grid(row=1, column=0, sticky="ew")
         self.library_list.configure(xscrollcommand=across.set)
         self.library_list.bind("<<ListboxSelect>>", lambda _: self.show_entry())
-        self.library_graph = Graph(tab, width=480, height=220)
+        self.library_graph = Graph(tab, self.scale, width=self.px(480), height=self.px(220))
         self.library_graph.grid(row=0, column=1, sticky="nsew")
         frame, self.library_info = scrolled(tab, tk.Text, height=11, width=40, wrap="word", state="disabled")
         frame.grid(row=1, column=1, sticky="nsew", pady=6)
@@ -433,7 +545,7 @@ class App:
 
     def load_state(self):
         try:
-            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            state = json.loads(self.state_file.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
@@ -476,7 +588,7 @@ class App:
     def write_state(self):
         self.save_queued = False
         state = {
-            "port": self.port.get(), "current": list(self.current),
+            "port": self.device(), "current": list(self.current),
             "slots": {n: {**{key: s[key] and s[key].to_dict() for key in ("working", "oven", "last")},
                           "file": s["file"], "comments": s["comments"]}
                       for n, s in self.slots.items()},
@@ -510,29 +622,52 @@ class App:
 
     # Connection
 
+    def device(self):
+        """The port named in the box: the one its label stands for, or what was typed."""
+        text = self.port.get()
+        return self.labels.get(text, text.strip())
+
     def refresh_ports(self, first=None, given=False):
         try:
-            found = sorted(port.device for port in self.list_ports.comports())
+            found = list(self.list_ports.comports())
         except OSError as exc:
             found = []
             self.say(f"Cannot list the serial ports: {exc}", True)
-        chosen = self.port.get()
-        listed = tuple(self.port_box.cget("values") or ())
-        if chosen in listed and chosen not in found:
-            chosen = ""  # It was in the list and is gone: pulled out, or renamed.
-        self.port_box.configure(values=found)
+        chosen = self.device()
+        present = {port.device for port in found}
+        if chosen in self.present and chosen not in present:
+            chosen = ""  # It was there and is gone: pulled out, or renamed.
+        self.present = present
+        listed = port_list(found)
+        self.labels = {label: device for device, label, _ in listed}
+        font = tkfont.nametofont("TkTextFont")
+        widest = max((font.measure(label) for label in self.labels), default=0)
+        least, most = PORT_WIDTHS
+        self.port_box.configure(values=list(self.labels),
+                                width=min(most, max(least, math.ceil(widest / font.measure("0")) + 1)))
         if not chosen:
-            if first and (given or first in found):
+            usb = [device for device, _, is_usb in listed if is_usb]
+            if first and (given or first in present):
                 chosen = first
-            elif len(found) == 1:
-                chosen = found[0]
-        self.port.set(chosen)  # Choosing a port opens nothing: only Connect does.
+            elif len(usb) == 1:
+                chosen = usb[0]
+            elif not usb and len(listed) == 1:
+                chosen = listed[0][0]
+        # Choosing a port opens nothing: only Connect does.
+        self.port.set(next((label for label, device in self.labels.items() if device == chosen), chosen))
+
+    def widen_port_list(self):
+        """Tk makes the drop list as wide as the box. Make it wide enough for the longest entry."""
+        font = tkfont.nametofont("TkDefaultFont")
+        widest = max((font.measure(label) for label in self.labels), default=0)
+        more = max(0, widest + self.px(30) - self.port_box.winfo_width())
+        ttk.Style(self.root).configure("Port.TCombobox", postoffset=(0, 0, more, 0))
 
     def toggle_connection(self):
         if self.connected or self.connecting:
             self.link.disconnect()
             return
-        device = self.port.get().strip()
+        device = self.device()
         try:
             baud = int(self.baud.get())
             if baud <= 0:
@@ -1064,7 +1199,7 @@ class App:
         choosable = not (self.connected or self.connecting)
         self.port_box.state(["!disabled"] if choosable else ["disabled"])
         self.baud_box.state(["!disabled"] if choosable else ["disabled"])
-        no_port = choosable and not self.port.get().strip()
+        no_port = choosable and not self.device()
         self.connect_button.state(["disabled"] if no_port else ["!disabled"])
         self.connect_reason.configure(text="Choose a port." if no_port else "")
         can_stop = self.connected or self.connecting
@@ -1336,7 +1471,7 @@ class App:
         path = self.slots[number]["file"] if kind == "slot" else None
         if not path:
             path = self.choose(self.ask_save, title="Save the profile", defaultextension=".txt",
-                               initialfile=f"{self.profile().name.strip() or 'profile'}.txt",
+                               initialfile=suggested_name(self.profile().name, ".txt"),
                                filetypes=[("Profiles", "*.txt")])
         if not path or self.closed:
             return
@@ -1349,7 +1484,7 @@ class App:
     def export_file(self):
         key = self.current
         path = self.choose(self.ask_save, title="Export the profile", defaultextension=".csv",
-                           initialfile=f"{self.profile().name.strip() or 'profile'}.csv",
+                           initialfile=suggested_name(self.profile().name, ".csv"),
                            filetypes=[("CSV: seconds, C", "*.csv"), ("Profiles", "*.txt")])
         if path and not self.closed:
             self.write_profile(path, key)
@@ -1451,8 +1586,9 @@ def main(argv=None):
         import serial
         from serial.tools import list_ports
     except ImportError:
-        print("pyserial is required", file=sys.stderr)
+        show_error(install_advice())
         return 2
+    declare_dpi_aware()
     try:
         root = tk.Tk()
     except tk.TclError as exc:

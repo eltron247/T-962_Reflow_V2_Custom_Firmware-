@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 from typing import Optional
 
 import t962
@@ -257,22 +258,29 @@ def write_file(path, text):
         created = True
         with os.fdopen(descriptor, "wb") as target:
             target.write(text.encode("utf-8", errors="surrogateescape"))
-        with suppress(FileNotFoundError):
-            os.chmod(temporary, stat.S_IMODE(os.stat(destination).st_mode))
-        temporary.replace(destination)
+        # On Windows the only permission is "read-only", and a temporary file marked so could not be removed again.
+        if sys.platform != "win32":
+            with suppress(FileNotFoundError):
+                os.chmod(temporary, stat.S_IMODE(os.stat(destination).st_mode))
+        t962.replace_file(temporary, destination)
     finally:
         if created:
-            with suppress(FileNotFoundError):
+            with suppress(OSError):  # Already in place, or not removable: the error that matters is the one before.
                 temporary.unlink()
 
 
 KEY_VALUE = re.compile(r"\s*#\s*([A-Za-z ]+?)\s*:\s*(.*?)\s*")
 
 
-def comments(path):
+def text_lines(path):
+    """A file's lines: UTF-8 with or without a byte order mark, any line ending."""
+    return Path(path).read_bytes().decode("utf-8-sig", errors="replace").splitlines()
+
+
+def comments(path, lines=None):
     """The "# key: value" lines of a file."""
     found = []
-    for line in Path(path).read_bytes().decode("utf-8-sig", errors="replace").splitlines():
+    for line in text_lines(path) if lines is None else lines:
         match = KEY_VALUE.fullmatch(line)
         if match:
             found.append((match.group(1).lower(), match.group(2)))
@@ -386,11 +394,21 @@ def _resample(path, rows):
     return points
 
 
+def _without_padding(lines):
+    """A spreadsheet that saves a CSV again (Excel does) pads each comment line with commas to the width of the table.
+    Such a file has them on its "# kind:" line or on every comment line; a file written here does not."""
+    notes = [line for line in lines if line.startswith("#")]
+    padded = notes and (all(line.endswith(",") for line in notes) or
+                        any(line.startswith("# kind:") and line.endswith(",") for line in notes))
+    return [line.rstrip(",") if padded and line.startswith("#") else line for line in lines]
+
+
 def load_csv(path):
     """(profile, note) from seconds,C rows."""
     path = Path(path)
     rows, name = [], None
-    for number, line in enumerate(path.read_bytes().decode("utf-8-sig", errors="replace").splitlines(), 1):
+    lines = _without_padding(text_lines(path))
+    for number, line in enumerate(lines, 1):
         if line.startswith("# name: "):
             name = line[len("# name: "):]  # As written: a name may begin or end with spaces.
         line = line.strip()
@@ -407,7 +425,7 @@ def load_csv(path):
         rows.append((at, temp))
     if not rows:
         raise t962.InputError(f"{path}: no seconds,C rows")
-    meta = dict(comments(path))
+    meta = dict(comments(path, lines))
     kind, note = meta.get("kind"), ""
     regular = all(at == index * CURVE_SECONDS for index, (at, _) in enumerate(rows))
     whole = all(temp == int(temp) for _, temp in rows)
@@ -595,7 +613,7 @@ def format_backup(firmware, settings, model, profile_reply, when=None):
 
 def parse_backup(path):
     """Check a whole backup file. Nothing is returned unless every line is good and nothing is missing."""
-    text = Path(path).read_bytes().decode("utf-8", errors="replace")
+    text = Path(path).read_bytes().decode("utf-8-sig", errors="replace")
     lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
     while lines and not lines[-1]:
         lines.pop()

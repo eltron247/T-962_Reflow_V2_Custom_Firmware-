@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tty
+from types import SimpleNamespace
 
 TESTS = Path(__file__).resolve().parent
 TOOLS = TESTS.parent / "tools"
@@ -20,6 +21,32 @@ import t962_files as files
 FLUSH = b"\x18\n"
 DAMAGED = b"# error: damaged line\n"
 waiting = ["start"]  # What the test is waiting for, for the watchdog's message.
+
+
+@contextmanager
+def patched(owner, name, value):
+    """owner.name is value for as long as the block runs."""
+    missing = object()
+    before = getattr(owner, name, missing)
+    setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        if before is missing:
+            delattr(owner, name)
+        else:
+            setattr(owner, name, before)
+
+
+def platform(name="win32"):
+    """The program takes itself to be on this system. Only what it decides for itself changes."""
+    return patched(sys, "platform", name)
+
+
+def listed_port(device, description="n/a", vid=None, hwid=None):
+    """One entry as pyserial's port listing gives it. No test lists the real ports."""
+    return SimpleNamespace(device=device, description=description, vid=vid,
+                           hwid=hwid or ("TEST" if vid is None else f"USB VID:PID={vid:04X}:2303"))
 
 
 def watchdog(seconds):
