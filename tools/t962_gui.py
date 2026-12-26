@@ -2,6 +2,7 @@
 """A small window for the T-962 V2 serial tool: profiles, the profile library, backups and AUTO TUNE."""
 
 import argparse
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -20,14 +21,19 @@ HERE = Path(__file__).resolve().parent
 BAUDS = ("115200", "230400", "57600", "38400", "19200", "9600")
 UNDO_LIMIT = 100
 SAME_FILE = object()  # In an undo step: the change did not alter which file the slot's content belongs to.
-# A file chooser of Tk's own takes all input while it is open, and STOP must still work then.
+# A file chooser of Tk's own takes all input while it is open, and STOP must still work then: it gets no grab. Nor do
+# the questions it asks ("overwrite?"): they are Tk's own boxes, as on Linux, not the Windows message box.
 NO_GRAB = """
 rename ::tk::SetFocusGrab ::tk::t962SetFocusGrab
 proc ::tk::SetFocusGrab {grab {focus {}}} {::tk::t962SetFocusGrab $grab $focus; grab release $grab}
+rename ::tk_messageBox ::tk::t962MessageBox
+proc ::tk_messageBox {args} {::tk::MessageBox {*}$args}
 """
 GRAB_AGAIN = """
 rename ::tk::SetFocusGrab {}
 rename ::tk::t962SetFocusGrab ::tk::SetFocusGrab
+rename ::tk_messageBox {}
+rename ::tk::t962MessageBox ::tk_messageBox
 """
 CHOOSER_OPEN = "a file window is open"
 # A tune holds both buttons. What to do about one ended at the oven is said once, beside Back up, to fit the column.
@@ -138,6 +144,22 @@ def show_error(text):
     root.destroy()
 
 
+def tk_file_window(root):
+    """Whether files are chosen in Tk's own window: on Linux and on Windows, where the system's window would take all
+    input and STOP could not be pressed. macOS keeps the system's."""
+    return root.tk.call("tk", "windowingsystem") != "aqua"
+
+
+def ask_file(root, kind, **options):
+    """Ask for a file to "open" or "save": its path, or "" when cancelled."""
+    if not tk_file_window(root):
+        system = filedialog.askopenfilename if kind == "open" else filedialog.asksaveasfilename
+        return system(**options)
+    words = [word for name, value in options.items() for word in (f"-{name}", value)]
+    path = root.tk.call("::tk::dialog::file::", kind, *words)  # What tk_getOpenFile runs on Linux.
+    return str(path) if path else ""
+
+
 def shown(value):
     return "\u2013" if value is None else f"{value:.1f} C"
 
@@ -235,8 +257,8 @@ class App:
         self.data = Path(data_folder)
         self.library_folder = Path(library_folder)
         self.state_file = self.data / "editor.json"
-        self.ask_open = filedialog.askopenfilename  # Replaced by tests.
-        self.ask_save = filedialog.asksaveasfilename
+        self.ask_open = partial(ask_file, root, "open")  # Replaced by tests.
+        self.ask_save = partial(ask_file, root, "save")
 
         self.events = queue.Queue()
         self.link = Link(lambda event, **details: self.events.put((event, details)), serial, self.data)
@@ -1409,16 +1431,16 @@ class App:
         """Ask for a file. The window stays usable meanwhile, for STOP; one chooser at a time."""
         if self.choosing:
             return ""
-        x11 = self.root.tk.call("tk", "windowingsystem") == "x11"  # Elsewhere the system's own chooser is used.
+        ours = tk_file_window(self.root)
         self.choosing = True
         self.update_buttons()
-        if x11:
+        if ours:
             self.root.tk.eval(NO_GRAB)
         try:
             return ask(**options)
         finally:
             self.choosing = False
-            if x11:
+            if ours:
                 self.root.tk.eval(GRAB_AGAIN)
             if self.close_wanted:
                 self.close()

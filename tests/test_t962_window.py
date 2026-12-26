@@ -1152,12 +1152,12 @@ def accept(w):
     w.root.tk.eval(f"{FILE}.contents.f2.ok invoke")
 
 
-def test_chooser_leaves_stop_working(executable, directory):
+def test_chooser_leaves_stop_working(executable, directory, prepare=None):
     if not shutil.which("xdotool"):
         raise AssertionError("xdotool is needed for this test")
     with host_oven(executable, directory, plant=True) as oven:
         oven.control(b"p")
-        with window(directory / "data", oven.port) as w:
+        with window(directory / "data", oven.port, prepare=prepare) as w:
             app = w.app
             w.connect()
             for size, tab, button, kind in (("1100x720", 0, app.tool["open"], "open"),
@@ -1183,9 +1183,10 @@ def test_chooser_leaves_stop_working(executable, directory):
 
                 with_chooser(w, button.invoke, press_stop)
                 w.until(lambda: not app.choosing and not button.instate(["disabled"]), "the button to be free again")
-                # Tk's grab is as it was for every later dialog.
+                # Tk's grab and message box are as they were for every later dialog.
                 assert w.root.tk.eval("info commands ::tk::t962SetFocusGrab") == ""
                 assert w.root.tk.eval("info commands ::tk::SetFocusGrab") == "::tk::SetFocusGrab"
+                assert w.root.tk.eval("info commands ::tk::t962MessageBox") == ""
 
 
 def start_a_run(w):
@@ -1194,11 +1195,11 @@ def start_a_run(w):
     w.until(lambda: w.app.running(), "the oven to be running")
 
 
-def test_chooser_keeps_its_slot(executable, directory):
+def test_chooser_keeps_its_slot(executable, directory, prepare=None):
     source, saved, exists = directory / "source.txt", directory / "saved.txt", directory / "exists.txt"
     source.write_text("import steps 1 150/90,215/30\nname profile 1 SOURCE\n")
     exists.write_text("import steps 1 150/90\nname profile 1 OTHER\n")
-    with host_oven(executable, directory) as oven, window(directory / "data", oven.port) as w:
+    with host_oven(executable, directory) as oven, window(directory / "data", oven.port, prepare=prepare) as w:
         app = w.app
         w.connect()
         w.slot(3)
@@ -1236,6 +1237,9 @@ def test_chooser_keeps_its_slot(executable, directory):
 
         def while_asked():
             assert not w.root.tk.eval("grab current"), "the question holds the grab"
+            seen = app.seen.get("stop_result", 0)
+            click(w, app.stop_button)
+            assert app.stop_pending or app.seen.get("stop_result", 0) > seen, "STOP did not take the click"
             w.root.tk.eval(f"{QUESTION}.no invoke")
 
         def onto_a_file():
@@ -1256,6 +1260,57 @@ def test_chooser_keeps_its_slot(executable, directory):
 
         with_chooser(w, app.tool["open"].invoke, close_it)
         assert app.closed and not app.link.thread.is_alive()
+
+
+# Stand in for Windows on Linux: Tk says "win32", and the system's file windows and message box only note that they
+# were asked. A real one could be neither driven nor closed from here.
+AS_WINDOWS = """
+rename ::tk ::tk_on_x11
+proc ::tk {args} {
+    if {$args eq "windowingsystem"} {return win32}
+    uplevel 1 [list ::tk_on_x11 {*}$args]
+}
+proc ::tk_getOpenFile {args} {system_window open; return ""}
+proc ::tk_getSaveFile {args} {system_window save; return ""}
+proc ::tk_messageBox {args} {system_window message; return no}
+"""
+
+
+def test_choosers_on_windows(executable, directory):
+    """On Windows the file windows are Tk's, so that STOP can be pressed: the two chooser tests again, as there, and
+    closing the window with a question up."""
+    asked = []
+
+    def as_windows(root):
+        root.createcommand("system_window", asked.append)
+        root.tk.eval(AS_WINDOWS)
+
+    for name, test in (("stop", test_chooser_leaves_stop_working), ("slot", test_chooser_keeps_its_slot)):
+        (directory / name).mkdir()
+        try:
+            test(executable, directory / name, prepare=as_windows)
+        finally:
+            assert not asked, f"the system's own window was asked for: {asked}"
+
+    exists = directory / "exists.txt"
+    exists.write_text("import steps 1 150/90\nname profile 1 OTHER\n")
+    before = exists.read_bytes()
+    with host_oven(executable, directory) as oven, window(directory / "data", oven.port, prepare=as_windows) as w:
+        app = w.app
+        w.connect()
+        w.slot(2)
+
+        def onto_a_file():
+            failed = []
+            when_shown(w, QUESTION, app.close, failed)  # Close ends the question, the chooser and the window.
+            type_name(w, exists)
+            accept(w)
+            if failed:
+                raise failed[0]
+
+        with_chooser(w, app.tool["export"].invoke, onto_a_file)
+        assert app.closed and not app.link.thread.is_alive()
+    assert exists.read_bytes() == before and not asked, asked
 
 
 PROLIFIC = "Prolific PL2303GT USB Serial COM Port"
@@ -1451,6 +1506,7 @@ def main():
                            ("back up and restore held during AUTO TUNE", test_held_during_a_tune),
                            ("STOP works with a file chooser open", test_chooser_leaves_stop_working),
                            ("a chooser keeps to its slot, one at a time", test_chooser_keeps_its_slot),
+                           ("as on Windows: Tk's own file windows, STOP and close working", test_choosers_on_windows),
                            ("the port box: names, descriptions, drop list, typed and pulled ports", test_port_box),
                            ("a file name both systems take is suggested", test_suggested_file_name),
                            ("Windows display scale: sizes follow it and fit the screen", test_display_scale),

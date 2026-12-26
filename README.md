@@ -240,12 +240,14 @@ macOS: `python3 -m pip install pyserial`. On Windows:
 2. In Command Prompt, run `py -m pip install pyserial`.
 3. Install the driver for your USB serial adapter, from the adapter's maker, unless Windows has done it already.
    Device Manager then lists the adapter under "Ports (COM & LPT)".
-4. Double-click `tools\t962_gui.pyw`. To give it options, run `py tools\t962_gui.py --port COM3`.
+4. Double-click `tools\t962_gui.pyw`. To give it options, run `py -3 tools\t962_gui.py --port COM3`.
 
 Choose the port and press Connect; it never connects by itself. USB ports are listed first, with their names.
 `--port` only fills in the port box. STOP stops the oven at any time; there is no button to start a reflow.
-One limit: on Windows and macOS the system's own file window takes all input, so STOP cannot be clicked while one
-is open. Close it first, or use the oven's buttons. On Linux STOP works with the file window open.
+STOP also works while a file window is open: on Linux, and on Windows, where the program uses the same file window
+(not tried there). To reach another Windows drive in it, type it in the "File name" box, for example `D:\`, and
+press Enter (not tried). One limit: on macOS the system's own file window takes all input, so STOP cannot be clicked
+while one is open. Close it first, or use the oven's buttons.
 
 - **Profile:** the eight custom slots and the five built-ins (read only). Read from and save to the oven (saving
   reads the slot back), edit steps or a curve with a live graph, open and save the same text files that
