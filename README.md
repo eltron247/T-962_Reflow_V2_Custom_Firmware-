@@ -229,6 +229,24 @@ and queries `values`. It reports success only when the oven reports `mode STANDB
 The serial port has no checksum or reply IDs. Exit status is 0 for success, 1 for an oven
 refusal, missing reply or link failure, and 2 for usage, file, port selection or opening, or dependency errors.
 
+### PC window
+
+    python3 tools/t962_gui.py [--port PORT] [--data DIR] [--library DIR]
+
+Needs Python 3 with tkinter, and pyserial. Choose the port and press Connect; it never connects by itself.
+`--port` only fills in the port box. STOP stops the oven at any time; there is no button to start a reflow.
+
+- **Profile:** the eight custom slots and the five built-ins (read only). Read from and save to the oven (saving
+  reads the slot back), edit steps or a curve with a live graph, open and save the same text files that
+  `t962.py send` takes, and import or export CSV (seconds, C). Unsaved edits are kept, also after closing.
+- **Library:** the profiles in `tools/profiles/`, each with its source and notes, to load into a slot's editor.
+- **Machine:** back up and restore the settings, the heater model and the custom profiles; start AUTO TUNE and keep
+  its report.
+
+Backups, tune reports and unsaved edits go in `~/t962/`, or the folder given with `--data`. Closing or
+disconnecting leaves a running oven running. Only one program can use the port: close any other one first.
+Tested on Linux; macOS and Windows have not been tried.
+
 ### Serial run controls
 
 - `reflow` runs the selected profile and displays the live run page. `bake <C> [seconds]` displays
@@ -293,6 +311,7 @@ Point CROSS at the toolchain's prefix:
 
     make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin
     make test                                     # host tests, no hardware needed
+    make test-window                              # the PC window on a virtual display (needs xvfb-run)
     make screens SCREENS_DIR=<dir>                # PNGs of the oven's screen from the host build (needs PIL)
     make clean
 

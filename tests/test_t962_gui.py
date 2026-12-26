@@ -1,0 +1,895 @@
+#!/usr/bin/env python3
+"""The window's logic and port thread, without a display, against the host-built firmware over a PTY.
+
+Every port these tests open is a pseudo-terminal they made; serial_guard refuses anything else.
+
+Usage: test_t962_gui.py build/host/oven"""
+
+from collections import deque
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+import queue
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+
+import gui_fixtures as fixtures
+from gui_fixtures import DAMAGED, FLUSH, VALUES, cli, host_oven, scripted_oven
+import serial_guard
+
+import t962
+import t962_files as files
+import t962_link
+from t962_link import Link, parse_values
+
+LIBRARY = fixtures.TOOLS / "profiles"
+
+
+class Session:
+    """A Link and the events it has sent."""
+
+    def __init__(self, data):
+        import serial
+        self.events = queue.Queue()
+        self.log = []
+        self.link = Link(lambda event, **details: self.events.put((event, details)), serial, data)
+
+    def next(self, *names):
+        """The next event with one of these names; the others are only logged."""
+        fixtures.waiting[0] = f"event {' or '.join(names)}; last seen {[n for n, _ in self.log[-6:]]}"
+        while True:
+            name, details = self.events.get()
+            self.log.append((name, details))
+            if name in names:
+                return name, details
+
+    def wait(self, name):
+        return self.next(name)[1]
+
+    def names(self):
+        return [name for name, _ in self.log]
+
+    def connect(self, port):
+        self.link.connect(port, 115200)
+        builtins, slots = {}, {}
+        while True:
+            name, details = self.next("builtin", "slots", "loaded", "disconnected", "error")
+            assert name not in ("disconnected", "error"), details
+            if name == "builtin":
+                builtins[details["number"]] = details["profile"]
+            elif name == "slots":
+                slots = details["slots"]
+            else:
+                return builtins, slots
+
+    def disconnect(self):
+        self.link.disconnect()
+        self.wait("disconnected")
+
+    def read(self, slot):
+        self.link.read_slot(slot)
+        while True:
+            details = self.wait("slot_read")
+            if details["slot"] == slot:
+                return details["profile"]
+
+    def save(self, slot, profile):
+        self.link.save_slot(slot, profile)
+        return self.wait("saved")
+
+    def backup(self):
+        self.link.backup()
+        details = self.wait("backed_up")
+        assert details["path"] is not None, details
+        return details["path"]
+
+    def restore(self, backup, tuning=True, other=True, profiles=True):
+        self.link.restore(backup, tuning, other, profiles)
+        return self.wait("restored")
+
+    def until_owed(self, count):
+        fixtures.waiting[0] = f"{count} flush(es) to be outstanding"
+        while self.link.oven.owed != count:
+            time.sleep(0.001)
+
+
+@contextmanager
+def session(directory):
+    one = Session(Path(directory) / "data")
+    try:
+        yield one
+    finally:
+        one.link.close()
+        assert not one.link.thread.is_alive(), "the port thread did not end"
+
+
+@contextmanager
+def no_polling(one):
+    """From here on no readings are asked for unprompted, so the only replies outstanding are to what the test asked
+    for. Returns with the port thread idle."""
+    original = t962_link.POLL_SECONDS
+    t962_link.POLL_SECONDS = 3600
+    try:
+        with one.link.wake:
+            one.link.next_poll = time.monotonic() + t962_link.POLL_SECONDS
+        one.link.read_builtin(0)  # Runs after whatever is under way.
+        while not one.wait("builtin")["asked"]:
+            pass
+        one.wait("idle")
+        yield
+    finally:
+        t962_link.POLL_SECONDS = original
+
+
+def raw(oven):
+    """A plain t962 connection to a test oven, for looking at it from outside the window."""
+    import serial
+    return t962.open_port(serial, oven.port)
+
+
+def ask(oven, *commands):
+    """Send commands to a test oven and return each (reply, end)."""
+    with raw(oven) as port:
+        one = t962.Oven(port)
+        return [one.command(command) for command in commands]
+
+
+def ends(oven, *commands):
+    return [end for _, end in ask(oven, *commands)]
+
+
+def steps(name, *rows, melting=None):
+    return files.Profile(name, "steps", [[temp, str(seconds)] for temp, seconds in rows], melting)
+
+
+def curve(name, *values):
+    return files.Profile(name, "curve", [[str(value)] for value in values])
+
+
+def lowest_settings():
+    return {n: str(Decimal(low).scaleb(-decimals)) for n, _, decimals, low, _ in files.SETTINGS}
+
+
+def numbered_slots():
+    return [line for n in range(1, 9) for line in (b"import steps %d 150.0/90" % n, b"name profile %d S%d" % (n, n))]
+
+
+# The firmware's limits, held to the firmware itself.
+
+def test_limits_match_the_firmware(executable, directory):
+    with host_oven(executable, directory) as oven:
+        oven.control(b"p")  # A partial line, so the first flush has something to damage.
+        reply, _ = ask(oven, b"list settings")[0]
+        listed = {}
+        for line in reply:
+            head, _, span = line.decode().rpartition(" (")
+            _, number, rest = head.split(" ", 2)
+            name, _, _ = rest.rpartition(" ")
+            low, high = span.rstrip(")").split("..")
+            listed[int(number)] = name, low, high
+        assert sorted(listed) == [row[0] for row in files.SETTINGS], listed
+        for number, name, decimals, low, high in files.SETTINGS:
+            shown = [str(Decimal(value).scaleb(-decimals)) for value in (low, high)]
+            assert listed[number][0] == name, (number, listed[number])
+            assert [Decimal(x) for x in listed[number][1:]] == [Decimal(x) for x in shown], (number, listed[number])
+            step = Decimal(1).scaleb(-decimals)
+            for text, allowed in ((shown[0], True), (shown[1], True),
+                                  (str(Decimal(shown[1]) + step), False), (str(Decimal(shown[0]) - step), False)):
+                end = ends(oven, f"setting {number} {text}".encode())[0]
+                assert (end == b"# ok") is allowed, (number, text, end)
+                assert (files.setting_units(number, text) is not None) is allowed, (number, text)
+
+        def model(values):
+            return " ".join(f"{Decimal(value).scaleb(-6):f}" for value in values)
+
+        middle = [(low + high) // 2 for low, high in zip(files.MODEL_LOW, files.MODEL_HIGH)]
+        cases = [(list(files.MODEL_LOW), True), (list(files.MODEL_HIGH), True)]
+        for index in range(5):
+            for bound, past in ((files.MODEL_HIGH, 1), (files.MODEL_LOW, -1)):
+                values = middle.copy()
+                values[index] = bound[index] + past
+                if values[index] >= 0:
+                    cases.append((values, False))
+                values = middle.copy()
+                values[index] = bound[index]
+                cases.append((values, True))
+        for values, allowed in cases:
+            end = ends(oven, f"model {model(values)}".encode())[0]
+            assert (end == b"# ok") is allowed, (values, end)
+            assert (files.model_units(model(values)) is not None) is allowed, values
+
+        # A profile the editor passes is one the oven takes, and the other way round.
+        cases = [steps("A" * 18, ("30.0", 5), ("260.0", 600)), steps("A" * 19, ("150", 60)),
+                 steps("", ("150", 60)), steps("LIMITS", *[("150", 60)] * 8), steps("LIMITS", *[("150", 60)] * 9),
+                 curve("C", *[260] * 48), curve("C", *[100] * 49), curve("C", 1, 1), curve("C", 100)]
+        cases += [steps("LIMITS", (temp, 60)) for temp in ("29.9", "260.1", "30.00", "150")]
+        cases += [steps("LIMITS", ("150", seconds)) for seconds in (4, 5, 600, 601)]
+        cases += [curve("C", 100, value, 100) for value in (0, 1, 260, 261)]
+        for profile in cases:
+            name = b"name profile 2 " + profile.name.encode()
+            if profile.kind == "curve":
+                data = b"import profile 2 " + ",".join(row[0] for row in profile.rows).encode()
+            else:
+                data = b"import steps 2 " + ",".join("/".join(row) for row in profile.rows).encode()
+            end_data, end_name = ends(oven, data, name)
+            taken = end_data == b"# ok" and end_name == b"# ok"
+            assert (not files.problems(profile)) is taken, (profile, end_data, end_name)
+
+        # The melting point: the firmware's own answers.
+        words = oven.control(b"m")[0].split()
+        assert words[0] == b"melting"
+        assert tuple(int(w) // 10 for w in words[1:6]) == files.BUILTIN_MELTING
+        for word in words[6:]:
+            peak, melting = (int(part) for part in word.split(b":"))
+            assert files.melting_from_peak(peak / 10) == melting // 10, (peak, melting)
+
+
+def test_files(directory):
+    directory = Path(directory)
+    one = steps("Round trip", ("150.0", 90), ("217.5", 45), ("30.0", 600), melting=183)
+    two = curve(" A curve ", 25, 60, 100, 150, 200, 220, 200, 150, 100, 60, 40)
+    for index, profile in enumerate((one, two)):
+        for kind in ("txt", "csv"):
+            path = directory / f"{index}.{kind}"
+            files.write_file(path, files.export_text(path, profile))
+            loaded, note = files.load_file(path)
+            assert files.same(loaded, profile) and loaded.melting == profile.melting and not note, (loaded, profile)
+    assert (directory / "0.csv").read_text().splitlines()[3:] == [
+        "seconds,C", "0,25.0", "90,150.0", "135,217.5", "735,30.0"]
+    assert (directory / "1.csv").read_text().splitlines()[-1] == "100,40"
+
+    # A spreadsheet's CSV: no comments, a title row, CRLF and a byte order mark.
+    table = directory / "from sheet.csv"
+    table.write_bytes(b"\xef\xbb\xbfTime (s),Temp (C)\r\n0,25\r\n90,150\r\n180,180.5\r\n")
+    loaded, _ = files.load_file(table)
+    assert files.same(loaded, steps("from sheet", ("150", 90), ("180.5", 90))), loaded
+    table.write_text("seconds,C\n" + "".join(f"{n * 10},{25 + n}\n" for n in range(12)))
+    loaded, _ = files.load_file(table)
+    assert loaded.kind == "curve" and [row[0] for row in loaded.rows] == [str(25 + n) for n in range(12)]
+    # Many rows at odd times become a curve through them.
+    table.write_text("".join(f"{n * 7},{25 + n * 7}\n" for n in range(21)))
+    loaded, note = files.load_file(table)
+    assert loaded.kind == "curve" and "curve" in note
+    assert [int(row[0]) for row in loaded.rows] == [25 + 10 * n for n in range(15)], loaded.rows
+    for bad in ("0,25\n90,150\n60,100\n", "0,25\n3,150\n", "0,25\n90,400\n", "0,25\n90,abc\n", "",
+                "".join(f"{n * 40},{100}\n" for n in range(14))):
+        table.write_text(bad)
+        try:
+            files.load_file(table)
+        except t962.InputError:
+            pass
+        else:
+            raise AssertionError(bad)
+
+    # A file with every slot: the chosen slot's profile, and a clear answer otherwise.
+    every = directory / "eight.txt"
+    every.write_text("".join(f"import steps {n} {100 + n}/30\nname profile {n} S{n}\n" for n in range(1, 9)))
+    loaded, note = files.load_file(every, 3)
+    assert files.same(loaded, steps("S3", ("103", 30))) and "slot 3" in note
+    try:
+        files.load_file(every)
+    except t962.InputError as exc:
+        assert "8 profiles" in str(exc)
+    else:
+        raise AssertionError("an ambiguous file was accepted")
+
+
+def test_library(executable, directory):
+    directory = Path(directory)
+    folder = directory / "library"
+    folder.mkdir()
+    (folder / "bare.txt").write_text("import steps 1 150/90,200/30\n")
+    (folder / "full.txt").write_text(
+        "# title: Full one\n# source: sheet A, 250 \u00b0C\n# melting: 217\n# sheet peak: 245\n# our peak: 215\n"
+        "# status: untested\n# note: first\n# note: second\nimport steps 1 150/90,215/30\nname profile 1 FULL\n",
+        encoding="utf-8")
+    (folder / "broken.txt").write_text("# title: Broken\nimport steps 1 500/90\n")
+    (folder / "two.txt").write_text("import steps 1 150/90\nimport steps 2 150/90\n")
+    entries = {entry.path.name: entry for entry in files.load_library(folder)}
+    full = entries["full.txt"]
+    assert (full.title, full.source, full.melting, full.sheet_peak, full.our_peak, full.status, full.notes) == \
+        ("Full one", "sheet A, 250 \u00b0C", 217, "245", "215", "untested", ["first", "second"])
+    assert full.profile.name == "FULL" and full.profile.melting == 217 and not full.error
+    bare = entries["bare.txt"]
+    assert bare.title == "bare" and bare.melting is None and bare.profile.name == "bare" and not bare.error
+    assert entries["broken.txt"].profile is None and "line 2" in entries["broken.txt"].error
+    assert entries["two.txt"].profile is None and entries["two.txt"].error
+
+    # Every file in the real library goes to the oven and reads back the same.
+    real = files.load_library(LIBRARY)
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        one.connect(oven.port)
+        for number, entry in enumerate(real):
+            assert not entry.error, (entry.path.name, entry.error)
+            assert not files.problems(entry.profile), (entry.path.name, files.problems(entry.profile))
+            slot = number % files.SLOTS + 1
+            saved = one.save(slot, entry.profile)
+            assert saved["ok"], (entry.path.name, saved["message"])
+            assert files.same(one.read(slot), entry.profile), entry.path.name
+    return len(real)
+
+
+def test_read_edit_save(executable, directory):
+    directory = Path(directory)
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        builtins, slots = one.connect(oven.port)
+        assert sorted(builtins) == list(range(5)) and sorted(slots) == list(range(1, 9))
+        assert [builtins[n].name for n in range(5)] == list(files.BUILTIN_NAMES)
+        assert files.same(builtins[0], steps("SN63PB37", ("130.0", 90), ("160.0", 80), ("205.0", 45),
+                                             ("170.0", 40))), builtins[0]
+        assert one.link.firmware.startswith("v1.0 RC commit ")
+        # Connecting only asks.
+        sent = [line for line in oven.received().split(b"\n") if line not in (b"\x18", b"")]
+        assert all(line in (b"values", b"about", b"list profiles", b"backup") or
+                   line.startswith(b"dump profile ") for line in sent), sent
+
+        edited = one.read(3)
+        edited.name = " Edited one "
+        edited.rows = [["140.5", "75"], ["183.0", "60"], ["214.9", "40"]]
+        saved = one.save(3, edited)
+        assert saved["ok"] and "read back" in saved["message"], saved
+        assert files.same(one.read(3), edited)
+        points = curve("Curve seven", 25, 80, 140, 160, 180, 205, 190, 120)
+        assert one.save(7, points)["ok"]
+        assert files.same(one.read(7), points)
+        assert one.read(3).name == " Edited one "
+        # Seen from outside the window, the oven holds what was typed.
+        one.disconnect()
+        assert ask(oven, b"dump profile 7")[0][0] == [
+            b"# profile  Edited one  STEPS", b"# step 1 140.5 C 75 s", b"# step 2 183.0 C 60 s",
+            b"# step 3 214.9 C 40 s"]
+
+        # A saved file works with the command line, and reads back the same.
+        saved_file = directory / "saved.txt"
+        for slot, profile in ((5, steps("From a file", ("150", 90), ("215", 45), melting=217)), (6, points)):
+            files.write_file(saved_file, files.to_text(profile))
+            done = cli(oven.port, "send", saved_file, slot)
+            assert done.returncode == 0, done.stderr
+            one.connect(oven.port)
+            assert files.same(one.read(slot), profile)
+            one.disconnect()
+
+        # An invalid profile is never sent, and the link stays up.
+        one.connect(oven.port)
+        before = len(oven.received())
+        saved = one.save(1, steps("BAD", ("500", 5)))
+        assert not saved["ok"] and "nothing was sent" in saved["message"], saved
+        one.backup()
+        assert b"500" not in oven.received()[before:]
+
+
+def differs_everywhere(first, second):
+    """The settings, slots and model that two backups have the same."""
+    a, b = files.parse_backup(first), files.parse_backup(second)
+    same = [n for n in a.settings if a.settings[n] == b.settings[n]]
+    same += [f"slot {n}" for n in a.profiles if a.profiles[n] == b.profiles[n]]
+    return same + (["model"] if a.model == b.model else [])
+
+
+def body(path):
+    return [line for line in path.read_text().splitlines() if not line.startswith("# date:")]
+
+
+# Two sets of settings with no value in common, neither of them the defaults.
+FIRST = {0: "101.5", 1: "33", 2: "7.5", 3: "12.5", 4: "1", 5: "55", 6: "44.4", 7: "21", 8: "22", 9: "-3.4",
+         10: "1.017", 11: "5.6", 12: "0.981", 13: "203"}
+SECOND = {0: "88.0", 1: "7", 2: "3.0", 3: "8.0", 4: "0", 5: "12", 6: "51.0", 7: "33", 8: "44", 9: "2.0",
+          10: "0.950", 11: "-1.5", 12: "1.100", 13: "251"}
+MODEL = "30.000000 9.000000 3.000000 0.002000 0.400000"
+OTHER_MODEL = "20.000000 8.000000 2.000000 0.001000 0.300000"
+
+
+def set_everything(oven, settings, model, tag):
+    commands = [f"setting {n} {value}".encode() for n, value in settings.items()]
+    commands.append(f"model {model}".encode())
+    for slot in range(1, 9):
+        commands += [b"import steps %d %d/%d" % (slot, 100 + tag + slot, 20 + tag + slot),
+                     b"name profile %d %s%d" % (slot, b"T%d-" % tag, slot)]
+    assert set(ends(oven, *commands)) == {b"# ok"}
+
+
+def test_backup_restore(executable, directory):
+    directory = Path(directory)
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        oven.control(b"p")
+        # As shipped: a model flagged "default", and two slots holding curves.
+        for slot in (2, 8):
+            assert ends(oven, b"import profile %d 25,90,150,180" % slot) == [b"# ok"]
+        for round_, model in enumerate(("default", MODEL)):
+            if model != "default":
+                set_everything(oven, FIRST, model, 1)
+            one.connect(oven.port)
+            first = one.backup()
+            backup = files.parse_backup(first)
+            assert backup.model == model, backup.model
+            assert f"model {model}" in first.read_text()
+            assert backup.header["firmware"].startswith("v1.0 RC commit ") and backup.header["date"]
+            one.disconnect()
+            # A fahrenheit display has two values, so each round changes to the set that differs from its backup.
+            set_everything(oven, FIRST if round_ == 0 else SECOND, OTHER_MODEL if round_ == 0 else "default", 2)
+            one.connect(oven.port)
+            assert differs_everywhere(first, one.backup()) == []
+            restored = one.restore(backup)
+            assert restored["ok"] and "all match" in restored["message"], restored
+            assert len(restored["written"]) == 14 + 1 + 16
+            third = one.backup()
+            assert body(third) == body(first), (body(third), body(first))
+            one.disconnect()
+
+        # Only the chosen part is written.
+        set_everything(oven, SECOND, OTHER_MODEL, 3)
+        one.connect(oven.port)
+        before = files.parse_backup(one.backup())
+        for chosen, ids, count in (((True, False, False), files.TUNING_SETTINGS, 5),
+                                   ((False, True, False), (0, 1, 2, 3, 4, 5, 6, 7, 8, 13), 10),
+                                   ((False, False, True), (), 16)):
+            start = len(oven.received())
+            restored = one.restore(backup, *chosen)
+            assert restored["ok"] and len(restored["written"]) == count, restored
+            sent = oven.received()[start:].split(b"\n")
+            assert {int(l.split()[1]) for l in sent if l.startswith(b"setting ")} == set(ids), (chosen, sent)
+            assert any(l.startswith(b"model ") for l in sent) is chosen[0]
+            assert any(l.startswith((b"import ", b"name ")) for l in sent) is chosen[2]
+            after = files.parse_backup(one.backup())
+            for number, value in after.settings.items():
+                assert value == (backup if number in ids else before).settings[number], (chosen, number, value)
+            assert after.model == (backup if chosen[0] else before).model
+            assert after.profiles == (backup if chosen[2] else before).profiles
+            before = after
+
+
+def test_restore_checks_the_whole_file(directory):
+    directory = Path(directory)
+    good = files.format_backup("v", lowest_settings(), "default", numbered_slots())
+    path = directory / "backup.txt"
+    path.write_text(good)
+    assert files.parse_backup(path).model == "default"
+    path.write_bytes(good.replace("\n", "\r\n").encode())
+    assert files.parse_backup(path).settings[9] == "-20.0"
+    lines = good.splitlines()
+
+    def without(text):
+        return "\n".join(line for line in lines if not line.startswith(text)) + "\n"
+
+    bad = {
+        "not a backup": "setting 0 75\n" + good,
+        "cut short": good[:len(good) // 2],
+        "no end": without("# end of backup"),
+        "missing setting": without("setting 13 "),
+        "missing model": without("model "),
+        "missing slot": without("import steps 8 "),
+        "missing name": without("name profile 3 "),
+        "out of range": good.replace("setting 2 0.5\n", "setting 2 30.1\n"),
+        "gain out of range": good.replace("setting 10 0.800\n", "setting 10 0.799\n"),
+        "model out of range": good.replace("model default", "model 45.000001 9 3 0.002 0.4"),
+        "model short": good.replace("model default", "model 30 9 3 0.002"),
+        "bad step": good.replace("import steps 4 150.0/90", "import steps 4 150.0/601"),
+        "repeated": good.replace("model default", "model default\nsetting 0 75"),
+        "a command": good.replace("model default", "model default\nreflow"),
+        "slot 9": good.replace("import steps 4 ", "import steps 9 "),
+    }
+    for why, text in bad.items():
+        assert text != good, why
+        path.write_text(text)
+        try:
+            files.parse_backup(path)
+        except t962.InputError as exc:
+            assert str(path) in str(exc), exc
+        else:
+            raise AssertionError(why)
+
+
+def test_refusals_and_a_running_oven(executable, directory):
+    directory = Path(directory)
+    # The simulated oven heats as it should; with fixed probes the run would sooner or later stop for NO RISE.
+    with host_oven(executable, directory, plant=True) as oven:
+        oven.control(b"p")
+        assert ends(oven, b"reflow") == [b"# ok"]  # Running before the program connects.
+        start = len(oven.received())
+        with session(directory) as one:
+            one.link.connect(oven.port, 115200)
+            assert one.wait("values")["values"]["mode"] == "REFLOW"
+            one.wait("loaded")
+            saved = one.save(1, steps("NO", ("150", 90)))
+            assert not saved["ok"] and "the oven is running" in saved["message"], saved
+            assert "Nothing was written" in saved["message"]
+            path = directory / "whole.txt"
+            path.write_text(files.format_backup("v", lowest_settings(), "default", numbered_slots()))
+            restored = one.restore(files.parse_backup(path))
+            assert not restored["ok"] and "the oven is running" in restored["message"], restored
+            assert "0 of 31 written" in restored["message"], restored
+            one.link.tune()
+            assert "running" in one.wait("tune_refused")["message"]
+        # Closing sent nothing but what was asked for, and left the run going.
+        sent = oven.received()[start:].split(b"\n")
+        assert b"stop" not in sent and b"reflow" not in sent, sent
+        assert b"mode REFLOW" in ask(oven, b"values")[0][0][-1]
+        with session(directory) as one:
+            start = len(oven.received())
+            one.connect(oven.port)
+            assert b"stop" not in oven.received()[start:].split(b"\n")
+            one.link.stop()
+            result = one.wait("stop_result")
+            assert result["ok"] and "STANDBY" in result["message"], result
+            assert one.wait("values")["values"]["mode"] == "STANDBY"
+
+
+def test_stop_while_a_reply_is_owed(executable, directory):
+    """STOP while the oven has not even answered the flush: the firmware then answers both flushes first."""
+    directory = Path(directory)
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        one.connect(oven.port)
+        with no_polling(one):
+            oven.pause()
+            one.link.backup()
+            one.until_owed(1)
+            one.link.stop()
+            one.until_owed(2)
+            oven.resume()
+            result = one.wait("stop_result")
+        assert result["ok"], result
+        assert "gave_up" in one.names() and "backed_up" not in one.names(), one.names()
+        assert one.save(1, steps("AFTER", ("150", 90)))["ok"]  # The pairing is still right.
+
+
+def test_stop_before_a_job_starts(executable, directory):
+    """STOP pressed while the port thread has not yet taken up what was asked for."""
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        ask(oven, b"values")  # The simulated oven says "# boot" on first contact; have that over with.
+        with one.link.wake:  # The port thread cannot take a job meanwhile.
+            one.link.connect(oven.port, 115200)
+            one.link.stop()
+        assert one.wait("stop_result")["ok"], one.log  # The port is still opened, and STOP sent on it.
+        assert "connected" in one.names() and "dropped" not in one.names(), one.names()
+        one.wait("loaded")
+        with no_polling(one):
+            start = len(oven.received())
+            with one.link.wake:
+                one.link.backup()
+                one.link.tune()
+                one.link.stop()
+            assert [one.wait("dropped")["what"] for _ in range(2)] == ["Backing up", "Starting AUTO TUNE"]
+            assert one.wait("stop_result")["ok"]
+        sent = oven.received()[start:].split(b"\n")
+        assert b"tune" not in sent and b"about" not in sent and b"stop" in sent, sent
+
+
+def test_stop_during_a_transfer(directory):
+    """STOP with a backup half received; a queued AUTO TUNE must not be sent afterwards."""
+    with scripted_oven() as script, session(directory) as one:
+        one.link.connect(script.port, 115200)
+        script.serve(b"backup")  # The initial read.
+        script.write(fixtures.standard_reply(b"backup"))
+        one.wait("loaded")
+        one.link.backup()
+        script.serve(b"backup")
+        reply = fixtures.standard_reply(b"backup").splitlines(keepends=True)
+        script.write(b"".join(reply[:5]))
+        one.link.tune()
+        one.link.stop()
+        assert script.line() == FLUSH and script.line() == b"stop\n"  # Sent with the transfer unfinished.
+        script.write(b"".join(reply[5:]) + DAMAGED + b"# ok\n")
+        assert script.line() == FLUSH
+        script.write(DAMAGED)
+        assert script.line() == b"values\n"
+        script.write(VALUES + b"# ok\n")
+        assert one.wait("stop_result")["ok"]
+        script.serve(b"values")  # The next poll: a queued tune would have come before it.
+        script.write(VALUES + b"# ok\n")
+        assert b"tune\n" not in script.received, script.received
+        assert "backed_up" not in one.names()
+
+        # A STOP the oven does not confirm.
+        one.link.stop()
+        script.serve(b"values")
+        script.write(VALUES.replace(b"STANDBY", b"REFLOW") + b"# ok\n")
+        result = one.wait("stop_result")
+        assert not result["ok"] and "Check the oven" in result["message"], result
+        assert "STANDBY" in result["message"]
+
+
+def test_editing_and_restart(directory):
+    with scripted_oven() as script, session(directory) as one:
+        one.link.connect(script.port, 115200)
+        script.serve(b"backup")
+        script.write(fixtures.standard_reply(b"backup"))
+        one.wait("loaded")
+        for reply, words in ((b"# error: editing\n", "edited on the oven"),
+                             (b"# error: not saved\n", "did not save")):
+            one.link.save_slot(1, steps("X", ("150", 90)))
+            script.serve(b"import steps 1 150.0/90")
+            script.write(reply)
+            saved = one.wait("saved")
+            assert not saved["ok"] and words in saved["message"], saved
+
+        # The oven restarts with a command outstanding.
+        one.link.backup()
+        script.serve(b"about")
+        script.write(b"# boot\n")
+        assert one.wait("restarted")["what"] == "Backing up"
+        script.serve(b"backup")  # It reads the oven again by itself.
+        script.write(fixtures.standard_reply(b"backup"))
+        one.wait("loaded")
+
+
+def test_silent_oven(directory):
+    original = t962.REPLY_TIMEOUT
+    t962.REPLY_TIMEOUT = 1  # The product's own give-up, shortened; the test still waits for events.
+    try:
+        with scripted_oven() as script, session(directory) as one:
+            one.link.connect(script.port, 115200)
+            assert script.line() == FLUSH  # Never answered.
+            one.wait("silent")
+            assert one.link.oven.owed == 0  # Nothing from before is waited for.
+            assert script.line() == FLUSH
+            script.write(DAMAGED)
+            script.serve(b"backup")
+            script.write(fixtures.standard_reply(b"backup"))
+            one.wait("loaded")
+    finally:
+        t962.REPLY_TIMEOUT = original
+
+
+def test_tune(executable, directory):
+    directory = Path(directory)
+    with host_oven(executable, directory, plant=True) as oven, session(directory) as one:
+        one.connect(oven.port)
+        values = one.wait("values")["values"]
+        assert values["mode"] == "STANDBY" and values["left"] < 40 and values["right"] < 40, values
+
+        def minute():
+            oven.control(b"M")
+            return one.wait("values")["values"]
+
+        one.link.tune()
+        one.wait("tune_started")
+        assert minute()["mode"] == "TUNE"
+        one.link.stop()
+        assert one.wait("stop_result")["ok"]
+        for _ in range(12):  # Simulated minutes: a report would have come within 9.
+            assert minute()["mode"] == "STANDBY"
+        assert "tune_report" not in one.names()
+
+        # Cool to under 40 C again, then a whole tune to the firmware's own report.
+        fixtures.waiting[0] = "the simulated oven to cool under 40 C"
+        while True:
+            values = minute()
+            if values["left"] < 40 and values["right"] < 40:
+                break
+        one.link.tune()
+        one.wait("tune_started")
+        modes, report = [], None
+        while report is None:
+            oven.control(b"M")
+            name, details = one.next("values", "tune_report")
+            if name == "tune_report":
+                report = details
+            else:
+                modes.append(details["values"]["mode"])
+                assert len(modes) < 40, modes  # Simulated minutes, not real ones.
+        assert "TUNE" in modes and "STANDBY" in modes, modes
+        lines = report["lines"]
+        assert lines[0].startswith("# tune old model element ") and lines[-1].startswith("# tune saved, fit error ")
+        assert any(line.startswith("# tune cooling: ") for line in lines)
+        assert report["path"].parent == directory / "data"
+        kept = report["path"].read_text().splitlines()
+        assert kept[0] == "# T-962 V2 AUTO TUNE report" and kept[1].startswith("# firmware: v1.0 RC")
+        assert kept[3:] == lines
+        assert one.wait("values")["values"]["mode"] == "STANDBY"  # The report's "# ok" was not taken as ours.
+        # The oven now holds the constants the report names, and a backup carries them.
+        new = lines[1].split()
+        assert new[:3] == ["#", "tune", "new"]
+        assert files.parse_backup(one.backup()).model == " ".join(new[5::2]), lines[1]
+
+
+def test_port_busy(executable, directory):
+    with host_oven(executable, directory) as oven:
+        with raw(oven), session(directory) as one:
+            one.link.connect(oven.port, 115200)
+            details = one.wait("disconnected")
+            assert "in use by another program" in details["message"], details
+            refused = cli(oven.port, "cmd", "values")
+            assert refused.returncode == 2 and b"in use by another program" in refused.stderr, refused.stderr
+        with session(directory) as one:
+            one.connect(oven.port)  # Free again.
+            refused = cli(oven.port, "cmd", "values")
+            assert refused.returncode == 2 and b"in use" in refused.stderr, refused.stderr
+            one.disconnect()
+            assert cli(oven.port, "cmd", "values").returncode == 0
+
+
+def test_cable_pulled(executable, directory):
+    directory = Path(directory)
+    with session(directory) as one:
+        with host_oven(executable, directory) as oven:  # Pulled while idle.
+            one.connect(oven.port)
+            oven.unplug()
+            details = one.wait("disconnected")
+            assert details["lost"] and "was lost" in details["message"], details
+        with host_oven(executable, directory, "rx2") as oven:  # Pulled with a command waiting.
+            one.connect(oven.port)
+            with no_polling(one):
+                oven.pause()
+                one.link.backup()
+                one.until_owed(1)
+                oven.unplug()
+                assert one.wait("disconnected")["lost"]
+        with host_oven(executable, directory, "rx3") as oven:  # Pulled, then STOP.
+            one.connect(oven.port)
+            oven.unplug()
+            one.link.stop()
+            name, details = one.next("disconnected", "stop_result")
+            if name == "stop_result":
+                assert not details["ok"], details
+                assert one.wait("disconnected")["lost"]
+        with host_oven(executable, directory, "rx4") as oven:  # And it connects again.
+            one.connect(oven.port)
+            assert one.save(1, steps("BACK", ("150", 90)))["ok"]
+            one.disconnect()
+        one.link.connect("/dev/pts/999999", 115200)
+        assert "Cannot open" in one.wait("disconnected")["message"]
+
+
+# The shared serial code, on a wire that hands out exactly what the test says.
+
+class Wire:
+    in_waiting = 255
+
+    def __init__(self, *exchanges):
+        self.exchanges = deque(exchanges)
+
+    def write(self, data):
+        expected = self.exchanges.popleft()
+        assert data == expected, (data, expected)
+        return len(data)
+
+    def read(self, _size):
+        item = self.exchanges.popleft()
+        if callable(item):  # STOP pressed now.
+            item()
+            return b""
+        assert isinstance(item, bytes) and item.startswith((b"#", b"name", b"import", b"1.0")), item
+        return item
+
+
+def test_pairing_after_giving_up():
+    values = b"# left 25.0 right 25.0 actual 25.0 mode STANDBY stop none\n"
+    confirm = [FLUSH, DAMAGED, b"values\n", values + b"# ok\n"]
+    for before, after in (
+        # Given up before the flush was answered: two "damaged line" replies are coming.
+        ([FLUSH], [FLUSH + b"stop\n", DAMAGED, DAMAGED + b"# ok\n"]),
+        # Given up with the command sent: its reply comes first.
+        ([FLUSH, DAMAGED, b"backup\n"], [FLUSH + b"stop\n", b"name profile 1 A\n# ok\n", DAMAGED + b"# ok\n"]),
+    ):
+        event = threading.Event()
+        wire = Wire(*before, event.set, *after, *confirm)
+        oven = t962.Oven(wire)
+        oven.abort = event
+        try:
+            oven.command(b"backup")
+        except t962.Aborted:
+            pass
+        else:
+            raise AssertionError("the command was not given up")
+        event.clear()
+        assert oven.command(b"stop") == ([], b"# ok")
+        assert not wire.exchanges and oven.owed == 0
+
+
+def test_report_wherever_it_arrives():
+    report = [b"# tune old model\n", b"# tune new model\n", b"# tune saved, fit error 0.10 C\n"]
+    expected = [line.rstrip(b"\n") for line in report]
+    row = b"1.0,25.0,25.0,0.0,0.0,0,25.0,0,0,25.0,BAKE\n"
+    for exchanges in (
+        # While the flush is waited for.
+        [FLUSH, *report, b"# ok\n", DAMAGED, b"values\n", VALUES, b"# ok\n"],
+        # Between the flush's reply and the command's, with rows and events in among its lines.
+        [FLUSH, DAMAGED, b"values\n", report[0], row, b"# sides apart\n", report[1], report[2], b"# ok\n", VALUES,
+         b"# ok\n"],
+    ):
+        wire = Wire(*exchanges)
+        oven = t962.Oven(wire)
+        reply, end = oven.command(b"values")
+        assert (reply, end) == ([VALUES.rstrip(b"\n")], b"# ok"), (reply, end)
+        assert oven.reports == [expected] and not wire.exchanges
+    # The reply to the "tune" command itself is not a report.
+    wire = Wire(FLUSH, DAMAGED, b"tune\n", b"# tune\n", b"# ok\n")
+    oven = t962.Oven(wire)
+    assert oven.command(b"tune") == ([b"# tune"], b"# ok") and oven.reports == []
+    assert parse_values([VALUES.rstrip(b"\n")])["mode"] == "STANDBY"
+
+
+def test_a_timeout_forgets_what_was_owed():
+    now = [0]
+
+    def read(_size):
+        now[0] += t962.REPLY_TIMEOUT
+        return b""
+
+    wire = SimpleNamespace(in_waiting=0, write=len, read=read)
+    original = t962.time
+    t962.time = SimpleNamespace(monotonic=lambda: now[0])
+    try:
+        oven = t962.Oven(wire)
+        for _ in range(2):
+            try:
+                oven.command(b"values")
+            except t962.LinkTimeout as exc:
+                assert "serial flush" in str(exc)
+            else:
+                raise AssertionError("no timeout")
+            assert oven.owed == 0
+    finally:
+        t962.time = original
+
+
+def check_the_guard(directory):
+    """The guard stops an open before it happens. An ordinary file stands in for a forbidden device."""
+    import serial
+    stand_in = Path(directory) / "not-a-terminal"
+    stand_in.write_bytes(b"")
+    try:
+        serial.Serial(str(stand_in))
+    except serial_guard.RealPort:
+        return
+    raise AssertionError("the guard does not refuse a path outside /dev/pts/")
+
+
+def main():
+    try:
+        import serial  # noqa: F401
+    except ImportError:
+        print("SKIP window logic tests (pyserial is unavailable)")
+        return
+    serial_guard.install()
+    executable = Path(sys.argv[1]).resolve()
+    fixtures.watchdog(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
+    with tempfile.TemporaryDirectory(prefix="t962-gui-test-") as temporary:
+        root = Path(temporary)
+
+        def fresh(name):
+            path = root / name
+            shutil.rmtree(path, ignore_errors=True)
+            path.mkdir()
+            return path
+
+        check_the_guard(root)
+        test_pairing_after_giving_up()
+        test_report_wherever_it_arrives()
+        test_a_timeout_forgets_what_was_owed()
+        print("PASS replies stay paired after giving up and after a timeout; a tune report is taken wherever it comes", flush=True)
+        test_limits_match_the_firmware(executable, fresh("limits"))
+        print("PASS setting, model, profile and melting limits are the host firmware's", flush=True)
+        test_files(fresh("files"))
+        print("PASS text and CSV round trips and refusals", flush=True)
+        count = test_library(executable, fresh("library"))
+        print(f"PASS library parsing; {count} file(s) in tools/profiles accepted, saved and read back", flush=True)
+        test_read_edit_save(executable, fresh("save"))
+        print("PASS read, edit, save and read back for steps and curves; saved files work with t962.py send", flush=True)
+        test_backup_restore(executable, fresh("backup"))
+        print("PASS back up, change everything, restore, identical; only the chosen parts are written", flush=True)
+        test_restore_checks_the_whole_file(fresh("bad"))
+        print("PASS a bad backup file is refused whole", flush=True)
+        test_refusals_and_a_running_oven(executable, fresh("running"))
+        print("PASS a running oven: refusals in plain words, connect and close change nothing, STOP stops it", flush=True)
+        test_stop_while_a_reply_is_owed(executable, fresh("owed"))
+        test_stop_before_a_job_starts(executable, fresh("queued"))
+        test_stop_during_a_transfer(fresh("transfer"))
+        print("PASS STOP while waiting and during a transfer; queued work is dropped", flush=True)
+        test_editing_and_restart(fresh("editing"))
+        test_silent_oven(fresh("silent"))
+        print("PASS editing and not-saved refusals, oven restart, silent oven", flush=True)
+        test_tune(executable, fresh("tune"))
+        print("PASS AUTO TUNE stopped, then run to the firmware's report and kept in a file", flush=True)
+        test_port_busy(executable, fresh("busy"))
+        print("PASS a port in use is refused in plain words, both ways", flush=True)
+        test_cable_pulled(executable, fresh("pulled"))
+        print("PASS cable pulled idle, waiting and before STOP; connects again", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -35,12 +35,24 @@ class InputError(Exception):
     pass
 
 
+class PortBusy(InputError):
+    pass
+
+
 class LinkError(Exception):
+    pass
+
+
+class LinkTimeout(LinkError):
     pass
 
 
 class OvenError(Exception):
     pass
+
+
+class Aborted(Exception):
+    """The caller gave up a command that was waiting for the oven."""
 
 
 def line_text(raw):
@@ -114,11 +126,18 @@ def choose_port(requested, list_ports):
     return ports[0]
 
 
-def open_port(serial, device):
+def port_busy(exc):
+    """Whether opening failed because another program has the port."""
+    text = str(exc)
+    return any(sign in text for sign in ("exclusively lock", "Errno 16", "Access is denied"))
+
+
+def open_port(serial, device, baudrate=115200):
+    # Exclusive: two programs reading one port steal each other's bytes.
     port = serial.Serial(
-        port=None, baudrate=115200, bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE,
+        port=None, baudrate=baudrate, bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE,
         stopbits=serial.STOPBITS_ONE, timeout=0.2, write_timeout=5,
-        xonxoff=False, rtscts=False, dsrdtr=False,
+        xonxoff=False, rtscts=False, dsrdtr=False, exclusive=True,
     )
     port.dtr = False
     port.rts = False
@@ -126,6 +145,8 @@ def open_port(serial, device):
     try:
         port.open()
     except (OSError, ValueError) as exc:
+        if port_busy(exc):
+            raise PortBusy(f"cannot open serial port {device}: it is in use by another program") from exc
         raise InputError(f"cannot open serial port {device}: {exc}") from exc
     return port
 
@@ -135,9 +156,32 @@ class Oven:
         self.port = port
         self.pending = bytearray()
         self.line_send = None
+        self.abort = None    # A threading.Event: when set, a waiting command raises Aborted.
+        self.owed = 0        # Flushes sent whose "damaged line" reply has not been read.
+        self.report = []     # The lines of a tuning report being received.
+        self.reports = []    # Whole tuning reports, for a caller that wants them.
+
+    def forget(self):
+        """Nothing outstanding is coming any more: the link timed out or the oven restarted."""
+        self.owed = 0
+        self.report = []
+
+    def take_report(self, line):
+        """A finished tuning fit reports unasked: "# tune " lines, then an "# ok" of their own, at any time the oven
+        is not already replying. Returns True for a line that belongs to such a report."""
+        if line.startswith(b"# tune "):
+            self.report.append(line)
+            return True
+        if line == b"# ok" and self.report:
+            self.reports.append(self.report)
+            self.report = []
+            return True
+        return False
 
     def read_line(self, deadline=None):
         while deadline is None or time.monotonic() < deadline:
+            if self.abort is not None and self.abort.is_set():
+                raise Aborted("gave up waiting for the oven")
             end = self.pending.find(b"\n")
             if end >= 0:
                 raw = bytes(self.pending[:end + 1])
@@ -152,7 +196,7 @@ class Oven:
             self.pending.extend(chunk)
             if len(self.pending) > 4096 and b"\n" not in self.pending:
                 raise LinkError("overlong serial line")
-        raise LinkError("timed out waiting for an oven reply")
+        raise LinkTimeout("timed out waiting for an oven reply")
 
     def write(self, data):
         try:
@@ -165,6 +209,7 @@ class Oven:
     def command(self, command):
         stop = command == b"stop"
         self.write(b"\x18\nstop\n" if stop else b"\x18\n")
+        self.owed += 1
         try:
             reply, end = self._finish_command(command, stop)
             if stop:
@@ -182,10 +227,14 @@ class Oven:
     def _finish_command(self, command, command_sent):
         deadline = time.monotonic() + REPLY_TIMEOUT
         try:
-            while line_text(self.read_line(deadline)) != DAMAGED:
-                pass
+            # Each flush gets exactly one "damaged line". One given up earlier may still owe its own.
+            while self.owed:
+                line = line_text(self.read_line(deadline))
+                if not self.take_report(line) and line == DAMAGED:
+                    self.owed -= 1
         except LinkError as exc:
-            raise LinkError(f"serial flush: {exc}") from exc
+            self.forget()
+            raise type(exc)(f"serial flush: {exc}") from exc
 
         if not command_sent:
             self.line_send = "writing"
@@ -195,7 +244,13 @@ class Oven:
         reply = []
         eeprom = deque(maxlen=32)
         while True:
-            line = line_text(self.read_line(deadline))
+            try:
+                line = line_text(self.read_line(deadline))
+            except LinkError:
+                self.forget()
+                raise
+            if self.take_report(line):
+                continue
             if line == b"# ok" or (line.startswith(ERROR) and len(line) > len(ERROR)):
                 return reply + list(eeprom), line
             if line.startswith(b"# eeprom "):

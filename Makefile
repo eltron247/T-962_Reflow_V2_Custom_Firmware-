@@ -15,7 +15,7 @@ HOST_SOURCES = $(filter-out $(addprefix Src/,main.c stm32f1xx_it.c stm32f1xx_hal
 TESTS = $(patsubst tests/%.c,build/host/%,$(sort $(wildcard tests/test_*.c)))
 COMMIT_HEADER = build/generated/build_commit.h
 
-.PHONY: all freeze-check test screens clean FORCE
+.PHONY: all freeze-check test test-window screens clean FORCE
 all: build/fw.elf build/fw.bin
 	$(CROSS)size build/fw.elf
 freeze-check: build-freeze/fw-FREEZE-CHECK.elf build-freeze/fw-FREEZE-CHECK.bin
@@ -63,7 +63,7 @@ build/host/test_plan: private HOST_LDFLAGS += -Wl,--wrap=heat_model_plan
 build/host/%: tests/%.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall $(HOST_TEST_FLAGS) -Itests/host -IInc $< $(HOST_SOURCES) tests/host/hal_stub.c $(HOST_LDFLAGS) -lm -o $@
-build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/host/*.h)
+build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Itests/host -IInc $(filter %.c,$^) $(HOST_LDFLAGS) -lm -o $@
 # The image marker test reads both built images, so the tests need the Arm toolchain too.
@@ -72,11 +72,15 @@ build/host/oven: tests/host/oven.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildc
 test: $(TESTS) build/host/oven build/host/hold_log build/fw.bin build-freeze/fw-FREEZE-CHECK.bin
 	python3 tests/run_parallel.py \
 		'python3 tests/test_fit_heat_model.py build/host/hold_log' \
+		'python3 tests/test_t962_gui.py build/host/oven' \
 		$(TESTS) \
 		'python3 tests/check_lcd_font.py $(HOSTCC)' \
 		'python3 tests/test_builtin_count.py $(HOSTCC)' \
 		'python3 tests/test_image_marker.py STM32F103RBTX_FLASH.ld build/fw.bin build-freeze/fw-FREEZE-CHECK.bin' \
 		'python3 tests/test_t962.py build/host/oven'
+# Drives the window's real widgets on a virtual display. Needs tkinter, pyserial and xvfb-run.
+test-window: build/host/oven
+	xvfb-run -a -s "-screen 0 1280x800x24" python3 tests/test_t962_window.py build/host/oven
 # Pictures of the real LCD buffer, for judging the look. Not a test and not part of make test.
 build/host/screens: tests/host/screens.c $(HOST_SOURCES) tests/host/hal_stub.c $(wildcard Inc/*.h Src/*.h tests/*.h tests/host/*.h)
 	@mkdir -p $(@D)

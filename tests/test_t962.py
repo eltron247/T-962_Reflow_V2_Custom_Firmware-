@@ -17,7 +17,10 @@ import tty
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import serial_guard
+
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "t962.py"
+GUARD = Path(__file__).resolve().parent / "serial_guard.py"  # No test may open a real serial port.
 HEADER = b"Time,Temp0,Temp1,Temp2,Temp3,Set,Actual,Heat,Fan,ColdJ,Mode\n"
 FLUSH = b"\x18\n"
 DAMAGED = b"# error: damaged line\n"
@@ -43,7 +46,7 @@ def process(argv, **kwargs):
 
 
 def cli(port, *args):
-    return [sys.executable, str(SCRIPT), "--port", port, *map(str, args)]
+    return [sys.executable, str(GUARD), str(SCRIPT), "--port", port, *map(str, args)]
 
 
 def run(port, *args, code=0):
@@ -474,6 +477,7 @@ def test_port_and_ordering(serial):
             assert self.port == "fake"
             assert (self.baudrate, self.bytesize, self.parity, self.stopbits) == (115200, 8, "N", 1)
             assert not any((self.dtr, self.rts, self.xonxoff, self.rtscts, self.dsrdtr))
+            assert self.exclusive is True
 
     settings = SimpleNamespace(Serial=Probe, EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1)
     tool["open_port"](settings, "fake")
@@ -542,6 +546,7 @@ def main():
     except ImportError:
         print("SKIP serial end-to-end tests (pyserial is unavailable)")
         return
+    serial_guard.install()
     signal.signal(signal.SIGALRM, watchdog)
     signal.alarm(60)
     try:
