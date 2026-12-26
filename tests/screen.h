@@ -263,7 +263,15 @@ static inline bool setup_value(unsigned page, const char *value, bool inverted)
 /* UNIFIED OFFSET's value: its name leaves room for the small font only. */
 static inline bool setup_unified_value(unsigned page, const char *value, bool inverted)
 {
-    return small_text(106U - (4U * (unsigned)strlen(value) - 1U), 8U * page + 1U, value, inverted);
+    unsigned x = 106U - (4U * (unsigned)strlen(value) - 1U);
+    if (strlen(value) < 6U)
+        return small_text(x, 8U * page + 1U, value, inverted);
+    /* The longest gives up the minus sign's left column, which stays empty next to the name. */
+    uint8_t mask = inverted ? 0xffU : 0U;
+    for (unsigned col = 0U; col < 4U; ++col)
+        if ((((host_lcd[page][x + col] ^ mask) >> 1U) & 0x1fU) != (col == 1U || col == 2U ? 4U : 0U))
+            return false;
+    return small_text(x + 4U, 8U * page + 1U, value + 1, inverted);
 }
 
 /* From MAIN MENU with the cursor on SELECT PROFILE, to SETUP with this row selected. */

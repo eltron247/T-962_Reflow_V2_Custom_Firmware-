@@ -1934,7 +1934,12 @@ static void UI_DrawSetupPage(const app_status_t *status)
       {
         const char *difference = value;
         /* A column short of the other values, as a tune's name is: the C needs an edge of the selected row. */
-        LCD_Small((uint8_t)(UI_PLOT_RIGHT - LCD_SmallWidth(difference)), (uint8_t)(8U * row + 9U), difference, false);
+        uint8_t x = (uint8_t)(UI_PLOT_RIGHT - LCD_SmallWidth(difference));
+        LCD_Small(x, (uint8_t)(8U * row + 9U), difference, false);
+        /* Six characters, a negative value of two digits, reach the name's last column: the minus gives up its left
+         * one, so that the two stay apart. */
+        if (x < 6U * strlen(setting->label))
+          LCD_BufferClearPixel(g_ui.lcd_back, x, (uint8_t)(8U * row + 11U));
       }
       else
         UI_WriteValue((uint8_t)(row + 1U), value);
