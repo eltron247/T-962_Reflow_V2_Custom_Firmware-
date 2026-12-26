@@ -235,6 +235,8 @@ refusal, missing reply or link failure, and 2 for usage, file, port selection or
 
 Needs Python 3 with tkinter, and pyserial. Choose the port and press Connect; it never connects by itself.
 `--port` only fills in the port box. STOP stops the oven at any time; there is no button to start a reflow.
+One limit: on Windows and macOS the system's own file window takes all input, so STOP cannot be clicked while one
+is open. Close it first, or use the oven's buttons. On Linux STOP works with the file window open.
 
 - **Profile:** the eight custom slots and the five built-ins (read only). Read from and save to the oven (saving
   reads the slot back), edit steps or a curve with a live graph, open and save the same text files that
@@ -247,7 +249,8 @@ Needs Python 3 with tkinter, and pyserial. Choose the port and press Connect; it
   its report.
 
 Backups, tune reports and unsaved edits go in `~/t962/`, or the folder given with `--data`. Closing or
-disconnecting leaves a running oven running. Only one program can use the port: close any other one first.
+disconnecting leaves a running oven running. Only one program can use the port: close any other one first. On Linux
+Connect names a program that already has it open, as far as your user may see.
 Tested on Linux; macOS and Windows have not been tried.
 
 ### Serial run controls
@@ -314,7 +317,7 @@ Point CROSS at the toolchain's prefix:
 
     make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin
     make test                                     # host tests, no hardware needed
-    make test-window                              # the PC window on a virtual display (needs xvfb-run)
+    make test-window                              # the PC window on a virtual display (needs xvfb-run, xdotool)
     make screens SCREENS_DIR=<dir>                # PNGs of the oven's screen from the host build (needs PIL)
     make clean
 

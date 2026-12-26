@@ -78,7 +78,7 @@ test: $(TESTS) build/host/oven build/host/hold_log build/fw.bin build-freeze/fw-
 		'python3 tests/test_builtin_count.py $(HOSTCC)' \
 		'python3 tests/test_image_marker.py STM32F103RBTX_FLASH.ld build/fw.bin build-freeze/fw-FREEZE-CHECK.bin' \
 		'python3 tests/test_t962.py build/host/oven'
-# Drives the window's real widgets on a virtual display. Needs tkinter, pyserial and xvfb-run.
+# Drives the window's real widgets on a virtual display. Needs tkinter, pyserial, xvfb-run and xdotool.
 test-window: build/host/oven
 	xvfb-run -a -s "-screen 0 1280x800x24" python3 tests/test_t962_window.py build/host/oven
 # Pictures of the real LCD buffer, for judging the look. Not a test and not part of make test.

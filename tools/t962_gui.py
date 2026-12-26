@@ -18,6 +18,19 @@ HERE = Path(__file__).resolve().parent
 BAUDS = ("115200", "230400", "57600", "38400", "19200", "9600")
 UNDO_LIMIT = 100
 SAME_FILE = object()  # In an undo step: the change did not alter which file the slot's content belongs to.
+# A file chooser of Tk's own takes all input while it is open, and STOP must still work then.
+NO_GRAB = """
+rename ::tk::SetFocusGrab ::tk::t962SetFocusGrab
+proc ::tk::SetFocusGrab {grab {focus {}}} {::tk::t962SetFocusGrab $grab $focus; grab release $grab}
+"""
+GRAB_AGAIN = """
+rename ::tk::SetFocusGrab {}
+rename ::tk::t962SetFocusGrab ::tk::SetFocusGrab
+"""
+CHOOSER_OPEN = "a file window is open"
+# A tune holds both buttons. What to do about one ended at the oven is said once, beside Back up, to fit the column.
+TUNE_HOLDS = "Waiting for AUTO TUNE. If ended at the oven, press STOP."
+TUNE_HOLDS_TOO = "Waiting for AUTO TUNE."
 BACKING_UP = "Reading the oven\u2026"
 NO_BACKUP = "The backup was not finished; no file was written."
 TUNE_NEEDS = (
@@ -138,13 +151,19 @@ class App:
         self.tune_state = ""     # "", "asked", "running", "left", "stopped", "reported"
         self.tune_since = None
         self.busy = ""
+        self.cut_short = ""      # What a STOP or Disconnect left part done, to say with its result.
+        self.choosing = False    # A file chooser is open.
+        self.close_wanted = False
         self.messages = []
         self.closed = False
         self.seen = {}           # Event name -> how many have been handled.
 
         self.names = {}
         self.builtins = {}
-        self.slots = {n: {"working": None, "oven": None, "file": None} for n in range(1, files.SLOTS + 1)}
+        # "oven" is what the oven holds, None when that is not known; "last" is what it held before then. "file" is
+        # where Save writes without asking, "comments" the comment lines that go with the slot's content.
+        self.slots = {n: {"working": None, "oven": None, "last": None, "file": None, "comments": None}
+                      for n in range(1, files.SLOTS + 1)}
         self.current = ("slot", 1)
         self.undo = {}
         self.undo_mark = None
@@ -367,8 +386,8 @@ class App:
         line.pack(fill="x", pady=4)
         self.backup_button = ttk.Button(line, text="Back up now", command=self.back_up)
         self.backup_button.pack(side="left")
-        self.backup_reason = ttk.Label(line, foreground="#8a5300")
-        self.backup_reason.pack(side="left", padx=8)
+        self.backup_reason = wrapping(ttk.Label(line, foreground="#8a5300"))
+        self.backup_reason.pack(side="left", fill="x", expand=True, padx=8)
         self.backup_result = wrapping(ttk.Label(box, justify="left", text=f"Backups go to {self.data}"))
         self.backup_result.pack(fill="x")
 
@@ -422,9 +441,12 @@ class App:
         try:
             for number, slot in state["slots"].items():
                 entry = self.slots[int(number)]
-                for key in ("working", "oven"):
-                    entry[key] = slot[key] and files.Profile.from_dict(slot[key])
+                for key in ("working", "oven", "last"):
+                    data = slot.get(key) if key == "last" else slot[key]
+                    entry[key] = data and files.Profile.from_dict(data)
                 entry["file"] = slot.get("file")
+                kept = slot.get("comments")
+                entry["comments"] = None if kept is None else [str(line) for line in kept]
             self.builtins = {int(n): files.Profile.from_dict(p) for n, p in state.get("builtins", {}).items()}
             self.names = {int(n): name for n, name in state.get("names", {}).items()}
             kind, number = state.get("current", ["slot", 1])
@@ -454,8 +476,8 @@ class App:
         self.save_queued = False
         state = {
             "port": self.port.get(), "current": list(self.current),
-            "slots": {n: {"working": s["working"] and s["working"].to_dict(),
-                          "oven": s["oven"] and s["oven"].to_dict(), "file": s["file"]}
+            "slots": {n: {**{key: s[key] and s[key].to_dict() for key in ("working", "oven", "last")},
+                          "file": s["file"], "comments": s["comments"]}
                       for n, s in self.slots.items()},
             "builtins": {n: p.to_dict() for n, p in self.builtins.items()},
             "names": self.names,
@@ -468,6 +490,11 @@ class App:
 
     def close(self):
         if self.closed:
+            return
+        if self.choosing:
+            # The chooser must end first: cancel it, and an "overwrite?" question in front of it.
+            self.close_wanted = True
+            self.root.tk.eval('set ::tk::Priv(button) no; set ::tk::Priv(selectFilePath) ""')
             return
         self.closed = True
         self.write_state()
@@ -520,25 +547,28 @@ class App:
     def stop(self):
         if not (self.connected or self.connecting):
             return
-        if self.tune_state in ("asked", "running") or (self.values or {}).get("mode") == "TUNE":
+        if self.tune_holds() or (self.values or {}).get("mode") == "TUNE":
             self.tune_state = "stopped"
+        self.link.stop()  # First: nothing stands between the press and the wire.
         self.stop_pending = True
-        self.say("STOP sent. Waiting for the oven to confirm\u2026")
-        self.link.stop()
+        self.say("Sending STOP\u2026")
+        self.update_buttons()
         self.render_tune()
 
     # Events from the port thread
 
     def pump(self):
-        while not self.closed:
-            try:
-                event, details = self.events.get_nowait()
-            except queue.Empty:
-                break
-            getattr(self, f"on_{event}")(**details)
-            self.seen[event] = self.seen.get(event, 0) + 1
-        if not self.closed:
-            self.pump_id = self.root.after(30, self.pump)
+        try:
+            while not self.closed:
+                try:
+                    event, details = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                getattr(self, f"on_{event}")(**details)
+                self.seen[event] = self.seen.get(event, 0) + 1
+        finally:  # One event that raises must not be the last one handled.
+            if not self.closed:
+                self.pump_id = self.root.after(30, self.pump)
 
     def on_busy(self, what):
         self.busy = what
@@ -556,7 +586,7 @@ class App:
         if what == "Backing up":
             self.backup_result.configure(text=NO_BACKUP)
         elif what == "Restoring":
-            set_text(self.restore_result, "Nothing was sent: STOP or Disconnect came first.")
+            set_text(self.restore_result, "Nothing was sent: STOP, Disconnect or a lost link came first.")
         elif what == "Starting AUTO TUNE":
             self.tune_not_asked()
 
@@ -568,20 +598,19 @@ class App:
     def on_connected(self, device):
         self.connected, self.connecting, self.loaded = True, False, False
         self.values, self.silent, self.firmware, self.stop_unconfirmed = None, False, None, ""
+        self.cut_short = ""
         self.say(f"Opened {device}. Reading the oven\u2026")
         self.keep()
         self.render_status()
 
     def on_disconnected(self, message, lost):
         self.connected = self.connecting = self.loaded = False
-        self.values, self.silent, self.firmware, self.stop_unconfirmed = None, False, None, ""
-        if self.stop_pending:
-            self.stop_pending = False
-            message = f"STOP was not confirmed: check the oven. {message}"
-            lost = True
-        if self.tune_state in ("asked", "running", "left"):
+        self.values, self.silent, self.firmware = None, False, None  # A STOP that failed stays in the banner.
+        if self.tune_holds():
             self.tune_state = ""
             message += " A tune report sent while disconnected cannot be read back."
+        if self.cut_short:
+            message, self.cut_short = f"{message} {self.cut_short}", ""
         self.say(message, lost or "Disconnected" not in message)
         if lost:
             self.refresh_ports()
@@ -599,8 +628,9 @@ class App:
     def on_restarted(self, what):
         unfinished = what not in ("", "Reading the oven")  # Reading it starts again by itself.
         self.say("The oven restarted." + (f" \"{what}\" was not finished." if unfinished else ""), True)
-        if self.tune_state in ("asked", "running", "left"):
+        if self.tune_holds():
             self.tune_state = ""
+            self.update_buttons()
             self.render_tune()
 
     def on_error(self, message):
@@ -612,6 +642,8 @@ class App:
         self.values, self.silent = values, False
         if values["mode"] == "STANDBY":
             self.stop_unconfirmed = ""
+        if values["stop"] and self.tune_state in ("running", "left"):
+            self.tune_state = ""  # The oven stopped it: no report comes.
         if values["mode"] == "TUNE":
             if self.tune_state != "running" and not self.stop_pending:
                 self.tune_state, self.tune_since = "running", time.monotonic()
@@ -640,13 +672,13 @@ class App:
     def take_from_oven(self, slot, profile):
         """What the oven holds now. An edited copy is left alone."""
         entry = self.slots[slot]
-        working, before = entry["working"], entry["oven"]
-        entry["oven"] = profile.copy()
+        working, before = entry["working"], self.known(slot)
+        entry["oven"], entry["last"] = profile.copy(), None
         if working is None or files.same(working, before):
             if not files.same(working, profile):
                 if working is not None:
                     self.remember(("slot", slot), replaced=True)
-                entry["working"], entry["file"] = profile.copy(), None
+                entry["working"], entry["file"], entry["comments"] = profile.copy(), None, None
 
     def on_slots(self, slots):
         for slot, profile in slots.items():
@@ -666,18 +698,28 @@ class App:
         entry = self.slots[slot]
         if not files.same(entry["working"], profile):
             self.remember(("slot", slot), replaced=True)
-            entry["working"], entry["file"] = profile.copy(), None
-        entry["oven"] = profile.copy()
+            entry["working"], entry["file"], entry["comments"] = profile.copy(), None, None
+        entry["oven"], entry["last"] = profile.copy(), None
         self.keep()
         self.say(f"Read slot {slot} from the oven.")
         self.render()
 
     def on_saved(self, slot, ok, profile, message):
         if ok:
-            self.slots[slot]["oven"] = profile.copy()
+            self.slots[slot]["oven"], self.slots[slot]["last"] = profile.copy(), None
             self.names[len(files.BUILTIN_NAMES) + slot - 1] = profile.name
             self.keep()
         self.say(message, not ok)
+        self.render()
+
+    def on_cut_short(self, slots, message):
+        for slot in slots:  # What the oven holds there is not known now; the port thread reads it again.
+            entry = self.slots[slot]
+            if entry["oven"] is not None:
+                entry["last"], entry["oven"] = entry["oven"], None
+        self.cut_short = message
+        self.say(message, True)
+        self.keep()
         self.render()
 
     def on_backed_up(self, path, message):
@@ -695,7 +737,10 @@ class App:
     def on_stop_result(self, ok, message):
         self.stop_pending = False
         self.stop_unconfirmed = "" if ok else message
-        self.say(message, not ok)
+        if self.connected or ok:
+            self.say(f"{message} {self.cut_short}".rstrip(), not ok or bool(self.cut_short))
+        # Otherwise the banner says how STOP went, and the line below keeps why the connection ended.
+        self.cut_short = ""
         self.render_status()
 
     def on_tune_started(self):
@@ -704,11 +749,13 @@ class App:
         set_text(self.tune_report, "")
         self.show_line(self.tune_saved, "")
         self.say("AUTO TUNE started. Stay beside the oven.")
+        self.update_buttons()
         self.render_tune()
 
     def on_tune_refused(self, message):
         self.tune_state = ""
         self.say(message, True)
+        self.update_buttons()
         self.render_tune()
 
     def on_tune_report(self, lines, path, error):
@@ -717,6 +764,7 @@ class App:
         saved = f"Report kept in {path}" if path else f"Could not keep the report: {error}"
         self.show_line(self.tune_saved, saved)
         self.say(f"AUTO TUNE report received. {saved}", path is None)
+        self.update_buttons()
         self.render_tune()
 
     # Drawing what is known
@@ -773,8 +821,8 @@ class App:
             "left": "The oven no longer reports TUNE. If the run reached its end, the report comes after the fit, "
                     "with the heater off; stay connected. A tune ended early sends none, and a new tune now would "
                     "throw away a fit still under way.",
-            "stopped": "STOP was sent during the tune. A tune stopped while heating saves nothing and sends no "
-                       "report.",
+            "stopped": "STOP was pressed during the tune. A tune stopped while heating saves nothing and sends no "
+                       "report; a fit already under way still finishes and reports.",
         }.get(self.tune_state, "")
         self.show_line(self.tune_note, note)
 
@@ -783,9 +831,18 @@ class App:
         label.configure(text=text)
         label.grid() if text else label.grid_remove()
 
+    def known(self, slot):
+        """What the oven held in a slot when last seen."""
+        entry = self.slots[slot]
+        return entry["last"] if entry["oven"] is None else entry["oven"]
+
+    def tune_holds(self):
+        """A tune is asked for or under way and its report may still come."""
+        return self.tune_state in ("asked", "running", "left")
+
     def edited(self, slot):
         entry = self.slots[slot]
-        return entry["working"] is not None and not files.same(entry["working"], entry["oven"])
+        return entry["working"] is not None and not files.same(entry["working"], self.known(slot))
 
     def slot_name(self, slot):
         profile = self.slots[slot]["working"]
@@ -822,8 +879,8 @@ class App:
         self.table.selection_set(())
         self.render()
 
-    def profile(self):
-        kind, number = self.current
+    def profile(self, key=None):
+        kind, number = key or self.current
         return self.slots[number]["working"] if kind == "slot" else self.builtins.get(number)
 
     def writable(self):
@@ -1015,14 +1072,16 @@ class App:
         builtin = not self.writable()
         invalid = "there is no profile" if profile is None else \
             "fix the values marked below" if not builtin and files.problems(profile) else ""
+        chooser = CHOOSER_OPEN if self.choosing else ""
+        asks = builtin or not self.slots[self.current[1]]["file"]  # Save opens a chooser.
         reasons = {
             "read": offline,
             "save_oven": "built-ins cannot be written" if builtin else invalid or refused,
             "undo": "" if self.undo.get(self.current) else "nothing to undo",
-            "open": "built-ins are read only" if builtin else "",
-            "save": invalid,
-            "import": "built-ins are read only" if builtin else "",
-            "export": invalid,
+            "open": "built-ins are read only" if builtin else chooser,
+            "save": invalid or (chooser if asks else ""),
+            "import": "built-ins are read only" if builtin else chooser,
+            "export": invalid or chooser,
             "copy": "only for a built-in" if not builtin else "" if profile is not None else "read it first",
         }
         for key, button in self.tool.items():
@@ -1035,15 +1094,11 @@ class App:
         self.tool_reason.configure(text="   ".join(f"{', '.join(names)}: {reason}."
                                                    for reason, names in grouped.items()))
 
-        self.backup_button.state(["!disabled"] if live else ["disabled"])
-        self.backup_reason.configure(text="" if live else "Not connected.")
-        why = "Not connected." if not live else \
-            "Choose what to restore." if not any(v.get() for v in self.restore_parts.values()) else \
-            "The oven is running." if self.running() else \
-            "A stop is showing on the oven." if values.get("stop") else ""
+        why = "Not connected." if not live else TUNE_HOLDS if self.tune_holds() else ""
+        self.backup_button.state(["disabled"] if why else ["!disabled"])
+        self.backup_reason.configure(text=why)
+        why = self.restore_refusal() or ("A file window is open." if self.choosing else "")
         self.restore_button.state(["disabled"] if why else ["!disabled"])
-        if not why and self.tune_state in ("left", "running") and self.restore_parts["tuning"].get():
-            why = "A tune report is still awaited: restoring tuning now would discard that fit."
         self.restore_reason.configure(text=why)
 
         why = ""
@@ -1064,6 +1119,15 @@ class App:
         self.tune_button.state(["disabled"] if why else ["!disabled"])
         self.tune_reason.configure(text=why)
 
+    def restore_refusal(self):
+        """Why nothing can be restored now, or ""."""
+        values = self.values or {}
+        return "Not connected." if not self.connected else \
+            "Choose what to restore." if not any(v.get() for v in self.restore_parts.values()) else \
+            TUNE_HOLDS_TOO if self.tune_holds() else \
+            "The oven is running." if self.running() else \
+            "A stop is showing on the oven." if values.get("stop") else ""
+
     # Editing
 
     def remember(self, key=None, replaced=False):
@@ -1072,7 +1136,8 @@ class App:
         entry = self.slots[key[1]]
         profile = entry["working"]
         stack = self.undo.setdefault(key, [])
-        stack.append((None if profile is None else profile.copy(), entry["file"] if replaced else SAME_FILE))
+        origin = (entry["file"], entry["comments"]) if replaced else SAME_FILE
+        stack.append((None if profile is None else profile.copy(), origin))
         del stack[:-UNDO_LIMIT]
         self.undo_mark = None
 
@@ -1143,7 +1208,7 @@ class App:
         entry = self.slots[key[1]]
         entry["working"] = profile
         if not converted:
-            entry["file"] = None
+            entry["file"] = entry["comments"] = None
         self.keep()
         self.select(key)
 
@@ -1169,9 +1234,9 @@ class App:
         if not stack:
             return
         entry = self.slots[self.current[1]]
-        entry["working"], path = stack.pop()
-        if path is not SAME_FILE:
-            entry["file"] = path
+        entry["working"], origin = stack.pop()
+        if origin is not SAME_FILE:
+            entry["file"], entry["comments"] = origin
         self.undo_mark = None
         self.changed()
 
@@ -1196,10 +1261,25 @@ class App:
         self.say(f"Saving slot {self.current[1]}\u2026")
         self.link.save_slot(self.current[1], profile)
 
-    def load_from(self, path):
-        profile, note = files.load_file(path, self.current[1])
-        self.replace(profile)
-        return note
+    def choose(self, ask, **options):
+        """Ask for a file. The window stays usable meanwhile, for STOP; one chooser at a time."""
+        if self.choosing:
+            return ""
+        x11 = self.root.tk.call("tk", "windowingsystem") == "x11"  # Elsewhere the system's own chooser is used.
+        self.choosing = True
+        self.update_buttons()
+        if x11:
+            self.root.tk.eval(NO_GRAB)
+        try:
+            return ask(**options)
+        finally:
+            self.choosing = False
+            if x11:
+                self.root.tk.eval(GRAB_AGAIN)
+            if self.close_wanted:
+                self.close()
+            else:
+                self.update_buttons()
 
     def open_file(self):
         self.take_file("Open a profile", [("Profiles", "*.txt"), ("All files", "*")], keep_path=True)
@@ -1207,25 +1287,35 @@ class App:
     def import_file(self):
         self.take_file("Import a profile", [("CSV or profile", "*.csv *.txt"), ("All files", "*")], keep_path=False)
 
+    def in_library(self, path):
+        folders = (self.library_folder.resolve(), (HERE / "profiles").resolve())
+        return Path(path).resolve().parent in folders
+
     def take_file(self, title, kinds, keep_path):
-        path = self.ask_open(title=title, filetypes=kinds)
-        if not path:
+        slot = self.current[1]  # The slot chosen now, whatever is looked at while the chooser is open.
+        path = self.choose(self.ask_open, title=title, filetypes=kinds)
+        if not path or self.closed:
             return
-        slot = self.current[1]
         try:
-            note = self.load_from(path)
+            profile, note = files.load_file(path, slot)
+            # Save writes back only to a file that was opened and holds this profile alone, never over one that was
+            # imported or one of the library's.
+            opened = keep_path and Path(path).suffix.lower() != ".csv"
+            kept = files.kept_comments(path) if opened else None
         except (OSError, t962.InputError) as exc:
             self.say(f"Not loaded: {exc}", True)
             return
-        # Save writes back only to a file that was opened, never over one that was imported.
-        opened = keep_path and Path(path).suffix.lower() != ".csv"
-        self.slots[slot]["file"] = str(path) if opened else None
+        self.replace(profile, ("slot", slot))
+        entry = self.slots[slot]
+        entry["comments"] = kept
+        entry["file"] = str(path) if kept is not None and not self.in_library(path) else None
         self.keep()
+        self.update_buttons()
         self.say(f"Loaded {path} into slot {slot}. {note}".rstrip())
 
-    def write_profile(self, path):
+    def write_profile(self, path, key, kept=None):
         try:
-            files.write_file(path, files.export_text(path, self.profile()))
+            files.write_file(path, files.export_text(path, self.profile(key), kept))
         except (OSError, t962.InputError) as exc:
             self.say(f"Not written: {exc}", True)
             return False
@@ -1233,22 +1323,27 @@ class App:
         return True
 
     def save_file(self):
-        kind, number = self.current
+        key = kind, number = self.current
         path = self.slots[number]["file"] if kind == "slot" else None
         if not path:
-            path = self.ask_save(title="Save the profile", defaultextension=".txt",
-                                 initialfile=f"{self.profile().name.strip() or 'profile'}.txt",
-                                 filetypes=[("Profiles", "*.txt")])
-        if path and self.write_profile(path) and kind == "slot" and Path(path).suffix.lower() != ".csv":
+            path = self.choose(self.ask_save, title="Save the profile", defaultextension=".txt",
+                               initialfile=f"{self.profile().name.strip() or 'profile'}.txt",
+                               filetypes=[("Profiles", "*.txt")])
+        if not path or self.closed:
+            return
+        kept = self.slots[number]["comments"] if kind == "slot" else None
+        if self.write_profile(path, key, kept) and kind == "slot" and Path(path).suffix.lower() != ".csv":
             self.slots[number]["file"] = str(path)
             self.keep()
+            self.update_buttons()
 
     def export_file(self):
-        path = self.ask_save(title="Export the profile", defaultextension=".csv",
-                             initialfile=f"{self.profile().name.strip() or 'profile'}.csv",
-                             filetypes=[("CSV: seconds, C", "*.csv"), ("Profiles", "*.txt")])
-        if path:
-            self.write_profile(path)
+        key = self.current
+        path = self.choose(self.ask_save, title="Export the profile", defaultextension=".csv",
+                           initialfile=f"{self.profile().name.strip() or 'profile'}.csv",
+                           filetypes=[("CSV: seconds, C", "*.csv"), ("Profiles", "*.txt")])
+        if path and not self.closed:
+            self.write_profile(path, key)
 
     # Library
 
@@ -1307,9 +1402,14 @@ class App:
         self.link.backup()
 
     def restore_from_file(self):
-        path = self.ask_open(title="Restore a backup", initialdir=str(self.data),
-                             filetypes=[("Oven backups", "*.txt"), ("All files", "*")])
-        if not path:
+        path = self.choose(self.ask_open, title="Restore a backup", initialdir=str(self.data),
+                           filetypes=[("Oven backups", "*.txt"), ("All files", "*")])
+        if not path or self.closed:
+            return
+        why = self.restore_refusal()  # The oven may have changed while the chooser was open.
+        if why:
+            set_text(self.restore_result, f"Nothing was sent. {why}")
+            self.say(f"Nothing was sent. {why}", True)
             return
         try:
             backup = files.parse_backup(path)  # The whole file, before anything is sent.

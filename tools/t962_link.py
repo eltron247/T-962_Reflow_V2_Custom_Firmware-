@@ -1,9 +1,12 @@
 """The one thread that owns the serial port for the T-962 V2 window. No Tk: it reports through a callback."""
 
 from collections import deque
+from contextlib import suppress
 from datetime import datetime
+import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 
@@ -12,6 +15,9 @@ import t962_files as files
 
 POLL_SECONDS = 1.0  # How often the temperatures are asked for while nothing else is going on.
 OPENING = "Opening the port"
+DISCONNECTING = "Disconnecting"
+STOPPING = "Stopping"
+STOP_BYTES = b"\x18\nstop\n"  # What t962.Oven.command(b"stop") writes first.
 
 
 class OvenRestarted(t962.LinkError):
@@ -21,17 +27,27 @@ class OvenRestarted(t962.LinkError):
 class GuiOven(t962.Oven):
     """t962.Oven with what a long-lived connection needs: what arrived unasked, and the oven restarting."""
 
+    def __init__(self, port):
+        super().__init__(port)
+        self.booted = False        # A restart was found just before a STOP, which went out all the same.
+        self.stop_written = False  # The STOP line has left this program.
+        self.confirmed = 0         # Commands the oven has answered "# ok" since this was last set.
+
     def drain(self):
-        """Take in what has already arrived, without waiting, before a command is sent. Old replies go by, a tuning
-        report is kept, and a restart means nothing from before is still coming."""
+        """Take in what has already arrived, without waiting, before a command is sent. Old replies go by and a
+        tuning report is kept. Returns whether the oven restarted: then nothing from before is still coming."""
+        failed = None
         try:
-            while self.port.in_waiting:
-                chunk = self.port.read(min(self.port.in_waiting, 4096))
+            waiting = self.port.in_waiting  # Only what is there now: a port that never falls quiet holds nothing up.
+            while waiting > 0:
+                chunk = self.port.read(min(waiting, 4096))
                 if not chunk:
                     break
                 self.pending.extend(chunk)
+                waiting -= len(chunk)
         except OSError as exc:
-            raise t962.LinkError(f"serial link: {exc}") from exc
+            failed = exc  # What was read before it still counts.
+        booted = False
         while True:
             end = self.pending.find(b"\n")
             if end < 0:
@@ -40,10 +56,14 @@ class GuiOven(t962.Oven):
             del self.pending[:end + 1]
             if line == b"# boot":
                 self.forget()
+                booted = True
             elif not self.take_report(line) and line == t962.DAMAGED and self.owed:
                 self.owed -= 1
         if len(self.pending) > 4096:
             self.pending.clear()
+        if failed is not None:
+            raise t962.LinkError(f"serial link: {failed}") from failed
+        return booted
 
     def read_line(self, deadline=None):
         raw = super().read_line(deadline)
@@ -52,9 +72,50 @@ class GuiOven(t962.Oven):
             raise OvenRestarted("the oven restarted")
         return raw
 
+    def write(self, data):
+        super().write(data)
+        if data == STOP_BYTES:
+            self.stop_written = True
+
     def command(self, command):
-        self.drain()
-        return super().command(command)
+        if command == b"stop":
+            # Nothing may stand between STOP and the wire. A dead port shows when the write fails.
+            with suppress(Exception):
+                self.booted = self.drain() or self.booted
+        elif self.drain():
+            raise OvenRestarted("the oven restarted")
+        reply, end = super().command(command)
+        if end == b"# ok":
+            self.confirmed += 1
+        return reply, end
+
+
+def port_holder(device):
+    """(name, PID) of another program that has this serial port open, or None. A serial monitor that takes no lock
+    would otherwise share the port and eat the oven's replies. Linux only, and only programs whose open files this
+    user may see. The port itself is not opened to find out."""
+    if not sys.platform.startswith("linux"):
+        return None
+    target = os.path.realpath(device)
+    for process in Path("/proc").iterdir():
+        if not process.name.isdigit() or int(process.name) == os.getpid():
+            continue
+        try:
+            links = list((process / "fd").iterdir())
+        except OSError:
+            continue  # Another user's, or gone by now.
+        for link in links:
+            try:
+                if os.readlink(link) != target:
+                    continue
+            except OSError:
+                continue
+            try:
+                name = (process / "comm").read_text(errors="replace").strip()
+            except OSError:
+                name = "another program"
+            return name, int(process.name)
+    return None
 
 
 def parse_values(reply):
@@ -98,6 +159,7 @@ class Link:
         self.device = None
         self.firmware = "unknown"
         self.need_load = False
+        self.reread = set()  # Slots whose contents in the oven are not known since a save or restore was cut short.
         self.silent = False
         self.next_poll = 0.0
         self.thread = threading.Thread(target=self._run, name="oven-port", daemon=True)
@@ -126,7 +188,7 @@ class Link:
     def disconnect(self):
         with self.wake:
             self._drop_waiting()
-            self.jobs.append((self._disconnect, "Disconnecting"))
+            self.jobs.append((self._disconnect, DISCONNECTING))
             self.abort.set()
             self.wake.notify()
 
@@ -159,7 +221,8 @@ class Link:
         self._submit(self._tune, "Starting AUTO TUNE")
 
     def close(self):
-        """Give up whatever is under way and close the port. Nothing is sent to the oven."""
+        """Give up whatever is under way and close the port. Nothing is sent to the oven, except a STOP already asked
+        for and not yet written."""
         with self.wake:
             self.quitting = True
             self.abort.set()
@@ -177,7 +240,7 @@ class Link:
                 if self.stop_wanted and (self.oven is not None or not self.jobs):  # The port is opened first.
                     self.stop_wanted = False
                     self.abort.clear()
-                    return self._stop, "Stopping"
+                    return self._stop, STOPPING
                 if self.jobs:
                     self.abort.clear()
                     return self.jobs.popleft()
@@ -194,6 +257,9 @@ class Link:
             if task is None:
                 break
             job, what = task
+            if self.oven is None and what not in (OPENING, DISCONNECTING, STOPPING):
+                self.emit("dropped", what=what)  # Asked for before the window learnt that the connection had ended.
+                continue
             if what:
                 self.emit("busy", what=what)
             try:
@@ -216,9 +282,23 @@ class Link:
             self._reports()
             if what:
                 self.emit("idle")
+        self._last_stop()
         self._close_port()
 
+    def _last_stop(self):
+        """The window is closing with a STOP still to be written: write it, and wait for no reply."""
+        if not self.stop_wanted:
+            return
+        if self.oven is None:
+            for job, what in self.jobs:
+                if what == OPENING:
+                    job()  # Pressed while the port was being opened.
+        if self.oven is not None:
+            with suppress(Exception):
+                self.oven.write(STOP_BYTES)
+
     def _close_port(self):
+        self._reports()  # One already read is kept, whatever happened to the link since.
         if self.oven is not None:
             try:
                 self.oven.port.close()
@@ -228,6 +308,8 @@ class Link:
 
     def _drop(self, message):
         self._close_port()
+        with self.wake:
+            self._drop_waiting(keep=(OPENING,))  # They have no port to go to.
         self.emit("disconnected", message=message, lost=True)
 
     def _link_failed(self, exc):
@@ -242,6 +324,11 @@ class Link:
 
     def _connect(self, device, baudrate):
         self._close_port()
+        holder = port_holder(device)
+        if holder is not None:
+            self.emit("disconnected", lost=False, message=f"{device} is open in {holder[0]} (PID {holder[1]}). "
+                      "Close that program, then press Connect.")
+            return
         try:
             port = t962.open_port(self.serial, device, baudrate)
         except t962.PortBusy:
@@ -256,6 +343,7 @@ class Link:
         self.device = device
         self.firmware = "unknown"
         self.need_load = True
+        self.reread.clear()
         self.silent = False
         self.next_poll = 0.0
         self.emit("connected", device=device)
@@ -279,6 +367,10 @@ class Link:
     def _poll(self):
         try:
             self._values()
+            if self.reread:
+                slots = self._slots()
+                self.emit("slots", slots={slot: slots[slot] for slot in sorted(self.reread)})
+                self.reread.clear()
         finally:
             self.next_poll = time.monotonic() + POLL_SECONDS
 
@@ -306,19 +398,39 @@ class Link:
         return path
 
     def _stop(self):
-        if self.oven is None:
+        oven = self.oven
+        if oven is None:
+            self.emit("stop_result", ok=False,
+                      message="STOP could not be sent: there is no connection to the oven. Check the oven.")
             return
+        oven.stop_written = oven.booted = False
         try:
-            self.oven.command(b"stop")
-        except (t962.OvenError, t962.LinkError) as exc:
-            self.emit("stop_result", ok=False, message=f"STOP was sent but the oven did not confirm that it "
-                      f"stopped. Check the oven. ({t962_reason(exc.__cause__ or exc)})")
+            oven.command(b"stop")
+        except Exception as exc:
             link = caused_by_link(exc)
+            restarted = self._note_restart(oven.booted or isinstance(link, OvenRestarted))
+            how = ("STOP sent, not confirmed: the oven did not confirm that it stopped." if oven.stop_written else
+                   "STOP could not be sent.")
+            self.emit("stop_result", ok=False,
+                      message=f"{how} Check the oven. ({t962_reason(exc.__cause__ or exc)}){restarted}")
+            if not isinstance(exc, (t962.OvenError, t962.LinkError)):
+                raise
             if link is not None and not isinstance(link, (t962.LinkTimeout, OvenRestarted)):
                 self._link_failed(link)
         else:
-            self.emit("stop_result", ok=True, message="STOP sent. The oven reports STANDBY.")
-        self.next_poll = 0.0
+            restarted = self._note_restart(oven.booted)
+            self.emit("stop_result", ok=True, message=f"STOP sent. The oven reports STANDBY.{restarted}")
+        if not self.need_load:
+            self.next_poll = 0.0
+
+    def _note_restart(self, restarted):
+        """A restart found while STOP was being sent: handled as any other. Returns what to add to STOP's result."""
+        if not restarted:
+            return ""
+        self.need_load = True
+        self.next_poll = time.monotonic() + POLL_SECONDS
+        self.emit("restarted", what="")
+        return " The oven had restarted."
 
     def _about(self):
         for line in self._ask(b"about"):
@@ -356,6 +468,7 @@ class Link:
             self.need_load = "damaged line" in str(exc)
             raise
         self.need_load = False
+        self.reread.clear()
         self.next_poll = time.monotonic() + POLL_SECONDS
         self.emit("loaded")
 
@@ -368,13 +481,33 @@ class Link:
         except t962.InputError as exc:
             self.emit("saved", slot=slot, ok=False, profile=profile, message=f"Slot {slot}: nothing was sent. {exc}")
             return
+        self.oven.confirmed = 0
         try:
             t962.apply_profiles(self.oven, f"slot {slot}", list(enumerate(lines, 1)))
+        except t962.Aborted:  # STOP or Disconnect.
+            done, maybe = self.oven.confirmed, self.oven.line_send is not None
+            if done >= len(lines):
+                what = "The values and the name were written; reading them back did not finish."
+            elif done:
+                what = ("The values were written; the name may have been written; read the slot to check." if maybe
+                        else "The values were written, the name was not.")
+            else:
+                what = ("The values may have been written; read the slot to check." if maybe
+                        else "Nothing was written.")
+            self._cut_short([slot] if done or maybe else [], f"Slot {slot}: the save was cut short. {what}")
+            raise
         except t962.OvenError as exc:
             text = str(exc)
             done = re.search(r"\(([0-9]+) already applied\)", text)
             if done:
-                part = "Nothing was written" if done.group(1) == "0" else "The values were written, the name was not"
+                # Without a reply to a line that left here, the oven may well have taken it.
+                unanswered = caused_by_link(exc) is not None and self.oven.line_send is not None
+                if done.group(1) == "0":
+                    part = "The values may have been written; read the slot to check" if unanswered \
+                        else "Nothing was written"
+                else:
+                    part = "The values were written; the name may have been written; read the slot to check" \
+                        if unanswered else "The values were written, the name was not"
                 message = f"{part}: {t962_reason(exc)}."
             elif "not verified" in text:
                 message = f"Written, but reading it back failed: {t962_reason(exc)}."
@@ -387,6 +520,11 @@ class Link:
         else:
             self.emit("saved", slot=slot, ok=True, profile=profile,
                       message=f"Slot {slot} saved to the oven and read back.")
+
+    def _cut_short(self, slots, message):
+        """A save or restore stopped part way: say what is known, and read the touched slots again when idle."""
+        self.reread.update(slots)
+        self.emit("cut_short", slots=slots, message=message)
 
     def _backup(self):
         self._about()
@@ -407,6 +545,7 @@ class Link:
         try:
             for what, command in commands:
                 self.emit("progress", text=f"Restoring {len(written) + 1} of {len(commands)}: {what}")
+                self.oven.line_send = None
                 self._ask(command)
                 written.append(what)
             settings = files.parse_settings(self._ask(b"list settings"))
@@ -414,16 +553,30 @@ class Link:
             reply = t962.read_profiles(self.oven)
         except (t962.OvenError, t962.LinkError, t962.Aborted) as exc:
             count = f"{len(written)} of {len(commands)} written"
-            if len(written) == len(commands):
-                message = f"All {count}, but reading back did not finish"
-            elif isinstance(exc, t962.OvenError):
-                message = f"Refused at {commands[len(written)][0]} ({count})"
+            maybe = len(written) < len(commands) and self.oven.line_send is not None  # Left here, not answered.
+            if isinstance(exc, t962.Aborted):
+                if len(written) == len(commands):
+                    message = f"Restore cut short: all {count}, but reading back did not finish."
+                else:
+                    also = f"; {commands[len(written)][0]} may have been written" if maybe else ""
+                    message = f"Restore cut short: {count} and confirmed{also}; the rest was not sent."
             else:
-                message = f"Stopped at {commands[len(written)][0]} ({count}; that one may or may not have arrived)"
-            why = "given up" if isinstance(exc, t962.Aborted) else t962_reason(exc)
-            self.emit("restored", ok=False, written=written, message=f"{message}: {why}.")
+                if len(written) == len(commands):
+                    message = f"All {count}, but reading back did not finish"
+                elif isinstance(exc, t962.OvenError):
+                    message = f"Refused at {commands[len(written)][0]} ({count})"
+                else:
+                    also = "; that one may have been written" if maybe else ""
+                    message = f"Stopped at {commands[len(written)][0]} ({count}{also})"
+                message = f"{message}: {t962_reason(exc)}."
+            self.emit("restored", ok=False, written=written, message=message)
             if isinstance(exc, t962.OvenError):
                 return
+            if isinstance(exc, t962.Aborted):
+                sent = commands[:len(written) + maybe]
+                slots = sorted({int(t962.profile_line(command).group(2)) for _, command in sent
+                                if t962.profile_line(command)})
+                self._cut_short(slots, message)
             raise
         wrong = files.restore_differences(backup, tuning, other, profiles, settings, model, reply)
         parts = [name for name, chosen in (("tuning", tuning), ("other settings", other), ("profiles", profiles))
@@ -431,8 +584,8 @@ class Link:
         message = f"Restored {', '.join(parts)}: {len(written)} values written. "
         message += f"Read back: {'; '.join(wrong)}." if wrong else "Read back: all match the file."
         self.emit("restored", ok=not wrong, written=written, message=message)
+        self.emit("slots", slots=files.from_backup(reply))  # Already read: STOP cannot come between.
         self._names()
-        self.emit("slots", slots=files.from_backup(reply))
 
     def _tune(self):
         reply, end = self.oven.command(b"tune")

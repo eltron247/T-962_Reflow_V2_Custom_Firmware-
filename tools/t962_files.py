@@ -8,9 +8,11 @@ import copy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal
+import os
 from pathlib import Path
 import re
-import tempfile
+import secrets
+import stat
 from typing import Optional
 
 import t962
@@ -244,25 +246,34 @@ def melting_line(profile, builtin=None):
 # Files
 
 def write_file(path, text):
-    """Replace a file whole, or leave it as it was."""
+    """Replace a file whole, or leave it as it was. A file that was there keeps its permissions; a new one gets the
+    usual ones for this user."""
     destination = Path(path)
-    temporary = None
+    temporary = destination.parent / f".t962-{secrets.token_hex(8)}.tmp"
+    created = False
     try:
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as target:
-            temporary = Path(target.name)
-            target.write(text.encode("utf-8"))
+        # Made with 0666 less the umask, as any new file is: tempfile's private 0600 would stay on the result.
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+        created = True
+        with os.fdopen(descriptor, "wb") as target:
+            target.write(text.encode("utf-8", errors="surrogateescape"))
+        with suppress(FileNotFoundError):
+            os.chmod(temporary, stat.S_IMODE(os.stat(destination).st_mode))
         temporary.replace(destination)
     finally:
-        if temporary is not None:
+        if created:
             with suppress(FileNotFoundError):
                 temporary.unlink()
+
+
+KEY_VALUE = re.compile(r"\s*#\s*([A-Za-z ]+?)\s*:\s*(.*?)\s*")
 
 
 def comments(path):
     """The "# key: value" lines of a file."""
     found = []
     for line in Path(path).read_bytes().decode("utf-8-sig", errors="replace").splitlines():
-        match = re.fullmatch(r"\s*#\s*([A-Za-z ]+?)\s*:\s*(.*?)\s*", line)
+        match = KEY_VALUE.fullmatch(line)
         if match:
             found.append((match.group(1).lower(), match.group(2)))
     return found
@@ -279,15 +290,36 @@ def _name_from(text):
     return plain or "IMPORTED"
 
 
-def to_text(profile):
-    """The format `t962.py send` takes."""
+def holds_one(commands):
+    """Whether a profile file's lines are one profile and no more: at most one import and one name."""
+    return len(commands) <= 2 and sum(line.startswith(b"import ") for _, line in commands) == 1
+
+
+def kept_comments(path):
+    """The comment lines of a file that holds one profile, to be written back with it. None for a file that holds
+    more: saving one profile over it would lose the others."""
+    if not holds_one(t962.read_profile_file(path, None)):
+        return None
+    text = Path(path).read_bytes().decode("utf-8-sig", errors="surrogateescape")  # Any bytes go back as they were.
+    return [line for line in re.split("\r\n|\r|\n", text) if line.lstrip(" \t").startswith("#")]
+
+
+def to_text(profile, kept=None):
+    """The format `t962.py send` takes. `kept` are the comment lines of the file it came from."""
     found = problems(profile)
     if found:
         raise t962.InputError(found[0])
-    head = "# T-962 V2 profile\n"
+    head = ["# T-962 V2 profile"] if kept is None else list(kept)
     if profile.melting is not None:
-        head += f"# melting: {profile.melting}\n"
-    return head + "".join(line.decode("ascii") + "\n" for line in serial_lines(profile, 1))
+        line = f"# melting: {profile.melting}"
+        matches = [KEY_VALUE.fullmatch(old) for old in head]
+        here = [n for n, match in enumerate(matches) if match and match.group(1).lower() == "melting"]
+        for number in here:
+            head[number] = line
+        if not here:
+            head.append(line)
+    return "".join(f"{line}\n" for line in head) + "".join(
+        line.decode("ascii") + "\n" for line in serial_lines(profile, 1))
 
 
 def load_text(path, slot=None):
@@ -410,8 +442,8 @@ def load_file(path, slot=None):
     return load_csv(path) if Path(path).suffix.lower() == ".csv" else load_text(path, slot)
 
 
-def export_text(path, profile):
-    return to_csv(profile) if Path(path).suffix.lower() == ".csv" else to_text(profile)
+def export_text(path, profile, kept=None):
+    return to_csv(profile) if Path(path).suffix.lower() == ".csv" else to_text(profile, kept)
 
 
 # The library
@@ -448,9 +480,7 @@ def library_entry(path):
                 entry.status = value
             elif key == "note":
                 entry.notes.append(value)
-        commands = t962.read_profile_file(path, None)
-        imports = sum(line.startswith(b"import ") for _, line in commands)
-        if imports != 1 or len(commands) > 2:
+        if not holds_one(t962.read_profile_file(path, None)):
             raise t962.InputError(f"{path}: wants one import line and one name line")
         entry.profile = load_text(path)[0]
     except (OSError, t962.InputError) as exc:

@@ -8,9 +8,12 @@ Usage: test_t962_gui.py build/host/oven"""
 from collections import deque
 from contextlib import contextmanager
 from decimal import Decimal
+import os
 from pathlib import Path
 import queue
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -36,7 +39,12 @@ class Session:
         import serial
         self.events = queue.Queue()
         self.log = []
-        self.link = Link(lambda event, **details: self.events.put((event, details)), serial, data)
+        self.hook = lambda name: None  # Runs on the thread that reports, before it goes on.
+        self.link = Link(self._emit, serial, data)
+
+    def _emit(self, event, **details):
+        self.events.put((event, details))
+        self.hook(event)
 
     def next(self, *names):
         """The next event with one of these names; the others are only logged."""
@@ -156,6 +164,36 @@ def lowest_settings():
 
 def numbered_slots():
     return [line for n in range(1, 9) for line in (b"import steps %d 150.0/90" % n, b"name profile %d S%d" % (n, n))]
+
+
+@contextmanager
+def scripted_session(directory):
+    """A connected Link on a scripted wire, asking for nothing the test did not ask for."""
+    original = t962_link.POLL_SECONDS
+    t962_link.POLL_SECONDS = 3600
+    try:
+        with scripted_oven() as script, session(directory) as one:
+            one.link.connect(script.port, 115200)
+            script.serve(b"backup")
+            script.write(fixtures.standard_reply(b"backup"))
+            one.wait("loaded")
+            yield script, one
+    finally:
+        t962_link.POLL_SECONDS = original
+
+
+def confirm_stop(script):
+    """The oven's side of the question that follows a STOP: the flush, then "values"."""
+    assert script.line() == FLUSH
+    script.write(DAMAGED)
+    assert script.line() == b"values\n"
+    script.write(VALUES + b"# ok\n")
+
+
+def until(predicate, what):
+    fixtures.waiting[0] = what
+    while not predicate():
+        time.sleep(0.001)
 
 
 # The firmware's limits, held to the firmware itself.
@@ -589,7 +627,7 @@ def test_stop_during_a_transfer(directory):
         script.write(VALUES.replace(b"STANDBY", b"REFLOW") + b"# ok\n")
         result = one.wait("stop_result")
         assert not result["ok"] and "Check the oven" in result["message"], result
-        assert "STANDBY" in result["message"]
+        assert "sent, not confirmed" in result["message"] and "STANDBY" in result["message"], result
 
 
 def test_editing_and_restart(directory):
@@ -616,22 +654,43 @@ def test_editing_and_restart(directory):
         one.wait("loaded")
 
 
-def test_silent_oven(directory):
-    original = t962.REPLY_TIMEOUT
-    t962.REPLY_TIMEOUT = 1  # The product's own give-up, shortened; the test still waits for events.
+@contextmanager
+def reply_limit_on_request(one):
+    """The oven's time to answer runs out when the test says so, not by the clock: until then it never does, and the
+    saying is taken back on the port thread itself, before it asks again."""
+    expired, owed, now = threading.Event(), [], [0.0]
+
+    def monotonic():
+        if expired.is_set():
+            now[0] += t962.REPLY_TIMEOUT
+        return now[0]
+
+    def hook(name):
+        if name == "silent":
+            expired.clear()
+            owed.append(one.link.oven.owed)
+
+    original = t962.time
+    t962.time = SimpleNamespace(monotonic=monotonic)
+    one.hook = hook
     try:
-        with scripted_oven() as script, session(directory) as one:
-            one.link.connect(script.port, 115200)
-            assert script.line() == FLUSH  # Never answered.
-            one.wait("silent")
-            assert one.link.oven.owed == 0  # Nothing from before is waited for.
-            assert script.line() == FLUSH
-            script.write(DAMAGED)
-            script.serve(b"backup")
-            script.write(fixtures.standard_reply(b"backup"))
-            one.wait("loaded")
+        yield expired, owed
     finally:
-        t962.REPLY_TIMEOUT = original
+        t962.time = original
+
+
+def test_silent_oven(directory):
+    with scripted_oven() as script, session(directory) as one, reply_limit_on_request(one) as (expired, owed):
+        one.link.connect(script.port, 115200)
+        assert script.line() == FLUSH  # Never answered.
+        expired.set()
+        one.wait("silent")
+        assert owed == [0]  # Nothing from before is waited for.
+        assert script.line() == FLUSH
+        script.write(DAMAGED)
+        script.serve(b"backup")
+        script.write(fixtures.standard_reply(b"backup"))
+        one.wait("loaded")
 
 
 def test_tune(executable, directory):
@@ -732,6 +791,310 @@ def test_cable_pulled(executable, directory):
             one.disconnect()
         one.link.connect("/dev/pts/999999", 115200)
         assert "Cannot open" in one.wait("disconnected")["message"]
+
+
+def test_new_files_are_not_private(directory):
+    directory = Path(directory)
+    old = os.umask(0o022)
+    try:
+        path = directory / "profile.txt"
+        files.write_file(path, "first\n")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644, oct(path.stat().st_mode)
+        path.chmod(0o640)
+        files.write_file(path, "second\n")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640 and path.read_text() == "second\n"
+        assert list(directory.iterdir()) == [path]  # Nothing is left beside it.
+    finally:
+        os.umask(old)
+
+
+def test_comments_go_back_with_one_profile(directory):
+    directory = Path(directory)
+    path = directory / "mine.txt"
+    path.write_bytes(b"# title: Mine\n# source: a sheet, \xb0C\n#melting : 217\n  # note: keep me\n"
+                     b"import steps 1 150/90,215/30\nname profile 1 MINE\n")
+    kept = files.kept_comments(path)
+    profile, _ = files.load_file(path)
+    profile.melting = 183
+    files.write_file(path, files.export_text(path, profile, kept))
+    assert path.read_bytes().splitlines() == [
+        b"# title: Mine", b"# source: a sheet, \xb0C", b"# melting: 183", b"  # note: keep me",
+        b"import steps 1 150.0/90,215.0/30", b"name profile 1 MINE"]
+    for text in ("import steps 1 150/90\nimport steps 2 150/90\n",
+                 "import steps 1 150/90\nname profile 1 A\nname profile 2 B\n"):
+        path.write_text(text)
+        assert files.kept_comments(path) is None, text  # Saving one profile over it would lose the rest.
+
+
+def test_save_without_a_reply(directory):
+    """A line that left here and got no reply may have been taken; one that never left was not."""
+    for case, (answered, last, words) in enumerate((
+        (0, FLUSH, "Nothing was written"),
+        (0, b"import steps 1 150.0/90\n", "The values may have been written; read the slot to check"),
+        (1, b"name profile 1 NEW\n",
+         "The values were written; the name may have been written; read the slot to check"),
+    )):
+        folder = Path(directory) / str(case)
+        folder.mkdir()
+        with scripted_session(folder) as (script, one):
+            one.link.save_slot(1, steps("NEW", ("150", 90)))
+            for _ in range(answered):
+                script.serve(b"import steps 1 150.0/90")
+                script.write(b"# ok\n")
+            if last == FLUSH:
+                assert script.line() == FLUSH
+            else:
+                script.serve(last[:-1])
+            script.wire.close()  # The cable.
+            saved = one.wait("saved")
+            assert not saved["ok"] and words in saved["message"], (words, saved["message"])
+
+
+def test_stop_during_a_save(directory):
+    with scripted_session(directory) as (script, one):
+        one.link.save_slot(2, steps("NEW", ("150", 90)))
+        script.serve(b"import steps 2 150.0/90")
+        script.write(b"# ok\n")
+        script.serve(b"name profile 2 NEW")
+        one.link.stop()
+        assert script.line() == FLUSH and script.line() == b"stop\n"
+        script.write(b"# ok\n" + DAMAGED + b"# ok\n")
+        confirm_stop(script)
+        name, cut = one.next("cut_short", "stop_result")
+        assert name == "cut_short", "nothing was said about the save that STOP cut short"
+        assert cut["slots"] == [2], cut
+        assert "values were written; the name may have been written" in cut["message"], cut
+        assert one.wait("stop_result")["ok"]
+        script.serve(b"backup")  # Idle: the slot is read again without being asked.
+        script.write(fixtures.standard_reply(b"backup"))
+        assert list(one.wait("slots")["slots"]) == [2]
+
+
+def test_stop_during_a_restore(directory):
+    directory = Path(directory)
+    path = directory / "backup.txt"
+    path.write_text(files.format_backup("v", lowest_settings(), "default", numbered_slots()))
+    with scripted_session(directory) as (script, one):
+        one.link.restore(files.parse_backup(path), False, False, True)
+        for line in numbered_slots()[:2]:
+            script.serve(line)
+            script.write(b"# ok\n")
+        script.serve(numbered_slots()[2])
+        one.link.stop()
+        assert script.line() == FLUSH and script.line() == b"stop\n"
+        script.write(b"# ok\n" + DAMAGED + b"# ok\n")
+        confirm_stop(script)
+        restored = one.wait("restored")
+        assert "2 of 16 written and confirmed" in restored["message"], restored
+        assert "slot 2 profile may have been written" in restored["message"], restored
+        name, cut = one.next("cut_short", "stop_result")
+        assert name == "cut_short", "the slots the restore touched are still taken as known"
+        assert cut["slots"] == [1, 2], cut
+        assert one.wait("stop_result")["ok"]
+        script.serve(b"backup")
+        script.write(fixtures.standard_reply(b"backup"))
+        assert list(one.wait("slots")["slots"]) == [1, 2]
+
+
+def test_restart_found_between_commands(directory):
+    """A "# boot" that is already waiting when the next command is about to go out."""
+    with scripted_session(directory) as (script, one):
+        script.write(b"# boot\n")
+        until(lambda: one.link.oven.port.in_waiting >= 7, "the restart message to arrive")
+        t962_link.POLL_SECONDS = 1  # The pause after a restart, before the oven is read again.
+        one.link.read_builtin(0)
+        assert script.line() == FLUSH
+        seen = []
+        while not one.events.empty():
+            seen.append(one.events.get())
+        restarted = [details for name, details in seen if name == "restarted"]
+        assert restarted == [{"what": "Reading a built-in"}], f"the restart went unnoticed: {[n for n, _ in seen]}"
+        script.write(DAMAGED)
+        assert script.line() == b"values\n"  # Reading it all again, not the command that was about to go.
+        script.write(VALUES + b"# ok\n")
+        script.serve(b"backup")
+        script.write(fixtures.standard_reply(b"backup"))
+        one.wait("loaded")
+
+
+def test_restart_found_before_stop(directory):
+    with scripted_session(directory) as (script, one):
+        script.write(b"# boot\n")
+        until(lambda: one.link.oven.port.in_waiting >= 7, "the restart message to arrive")
+        t962_link.POLL_SECONDS = 1
+        one.link.stop()
+        assert script.line() == FLUSH and script.line() == b"stop\n"  # Not held back by the restart.
+        script.write(DAMAGED + b"# ok\n")
+        confirm_stop(script)
+        result = one.wait("stop_result")
+        assert result["ok"] and "restarted" in result["message"], result
+        assert "restarted" in one.names(), one.names()
+        script.serve(b"backup")  # And everything is read again.
+        script.write(fixtures.standard_reply(b"backup"))
+        one.wait("loaded")
+
+
+def test_stop_written_though_the_drain_fails(executable, directory):
+    directory = Path(directory)
+    for number, failure in enumerate((t962.LinkError("serial link: passing trouble"), ValueError("odd"))):
+        folder = directory / str(number)
+        folder.mkdir()
+        with host_oven(executable, folder) as oven, session(folder) as one:
+            one.connect(oven.port)
+            with no_polling(one):
+                real, failures = one.link.oven.drain, [failure]
+
+                def drain():
+                    if failures:
+                        raise failures.pop()
+                    return real()
+
+                one.link.oven.drain = drain
+                start = len(oven.received())
+                one.link.stop()
+                name, result = one.next("stop_result", "disconnected")
+                assert name == "stop_result" and result["ok"], (failure, name, result)
+                assert b"\nstop\n" in oven.received()[start:]
+
+
+def test_stop_that_could_not_be_written(executable, directory):
+    directory = Path(directory)
+    with scripted_session(directory) as (script, one):
+        def write(data):
+            raise OSError(5, "Input/output error")
+
+        one.link.oven.port.write = write
+        one.link.stop()
+        result = one.wait("stop_result")
+        assert not result["ok"] and "could not be sent" in result["message"], result
+        assert "sent, not confirmed" not in result["message"] and one.wait("disconnected")["lost"]
+    with host_oven(executable, directory) as oven, session(directory) as one:  # The connection already gone.
+        one.connect(oven.port)
+        oven.unplug()
+        assert one.wait("disconnected")["lost"]
+        one.link.stop()
+        until(lambda: not one.link.stop_wanted, "STOP to be taken up")
+        one.link.disconnect()
+        name, result = one.next("stop_result", "disconnected")
+        assert name == "stop_result", "STOP vanished without a word"
+        assert not result["ok"] and "could not be sent" in result["message"], result
+
+
+def test_stop_written_before_closing(executable, directory):
+    """STOP pressed and the window closed before the port thread got to it."""
+    directory = Path(directory)
+    for case, job, at in (("waiting for a reply", "backup", "gave_up"), ("opening the port", "connect", "busy"),
+                          ("not opened yet", "later", "disconnected")):
+        folder = directory / job
+        folder.mkdir()
+        with host_oven(executable, folder) as oven, session(folder) as one:
+            held, release = threading.Event(), threading.Event()
+
+            def hook(name):
+                if name == at and not held.is_set():
+                    held.set()
+                    release.wait()
+
+            ask(oven, b"values")
+            start = len(oven.received())
+            if job == "backup":
+                one.connect(oven.port)
+                with no_polling(one):
+                    oven.pause()
+                    one.link.backup()
+                    one.until_owed(1)
+                    one.hook = hook
+                    one.link.stop()
+                    held.wait()
+            elif job == "connect":
+                one.hook = hook
+                one.link.connect(oven.port, 115200)
+                held.wait()
+                one.link.stop()
+            else:
+                one.hook = hook
+                one.link.disconnect()
+                held.wait()
+                one.link.connect(oven.port, 115200)
+                one.link.stop()
+            closer = threading.Thread(target=one.link.close)
+            closer.start()
+            until(lambda: one.link.quitting, "the window to be closing")
+            release.set()
+            closer.join()
+            if job == "backup":
+                oven.resume()
+            ask(oven, b"values")  # By its reply the oven has taken in everything written before.
+            assert b"\nstop\n" in oven.received()[start:], (case, oven.received()[start:])
+
+
+def test_lost_link_drops_queued_work(executable, directory):
+    directory = Path(directory)
+    path = directory / "backup.txt"
+    path.write_text(files.format_backup("v", lowest_settings(), "default", numbered_slots()))
+    backup = files.parse_backup(path)
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        one.connect(oven.port)
+        with no_polling(one):
+            oven.pause()
+            one.link.backup()
+            one.until_owed(1)
+            one.link.restore(backup, True, True, True)
+            oven.unplug()
+            lost = one.wait("disconnected")
+            assert lost["lost"] and "was lost" in lost["message"], lost
+            one.link.restore(backup, True, True, True)  # Pressed before the window learnt of it.
+            one.link.connect("/dev/pts/999999", 115200)  # A marker: it runs after whatever is left.
+            after = one.wait("disconnected")
+            assert "Cannot open" in after["message"], f"the cable message was overwritten: {after['message']}"
+        dropped = [details["what"] for name, details in one.log if name == "dropped"]
+        assert dropped == ["Restoring", "Restoring"], dropped
+
+
+def test_report_kept_when_the_link_drops(directory):
+    report = [b"# tune old model", b"# tune saved, fit error 0.10 C"]
+    with scripted_session(directory) as (script, one):
+        one.link.backup()
+        script.serve(b"about")
+        script.write(b"".join(line + b"\n" for line in report) + b"# ok\n")
+        until(lambda: len(one.link.oven.reports) == 1, "the report to be read")
+        script.wire.close()  # The cable, in the same job.
+        name, details = one.next("tune_report", "disconnected")
+        assert name == "tune_report", "the report was lost with the link"
+        assert details["path"].read_text().splitlines()[-2:] == [line.decode() for line in report]
+        assert one.wait("disconnected")["lost"]
+
+
+HOLDER = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import serial_guard
+serial_guard.check(sys.argv[2])
+os.open(sys.argv[2], os.O_RDWR | os.O_NOCTTY)
+print("open", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_port_open_without_a_lock(executable, directory):
+    """A serial monitor that takes no lock: another process, holding the port."""
+    if not sys.platform.startswith("linux"):
+        return
+    directory = Path(directory)
+    with host_oven(executable, directory) as oven, session(directory) as one:
+        alias = directory / "by-id-name"
+        alias.symlink_to(oven.port)
+        with subprocess.Popen([sys.executable, "-c", HOLDER, str(fixtures.TESTS), oven.port],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+            assert holder.stdout.readline() == b"open\n"
+            name = Path(f"/proc/{holder.pid}/comm").read_text().strip()
+            for device in (oven.port, str(alias)):
+                one.link.connect(device, 115200)
+                event, details = one.next("connected", "disconnected")
+                assert event == "disconnected", f"{device} was opened beside {name} {holder.pid}"
+                assert f"open in {name} (PID {holder.pid})" in details["message"], details
+            assert oven.received() == b""
+            holder.stdin.close()
+        one.connect(str(alias))  # Free again.
 
 
 # The shared serial code, on a wire that hands out exactly what the test says.
@@ -883,10 +1246,31 @@ def main():
         test_editing_and_restart(fresh("editing"))
         test_silent_oven(fresh("silent"))
         print("PASS editing and not-saved refusals, oven restart, silent oven", flush=True)
+        test_restart_found_between_commands(fresh("boot"))
+        test_restart_found_before_stop(fresh("bootstop"))
+        print("PASS a restart found before a command is reported and the oven read again; STOP still goes out",
+              flush=True)
+        test_new_files_are_not_private(fresh("modes"))
+        test_comments_go_back_with_one_profile(fresh("comments"))
+        print("PASS written files keep the usual permissions; a single profile keeps its comment lines", flush=True)
+        test_save_without_a_reply(fresh("unanswered"))
+        test_stop_during_a_save(fresh("stopsave"))
+        test_stop_during_a_restore(fresh("stoprestore"))
+        print("PASS a save or restore without a reply or cut short says what may have been written", flush=True)
+        test_stop_written_though_the_drain_fails(executable, fresh("drain"))
+        test_stop_that_could_not_be_written(executable, fresh("unsent"))
+        test_stop_written_before_closing(executable, fresh("closing"))
+        print("PASS STOP reaches the wire or says it could not; a STOP asked for is written before closing",
+              flush=True)
+        test_lost_link_drops_queued_work(executable, fresh("lostqueue"))
+        test_report_kept_when_the_link_drops(fresh("lostreport"))
+        print("PASS a lost link drops what waited and keeps a tune report already read", flush=True)
         test_tune(executable, fresh("tune"))
         print("PASS AUTO TUNE stopped, then run to the firmware's report and kept in a file", flush=True)
         test_port_busy(executable, fresh("busy"))
         print("PASS a port in use is refused in plain words, both ways", flush=True)
+        test_port_open_without_a_lock(executable, fresh("holder"))
+        print("PASS a program holding the port without a lock is named and the port left alone", flush=True)
         test_cable_pulled(executable, fresh("pulled"))
         print("PASS cable pulled idle, waiting and before STOP; connects again", flush=True)
 

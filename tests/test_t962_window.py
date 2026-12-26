@@ -7,17 +7,21 @@ File choosers are replaced by the paths the test picks. Every port is a pseudo-t
 
 from contextlib import contextmanager
 from pathlib import Path
+import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import time
 from types import SimpleNamespace
 
 import gui_fixtures as fixtures
-from gui_fixtures import cli, host_oven
+from gui_fixtures import DAMAGED, FLUSH, VALUES, cli, host_oven, scripted_oven
 import serial_guard
 
 import t962_files as files
 import t962_gui
+import t962_link
 
 SIZES = ("1100x720", "900x600")
 
@@ -727,6 +731,471 @@ def test_save_after_the_slot_changed(executable, directory, cases=SAVE_CASES):
             case(Opened(w, oven, folder))
 
 
+# File choosers and Save.
+
+def press_save(w, new):
+    """Press Save, answering with `new` if it asks. Returns whether it asked."""
+    asked = []
+    w.app.ask_save = lambda **_: asked.append(1) or str(new)
+    w.press(w.app.tool["save"])
+    return bool(asked)
+
+
+def open_file(w, slot, path):
+    w.slot(slot)
+    w.app.ask_open = lambda **_: str(path)
+    w.press(w.app.tool["open"])
+
+
+def test_save_keeps_the_rest_of_a_file(executable, directory):
+    """A file holding several profiles, or one of the library's, is not written over by Save."""
+    library = directory / "library"
+    library.mkdir()
+    paste = library / "paste.txt"
+    paste.write_text("# title: A paste\n# source: its sheet\nimport steps 1 150/90,215/30\nname profile 1 PASTE\n")
+    eight = directory / "eight.txt"
+    eight.write_text("".join(f"import steps {n} {100 + n}/30\nname profile {n} S{n}\n" for n in range(1, 9)))
+    with host_oven(executable, directory) as oven, window(directory / "data", oven.port, library) as w:
+        for slot, path in ((3, eight), (4, paste)):
+            before = path.read_bytes()
+            open_file(w, slot, path)
+            assert w.app.current == ("slot", slot) and w.working(slot) is not None
+            new = directory / f"new{slot}.txt"
+            asked = press_save(w, new)
+            assert path.read_bytes() == before, f"Save wrote over {path.name}"
+            assert asked and new.exists(), "Save did not ask for a name"
+        assert "# title: A paste" in (directory / "new4.txt").read_text()
+        assert "# source: its sheet" in (directory / "new4.txt").read_text()
+
+
+def test_save_keeps_comment_lines(executable, directory):
+    mine = directory / "mine.txt"
+    mine.write_text("# title: Mine\n# source: a sheet\n# melting: 217\n# note: keep me\n"
+                    "import steps 1 150/90,215/30\nname profile 1 MINE\n")
+    mine.chmod(0o640)
+    comments = ["# title: Mine", "# source: a sheet", "# melting: 183", "# note: keep me"]
+    data = directory / "data"
+    with host_oven(executable, directory) as oven:
+        with window(data, oven.port) as w:
+            open_file(w, 2, mine)
+            choose_melting(w, 183)
+            w.type(w.app.name_entry, "EDITED")
+            assert not press_save(w, directory / "other.txt"), "Save asked for a name"
+            lines = mine.read_text().splitlines()
+            assert lines[:4] == comments and lines[-1] == "name profile 1 EDITED", lines
+            assert stat.S_IMODE(mine.stat().st_mode) == 0o640
+            # What replaces the slot takes the file and its comments away, and Undo brings both back.
+            w.press(w.app.blank_button)
+            new = directory / "blank.txt"
+            assert press_save(w, new) and "note: keep me" not in new.read_text()
+            w.press(w.app.tool["undo"])
+        with window(data, oven.port) as w:  # Kept with the editor's state.
+            w.type(w.app.name_entry, "AGAIN")
+            assert not press_save(w, directory / "other.txt"), "Save asked for a name"
+            assert mine.read_text().splitlines()[:4] == comments
+
+
+# Cut short, lost, and held during a tune.
+
+@contextmanager
+def scripted_window(directory):
+    """The window on a scripted wire, asking for nothing that was not asked for."""
+    original = t962_link.POLL_SECONDS
+    t962_link.POLL_SECONDS = 3600
+    try:
+        with scripted_oven() as script, window(directory / "data", script.port) as w:
+            connect_scripted(w, script)
+            yield script, w
+    finally:
+        t962_link.POLL_SECONDS = original
+
+
+def connect_scripted(w, script):
+    w.press(w.app.connect_button)
+    script.serve(b"backup")
+    script.write(fixtures.standard_reply(b"backup"))
+    w.until(lambda: w.app.loaded, "the oven to be read")
+
+
+def stop_on_the_script(w, script, owed):
+    """STOP with a command unanswered: what it owes comes first, then STOP's own replies."""
+    w.app.stop_button.invoke()
+    assert script.line() == FLUSH and script.line() == b"stop\n"
+    script.write(owed + DAMAGED + b"# ok\n")
+    assert script.line() == FLUSH
+    script.write(DAMAGED)
+    assert script.line() == b"values\n"
+    script.write(VALUES + b"# ok\n")
+    w.until(lambda: w.saw("STOP sent. The oven reports STANDBY."), "STOP to be confirmed")
+
+
+def backup_reply(changes):
+    lines = fixtures.standard_reply(b"backup").splitlines(keepends=True)
+    for old, new in changes:
+        lines = [line.replace(old, new) for line in lines]
+    return b"".join(lines)
+
+
+def test_save_cut_short(executable, directory):
+    with scripted_window(directory) as (script, w):
+        app = w.app
+        w.slot(1)
+        w.type(app.name_entry, "DRAFT")
+        w.press(app.tool["save_oven"])
+        script.serve(b"import steps 1 150.0/90")
+        script.write(b"# ok\n")
+        script.serve(b"name profile 1 DRAFT")
+        stop_on_the_script(w, script, b"# ok\n")
+        shown = app.message.cget("text")
+        assert "STOP sent." in shown and "name may have been written" in shown, shown
+        assert app.slots[1]["oven"] is None, "the old copy is still taken as the oven's"
+        assert w.working(1).name == "DRAFT" and app.slot_list.get(0) == "1  DRAFT  *"
+        w.check_layout("the longest message after a STOP")
+        script.serve(b"backup")  # Read again when idle; this oven did not take the name.
+        script.write(fixtures.standard_reply(b"backup"))
+        w.until(lambda: app.slots[1]["oven"] is not None, "the slot to be read again")
+        assert app.slots[1]["oven"].name == "P5" and w.working(1).name == "DRAFT"
+
+        # Disconnect in the middle, and connect again: the draft is still the user's.
+        w.press(app.tool["save_oven"])
+        script.serve(b"import steps 1 150.0/90")
+        script.write(b"# ok\n")
+        script.serve(b"name profile 1 DRAFT")
+        app.connect_button.invoke()
+        w.until(lambda: not app.connected, "the disconnect")
+        shown = app.message.cget("text")
+        assert "Disconnected." in shown and "name may have been written" in shown, shown
+        assert app.slots[1]["oven"] is None
+        connect_scripted(w, script)
+        assert w.working(1).name == "DRAFT" and app.slots[1]["oven"].name == "P5"
+
+
+def test_restore_cut_short(executable, directory):
+    path = directory / "backup.txt"
+    slots = [line for n in range(1, 9) for line in
+             (b"import steps %d 200.0/60" % n, b"name profile %d NEW%d" % (n, n))]
+    path.write_text(files.format_backup("v", {n: str(low / 10 ** d) if d else str(low)
+                                              for n, _, d, low, _ in files.SETTINGS}, "default", slots))
+    with scripted_window(directory) as (script, w):
+        app = w.app
+        w.slot(1)
+        w.type(app.name_entry, "DRAFT")
+        for key in ("tuning", "other"):
+            app.restore_parts[key].set(False)
+        app.ask_open = lambda **_: str(path)
+        w.press(app.restore_button)
+        for line in slots[:2]:
+            script.serve(line)
+            script.write(b"# ok\n")
+        script.serve(slots[2])
+        stop_on_the_script(w, script, b"# ok\n")
+        assert "2 of 16 written" in app.message.cget("text"), app.message.cget("text")
+        w.check_layout("a restore cut short")
+        assert app.slots[1]["oven"] is None and app.slots[2]["oven"] is None and app.slots[3]["oven"] is not None
+        script.serve(b"backup")
+        script.write(backup_reply(((b"name profile 1 P5", b"name profile 1 NEW1"),
+                                   (b"name profile 2 P6", b"name profile 2 TAKEN"))))
+        w.until(lambda: app.slots[2]["oven"] is not None, "the slots to be read again")
+        assert w.working(1).name == "DRAFT" and app.slots[1]["oven"].name == "NEW1"
+        assert w.working(2).name == "TAKEN", "a slot that was not edited did not follow the oven"
+
+
+def test_stop_wording(executable, directory):
+    with host_oven(executable, directory) as oven, window(directory / "data", oven.port) as w:
+        app = w.app
+        w.connect()
+        with app.link.wake:  # The port thread cannot have written it yet.
+            app.stop_button.invoke()
+            assert app.message.cget("text").startswith("Sending STOP"), app.message.cget("text")
+        w.until(lambda: w.saw("STOP sent. The oven reports STANDBY."), "STOP to be confirmed")
+        # The cable goes, and STOP is pressed before the window has learnt of it.
+        oven.unplug()
+        fixtures.waiting[0] = "the port thread to notice the lost link"
+        while app.link.oven is not None:
+            time.sleep(0.001)
+        assert app.connected
+        app.stop_button.invoke()
+        w.until(lambda: not app.connected and app.seen.get("stop_result", 0) >= 2, "STOP's result")
+        shown = app.message.cget("text")
+        assert "was lost" in shown and "not confirmed" not in shown, shown  # The cable message stays.
+        assert app.banner_shown and "could not be sent" in app.banner.cget("text")
+        w.check_layout("STOP on a lost link")
+
+
+def test_lost_link_with_work_waiting(executable, directory):
+    data = directory / "data"
+    with host_oven(executable, directory) as oven, window(data, oven.port) as w:
+        app = w.app
+        w.connect()
+        app.tabs.select(2)
+        w.press(app.backup_button)
+        w.until(lambda: w.saw("Backup written"), "the backup")
+        backup = next(data.glob("backup-*.txt"))
+        oven.pause()
+        w.press(app.backup_button)
+        app.ask_open = lambda **_: str(backup)
+        w.press(app.restore_button)
+        oven.unplug()
+        w.until(lambda: not app.connected, "the lost link to be noticed")
+        app.link.connect("/dev/pts/999999", 115200)  # A marker: it runs after whatever is left.
+        w.until(lambda: w.saw("Cannot open"), "the marker")
+        assert not w.saw("Something went wrong"), app.messages
+        assert not w.text(app.restore_result).startswith("Restoring"), w.text(app.restore_result)
+        assert app.backup_result.cget("text") == t962_gui.NO_BACKUP
+
+
+def test_one_bad_event(executable, directory):
+    with host_oven(executable, directory) as oven, window(directory / "data", oven.port) as w:
+        app = w.app
+        w.connect()
+        app.events.put(("about", {"nonsense": 1}))
+        fixtures.waiting[0] = "the bad event to raise"
+        while not w.failures:
+            w.root.update()
+            time.sleep(0.005)
+        w.failures.clear()
+        assert app.pump_id in w.root.tk.splitlist(w.root.tk.call("after", "info")), "no further events will be read"
+        app.stop_button.invoke()
+        w.until(lambda: w.saw("STOP sent. The oven reports STANDBY."), "STOP to be confirmed")
+
+
+def test_held_during_a_tune(executable, directory):
+    with host_oven(executable, directory, plant=True) as oven, window(directory / "data", oven.port) as w:
+        app = w.app
+        w.connect()
+        app.tabs.select(2)
+        w.until(lambda: not app.tune_button.instate(["disabled"]), "AUTO TUNE to be possible")
+        w.press(app.backup_button)
+        w.until(lambda: w.saw("Backup written"), "the backup")
+        path = next((directory / "data").glob("backup-*.txt"))
+
+        def held():
+            return [b.instate(["disabled"]) for b in (app.backup_button, app.restore_button)]
+
+        def reasons():
+            return [r.cget("text") for r in (app.backup_reason, app.restore_reason)]
+
+        def explained():
+            backup, restore = reasons()
+            return "AUTO TUNE" in backup and "press STOP" in backup and "AUTO TUNE" in restore
+
+        app.tune_button.invoke()  # Asked; the oven has not answered yet.
+        assert held() == [True, True] and explained(), (held(), reasons())
+        w.until(lambda: app.tune_state == "running", "the tune to start")
+        assert held() == [True, True] and explained(), (held(), reasons())
+        w.check_layout("tune asked for")
+        app.stop_button.invoke()
+        assert not app.backup_button.instate(["disabled"]), reasons()  # At once.
+        w.until(lambda: app.values["mode"] == "STANDBY" and not app.banner_shown, "the tune to stop")
+        assert held() == [False, False], (held(), reasons())
+
+        def left_waiting():
+            """As after the heating: the oven no longer says TUNE and the report has not come."""
+            app.tune_state = "running"
+            app.on_values(dict(app.values, mode="STANDBY", heat=0, stop=""))
+            assert app.tune_state == "left" and held() == [True, True], (app.tune_state, held())
+            w.check_layout("waiting for the report")
+            assert app.tune_state == "left" and held() == [True, True], (app.tune_state, held())
+
+        # Every way in which no report can any longer come. No event is handled between each step and its check.
+        left_waiting()
+        app.stop()
+        assert held()[0] is False, reasons()
+        w.until(lambda: not app.stop_pending, "STOP to be confirmed")
+        left_waiting()
+        app.on_values(dict(app.values, stop="NO RISE LEFT"))
+        assert app.tune_state == "" and not app.backup_button.instate(["disabled"]), reasons()
+        left_waiting()
+        app.on_restarted("")
+        assert held() == [False, False], reasons()
+        left_waiting()
+        app.on_tune_report(["# tune saved, fit error 0.10 C"], None, "not kept")
+        assert held() == [False, False], reasons()
+        left_waiting()
+        w.press(app.connect_button)
+        w.until(lambda: not app.connected, "the disconnect")
+        w.connect()
+        assert held() == [False, False], reasons()
+
+        # A tune begins while the restore's file chooser is open: nothing is sent.
+        def chooser(**_):
+            app.tune_state = "left"
+            return str(path)
+
+        app.ask_open = chooser
+        start = len(oven.received())
+        w.press(app.restore_button)
+        assert w.text(app.restore_result).startswith("Nothing was sent. Waiting for AUTO TUNE"), \
+            w.text(app.restore_result)
+        assert b"setting " not in oven.received()[start:]
+
+
+# Tk's own file chooser, with real clicks on the display.
+
+FILE = ".__tk_filedialog"
+ENTRY = f"{FILE}.contents.f2.ent"
+QUESTION = f"{FILE}.__tk__messagebox"
+
+
+def mapped(w, name):
+    return w.root.tk.eval(f"winfo exists {name}") == "1" and w.root.tk.eval(f"winfo ismapped {name}") == "1"
+
+
+def click(w, widget):
+    """A click as the display delivers it: a grab elsewhere swallows it, which button.invoke() would not notice."""
+    w.root.update()
+    x = widget.winfo_rootx() + widget.winfo_width() // 2
+    y = widget.winfo_rooty() + widget.winfo_height() // 2
+    assert w.root.winfo_containing(x, y) == widget, "something covers the button"
+    # Away first: the button must see the pointer arrive, wherever it was left.
+    subprocess.run(["xdotool", "mousemove", "1", "1", "mousemove", str(x), str(y), "click", "1"], check=True)
+    w.root.update()
+
+
+def when_shown(w, name, then, failed):
+    """Run `then` from inside the dialog's own wait, once it is up. What it raises is kept for the caller."""
+    def look():
+        try:  # All of it: the watchdog may strike here too, and Tk would swallow that and wait for ever.
+            if not mapped(w, name):
+                w.root.after(10, look)
+                return
+            then()
+        except BaseException as exc:
+            failed.append(exc)
+            if not w.app.closed:
+                if mapped(w, QUESTION):
+                    w.root.tk.eval(f"{QUESTION}.no invoke")
+                if mapped(w, FILE):
+                    w.root.tk.eval(f"{FILE}.contents.f2.cancel invoke")
+
+    fixtures.waiting[0] = f"the dialog {name}"
+    w.root.after(10, look)
+
+
+def with_chooser(w, open_it, then):
+    ran, failed = [], []
+    when_shown(w, FILE, lambda: ran.append(True) or then(), failed)
+    open_it()  # Returns when the chooser has closed.
+    if failed:
+        raise failed[0]
+    assert ran, "no file chooser opened"
+
+
+def type_name(w, path):
+    w.root.tk.call(ENTRY, "delete", 0, "end")
+    w.root.tk.call(ENTRY, "insert", 0, str(path))
+
+
+def accept(w):
+    w.root.tk.eval(f"{FILE}.contents.f2.ok invoke")
+
+
+def test_chooser_leaves_stop_working(executable, directory):
+    if not shutil.which("xdotool"):
+        raise AssertionError("xdotool is needed for this test")
+    with host_oven(executable, directory, plant=True) as oven:
+        oven.control(b"p")
+        with window(directory / "data", oven.port) as w:
+            app = w.app
+            w.connect()
+            for size, tab, button, kind in (("1100x720", 0, app.tool["open"], "open"),
+                                            ("900x600", 0, app.tool["export"], "save"),
+                                            ("900x600", 2, app.restore_button, "restore")):
+                w.root.geometry(f"{size}+0+0")
+                app.tabs.select(tab)
+                w.until(lambda: w.root.winfo_width() == int(size.split("x")[0]) and not button.instate(["disabled"]),
+                        f"the window to be {size} and the button usable")
+
+                def press_stop():
+                    grab = w.root.tk.eval("grab current")
+                    start_a_run(w)  # As from the oven's own panel, while the user is choosing.
+                    seen = app.seen.get("stop_result", 0)
+                    click(w, app.stop_button)
+                    assert not grab and (app.stop_pending or app.seen.get("stop_result", 0) > seen), \
+                        f"STOP did not take the click while the {kind} chooser was open (grab: {grab!r})"
+                    w.until(lambda: app.seen.get("stop_result", 0) > seen and app.values["mode"] == "STANDBY",
+                            "the oven to be stopped")
+                    assert app.message.cget("text").startswith("STOP sent. The oven reports STANDBY.")
+                    assert mapped(w, FILE)  # Still choosing.
+                    w.root.tk.eval(f"{FILE}.contents.f2.cancel invoke")
+
+                with_chooser(w, button.invoke, press_stop)
+                w.until(lambda: not app.choosing and not button.instate(["disabled"]), "the button to be free again")
+                # Tk's grab is as it was for every later dialog.
+                assert w.root.tk.eval("info commands ::tk::t962SetFocusGrab") == ""
+                assert w.root.tk.eval("info commands ::tk::SetFocusGrab") == "::tk::SetFocusGrab"
+
+
+def start_a_run(w):
+    """Set the oven running, by a command through the window's own port thread."""
+    w.app.link._submit(lambda: w.app.link._ask(b"reflow"), "Starting a run for the test")
+    w.until(lambda: w.app.running(), "the oven to be running")
+
+
+def test_chooser_keeps_its_slot(executable, directory):
+    source, saved, exists = directory / "source.txt", directory / "saved.txt", directory / "exists.txt"
+    source.write_text("import steps 1 150/90,215/30\nname profile 1 SOURCE\n")
+    exists.write_text("import steps 1 150/90\nname profile 1 OTHER\n")
+    with host_oven(executable, directory) as oven, window(directory / "data", oven.port) as w:
+        app = w.app
+        w.connect()
+        w.slot(3)
+
+        def while_opening():
+            # One chooser at a time.
+            for key in ("open", "import", "export", "save"):
+                assert w.disabled(app.tool[key]), f"{key} can open a second chooser"
+            assert w.disabled(app.restore_button) and "file window is open" in app.tool_reason.cget("text")
+            assert app.restore_reason.cget("text") == "A file window is open."
+            w.check_layout("a file chooser open")
+            w.slot(7)  # The window is usable meanwhile.
+            type_name(w, source)
+            accept(w)
+
+        other = w.working(7).copy()
+        with_chooser(w, app.tool["open"].invoke, while_opening)
+        assert w.working(3).name == "SOURCE" and app.current == ("slot", 3), "opened into the wrong slot"
+        assert files.same(w.working(7), other) and app.slots[3]["file"] == str(source)
+
+        w.slot(5)
+        kept = w.working(5).copy()
+
+        def while_saving():
+            w.slot(6)
+            type_name(w, saved)
+            accept(w)
+
+        with_chooser(w, app.tool["save"].invoke, while_saving)
+        assert files.same(files.load_file(saved)[0], kept), "another slot's profile was saved"
+        assert app.slots[5]["file"] == str(saved) and app.slots[6]["file"] is None
+
+        # The chooser's own "overwrite?" question takes no grab either.
+        w.slot(8)
+
+        def while_asked():
+            assert not w.root.tk.eval("grab current"), "the question holds the grab"
+            w.root.tk.eval(f"{QUESTION}.no invoke")
+
+        def onto_a_file():
+            failed = []
+            when_shown(w, QUESTION, while_asked, failed)
+            type_name(w, exists)
+            accept(w)  # Returns when the question has been answered.
+            if failed:
+                raise failed[0]
+            w.root.tk.eval(f"{FILE}.contents.f2.cancel invoke")
+
+        with_chooser(w, app.tool["export"].invoke, onto_a_file)
+        assert "OTHER" in exists.read_text()
+
+        # Closing the window with a chooser open ends both.
+        def close_it():
+            app.close()
+
+        with_chooser(w, app.tool["open"].invoke, close_it)
+        assert app.closed and not app.link.thread.is_alive()
+
+
 def main():
     try:
         import serial  # noqa: F401
@@ -747,7 +1216,17 @@ def main():
                            ("Save never writes another profile over an opened file", test_save_after_the_slot_changed),
                            ("machine: back up, restore, a bad file", test_machine),
                            ("STOP and AUTO TUNE", test_stop_and_tune),
-                           ("running at connect, cable pulled, reconnect", test_running_at_connect_and_cable)):
+                           ("running at connect, cable pulled, reconnect", test_running_at_connect_and_cable),
+                           ("Save leaves a many-profile file and a library file alone", test_save_keeps_the_rest_of_a_file),
+                           ("Save keeps a file's comment lines", test_save_keeps_comment_lines),
+                           ("a save cut short says so and keeps the draft", test_save_cut_short),
+                           ("a restore cut short says so; the slots are read again", test_restore_cut_short),
+                           ("STOP's wording, and STOP on a lost link", test_stop_wording),
+                           ("a lost link drops the work that waited", test_lost_link_with_work_waiting),
+                           ("one bad event does not stop the rest", test_one_bad_event),
+                           ("back up and restore held during AUTO TUNE", test_held_during_a_tune),
+                           ("STOP works with a file chooser open", test_chooser_leaves_stop_working),
+                           ("a chooser keeps to its slot, one at a time", test_chooser_keeps_its_slot)):
             directory = Path(temporary) / test.__name__
             directory.mkdir()
             test(executable, directory)
