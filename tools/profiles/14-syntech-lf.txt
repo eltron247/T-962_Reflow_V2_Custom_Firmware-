@@ -1,0 +1,17 @@
+# title: AMTECH SynTECH-LF sheet for Chip Quik SMD291SNL (SAC305)
+# source: AMTECH, SynTECH-LF data sheet, Rev 05/10, https://www.electrokit.com/upload/product/41012/41012958/SMD291SNLSMD291SNL10-DS.pdf
+# melting: 217
+# sheet peak: 230 to 249 C
+# our peak: 236 C
+# status: not yet run on an oven
+# note: Sheet: ramp under 2.0 C/s, soak 140-200 C for 60-90 s, 30-60 s of reflow above its 219 C liquidus, cooling 2-4 C/s.
+# note: Shape read off the drawn curve (approximate): 100 C at 60 s, 145 at 120, 219 at 210, peak at 240, 219 at 270, 183 at 330.
+# note: Our choice: the peak of 236 C, inside the sheet's range.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 66 s. Fastest rising step from 20 C: 1.33 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 225.8/246.3/236.0 C; over 217 C L/R/avg 28/81/53 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-32 s (under 30 s in 31), right 51-88 s.
+# note: FLAG: nominal left side is over 217 C for only 28 s (under 30 s) at PROFILE FAN 33; joints on the left may not reflow.
+# note: FLAG: nominal right side is over 217 C for 81 s; the published limit for the board is 60 s (PROFILE FAN 33).
+import steps 1 100.0/60,145.0/60,219.0/90,236.0/30,219.0/30,183.0/60
+name profile 1 SYNTECH-LF

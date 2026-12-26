@@ -1,0 +1,14 @@
+# title: Indium6.5R, soak profile (Sn63/Pb37 or Sn62)
+# source: Indium, Indium6.5R data sheet, Form 100151 R2, 2025, https://assets.testequity.com/te1/Documents/pdf/Indium/Indium_6.5RSeries_DataSheet_0425.pdf
+# melting: 183
+# sheet peak: 205 to 215 C recommended (205 to 235 C acceptable)
+# our peak: 205 C
+# status: not yet run on an oven
+# note: Sheet: average ramp 1.0-1.5 C/s (0.5-2.5), optional soak 140-150 C for 20-60 s, 45-60 s above 183 C (30-100), cooling 2-6 C/s.
+# note: Our choice: the optional soak (the sheet says to try a straight ramp first), peak 205 C, a 12 s hold at the peak (setpoint above 183 C about 60 s).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 60 s. Fastest rising step from 20 C: 1.26 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 193.5/213.1/203.3 C; over 183 C L/R/avg 36/84/57 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 183 C 11-40 s (under 30 s in 12), right 70-99 s.
+import steps 1 140.0/95,150.0/40,205.0/45,204.9/5,204.9/7,183.0/30,150.0/35
+name profile 1 INDIUM6.5R

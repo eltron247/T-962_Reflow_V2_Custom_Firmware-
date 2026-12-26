@@ -1,0 +1,18 @@
+# title: Kester NP505-LT (Sn42/Bi57/Ag1)
+# source: Kester, NP505-LT data sheet, issue 07 January 2021, https://mx.gotopac.com/mwdownloads/download/link/id/1850
+# melting: 138
+# sheet peak: 175 to 190 C
+# our peak: 175 C
+# status: not yet run on an oven
+# note: Sheet: ramp 0.7-2.0 C/s, soak 110-125 C for 80-100 s, 80-100 s above 138 C (target 90), cooling 3-6 C/s.
+# note: Our choice: the step temperatures and times inside those ranges, peak 175 C (low end).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 138 C for about 91 s. Fastest rising step from 20 C: 1.20 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 165.4/184.5/174.9 C; over 138 C L/R/avg 61/149/102 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 58-66 s (under 30 s in 0), right 144-161 s.
+# note: FLAG: nominal right side is over 138 C for 149 s; the published limit for the board is 100 s (PROFILE FAN 33).
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 100): top L/R/avg 165.4/184.5/174.9 C; over 138 C L/R/avg 52/130/92 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 100 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 49-54 s (under 30 s in 0), right 124-133 s.
+# note: FLAG: nominal right side is over 138 C for 130 s; the published limit for the board is 100 s (PROFILE FAN 100).
+import steps 1 110.0/75,125.0/90,175.0/55,138.0/50,100.0/40
+name profile 1 KESTER NP505-LT

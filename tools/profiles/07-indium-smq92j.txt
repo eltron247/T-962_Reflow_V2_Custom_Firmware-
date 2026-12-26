@@ -1,0 +1,14 @@
+# title: Indium NC-SMQ92J, straight ramp (Sn63/Pb37 or Sn62)
+# source: Indium, NC-SMQ92J data sheet, Form 97703 R13, 2018, https://assets.testequity.com/te1/Documents/pdf/Indium.ncsmq92j.datasheet.pdf
+# melting: 183
+# sheet peak: 210 to 230 C recommended (195 to 233 C acceptable)
+# our peak: 210 C
+# status: not yet run on an oven
+# note: Sheet: average ramp 0.5-1 C/s (0.5-2.5), soak optional, start with the straight ramp, 45-60 s above 183 C (30-100), cooling 2-6 C/s.
+# note: Our choice: straight ramp near 0.9 C/s, peak 210 C, the fall steps.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 54 s. Fastest rising step from 20 C: 1.00 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 199.3/219.3/209.3 C; over 183 C L/R/avg 38/98/64 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 183 C 26-40 s (under 30 s in 3), right 89-104 s.
+import steps 1 100.0/80,210.0/120,183.0/25,150.0/35
+name profile 1 INDIUM SMQ92J

@@ -1,0 +1,16 @@
+# title: Chip Quik NC191AX50 (Sn63/Pb37)
+# source: Chip Quik, NC191AX50 data sheet, rev 1.1, 2020, https://web.archive.org/web/20240714070515id_/http://www.chipquik.com/datasheets/NC191AX50.pdf
+# melting: 183
+# sheet peak: 235 C (drawn picture, labelled)
+# our peak: 215 C
+# status: not yet run on an oven
+# note: Sheet labelled points: 25 C at 0 s, 100 at 30, 150 at 120, 183 at 150, 235 at 210, 183 at 240. Same steps as in docs/PROFILES.md.
+# note: Our choice: the peak held to 215 C.
+# note: The first ramp is about 2.5 C/s, over the limits of the Kester, AIM and Loctite leaded sheets; this sheet states no limit.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 90 s. Fastest rising step from 20 C: 2.67 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 205.6/226.0/215.8 C; over 183 C L/R/avg 61/118/90 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 183 C 51-64 s (under 30 s in 0), right 109-123 s.
+# note: FLAG: nominal right side is over 183 C for 118 s; the sheet draws about 90 s for the board (PROFILE FAN 33).
+import steps 1 100.0/30,150.0/90,183.0/30,215.0/60,183.0/30
+name profile 1 CQ NC191AX50

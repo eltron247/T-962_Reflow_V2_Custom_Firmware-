@@ -1,0 +1,15 @@
+# title: AIM NC254, long profile (Sn63/Pb37 or Sn62)
+# source: AIM, NC254 technical data sheet, Rev 6, https://farnell.com/datasheets/1770478.pdf
+# melting: 183
+# sheet peak: 210 to 220 C (table); about 210 to 228 C (drawn window)
+# our peak: 210 C
+# status: not yet run on an oven
+# note: Sheet, long profile: at most 2 C/s, to 150 C in 90 s or less, 150-170 C over 60-90 s, to peak 45-75 s, 60-90 s above 183 C, cooling at most 4 C/s.
+# note: Our choice: the long one of the two profiles, peak 210 C, the times picked inside its ranges (setpoint above 183 C about 77 s).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 77 s. Fastest rising step from 20 C: 1.44 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 200.7/220.7/210.7 C; over 183 C L/R/avg 52/125/84 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 183 C 47-56 s (under 30 s in 0), right 119-133 s.
+# note: FLAG: nominal right side is over 183 C for 125 s; the published limit for the board is 90 s (PROFILE FAN 33).
+import steps 1 150.0/90,170.0/75,210.0/70,183.0/30,150.0/30
+name profile 1 AIM NC254

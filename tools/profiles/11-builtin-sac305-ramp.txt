@@ -1,0 +1,18 @@
+# title: SAC305 RAMP (built-in)
+# source: T-962 V2 firmware, built-in profile, Src/profiles.c at e146ddb; sheets and reasons in docs/PROFILES.md
+# melting: 217
+# sheet peak: 230 to 262 C across the SAC305 sheets (MG 4900P draws about 225 C)
+# our peak: 215 C
+# status: built-in; ran start to end on one oven 2026-12-24, no board temp measured
+# note: Steps exactly as in the firmware.
+# note: This file is a custom-slot copy of the built-in steps. The 2026-12-24 run was the built-in from the menu; a custom slot runs with the one-power heat plan, so it was not that exact run.
+# note: The setpoint peak of 215 C is below the 217 C melting point. It reflows only if the board runs hotter than the sensors, which nobody has measured.
+# note: Sent to a custom slot, the run summary takes 183 C as the melting point (peak under 230 C), not 217.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 0 s. Fastest rising step from 20 C: 1.07 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 203.3/223.3/213.3 C; over 217 C L/R/avg 0/28/0 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-0 s (under 30 s in 36), right 0-37 s.
+# note: FLAG: nominal left side is over 217 C for only 0 s (under 30 s) at PROFILE FAN 33; joints on the left may not reflow.
+# note: SIMULATED, the built-in itself from the menu, nominal, PROFILE FAN 33: top L/R/avg 203.3/223.3/213.3 C; over 217 C L/R/avg 0/28/0 s; no stop. Stops in 36 cases: 0.
+import steps 1 100.0/75,215.0/115,180.0/40
+name profile 1 SAC305 RAMP

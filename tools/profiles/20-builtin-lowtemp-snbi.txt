@@ -1,0 +1,21 @@
+# title: LOWTEMP SNBI (built-in; Sn42/Bi58, Bi57.6/Ag0.4, Bi57/Ag1)
+# source: T-962 V2 firmware, built-in profile, Src/profiles.c at e146ddb; sheets and reasons in docs/PROFILES.md
+# melting: 138
+# sheet peak: 165 C (Chip Quik picture); the low-temp sheets span 160 to 190 C
+# our peak: 165 C
+# status: built-in; ran start to end on one oven 2026-12-24, no board temp measured
+# note: Steps exactly as in the firmware.
+# note: This file is a custom-slot copy of the built-in steps. The 2026-12-24 run was the built-in from the menu; a custom slot runs with the one-power heat plan, so it was not that exact run.
+# note: This is Chip Quik's published curve. Its built-in run of 2026-12-24 used PROFILE FAN 100.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 138 C for about 60 s. Fastest rising step from 20 C: 0.90 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 155.4/175.4/164.7 C; over 138 C L/R/avg 44/118/76 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 40-48 s (under 30 s in 0), right 112-128 s.
+# note: FLAG: nominal right side is over 138 C for 118 s; the sheet draws about 60 s for the board (PROFILE FAN 33).
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 100): top L/R/avg 155.4/174.1/164.7 C; over 138 C L/R/avg 37/108/65 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 100 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 33-39 s (under 30 s in 0), right 103-119 s.
+# note: FLAG: nominal right side is over 138 C for 108 s; the sheet draws about 60 s for the board (PROFILE FAN 100).
+# note: SIMULATED, the built-in itself from the menu, nominal, PROFILE FAN 33: top L/R/avg 155.4/174.7/164.6 C; over 138 C L/R/avg 44/124/76 s; no stop. Stops in 36 cases: 0.
+# note: SIMULATED, the built-in itself from the menu, nominal, PROFILE FAN 100: top L/R/avg 155.4/173.9/164.6 C; over 138 C L/R/avg 38/114/66 s; no stop. Stops in 36 cases: 0.
+import steps 1 90.0/90,130.0/90,138.0/30,165.0/30,138.0/30
+name profile 1 LOWTEMP SNBI

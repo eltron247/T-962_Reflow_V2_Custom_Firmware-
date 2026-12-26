@@ -1,0 +1,14 @@
+# title: Indium5.1AT, ramp to spike (SAC305)
+# source: Indium, Indium5.1AT data sheet, 98153 R9, 2020, https://www.indium.com/wp-content/uploads/2025/03/Indium5.1AT-Pb-Free-Solder-Paste-PDS-98153-A4-R9-1.pdf
+# melting: 217
+# sheet peak: 12 to 50 C over melting (15 to 30 C ideal: about 232 to 247 C)
+# our peak: 236 C
+# status: not yet run on an oven
+# note: Sheet: ramp 0.5-2.5 C/s (0.5-1 ideal), straight ramp preferred, short soak of 20-30 s just below melting, 30-100 s above melting (45-60 ideal), cooling 0.5-6 C/s.
+# note: Our choice: ramp near 0.95 C/s, soak 210-215 C over 25 s, peak 236 C, a 10 s hold at the peak (setpoint above 217 C about 67 s).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 67 s. Fastest rising step from 20 C: 1.00 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 226.5/247.0/236.7 C; over 217 C L/R/avg 38/94/62 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-40 s (under 30 s in 12), right 75-101 s.
+import steps 1 100.0/80,210.0/120,215.0/25,236.0/30,235.9/5,235.9/5,217.0/30,180.0/40
+name profile 1 INDIUM5.1AT

@@ -1,0 +1,17 @@
+# title: MG 4900P (SAC305)
+# source: MG Chemicals, 4900P technical data sheet, ver. 4.0, 02 October 2025, https://www.mgchemicals.com/downloads/tds/tds-4900p.pdf
+# melting: 217
+# sheet peak: about 225 C (drawn picture)
+# our peak: 236 C
+# status: not yet run on an oven
+# note: Shape up to 200 C read off the drawn curve (approximate). The drawn curve is the same picture as in MG's leaded 4860P sheet.
+# note: OUR PEAK IS ABOVE THE SHEET'S DRAWN PEAK: 236 C against about 225. Our choice, as for the other SAC305 pastes; 225 barely passes 217.
+# note: Our choice: a 25 s hold at the peak (setpoint above 217 C about 71 s). The sheet's ramp limit is 2.5 C/s; it states no time above melting.
+# note: The sheet describes a forced-air convection oven with 8 zones or more; this oven is not one.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 71 s. Fastest rising step from 20 C: 1.33 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 222.9/243.2/233.0 C; over 217 C L/R/avg 37/79/62 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-46 s (under 30 s in 22), right 48-90 s.
+# note: FLAG: nominal right side reaches 243.2 C air, over the highest peak published here, 225 C (PROFILE FAN 33).
+import steps 1 120.0/90,130.0/90,160.0/60,200.0/30,236.0/30,235.9/5,235.9/20,217.0/30
+name profile 1 MG 4900P

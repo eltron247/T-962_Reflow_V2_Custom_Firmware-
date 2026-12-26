@@ -1,0 +1,15 @@
+# title: Loctite MP 218 (Sn63/Pb37 or Sn62)
+# source: Henkel, LOCTITE MP 218 technical data sheet, September 2016, https://www.farnell.com/datasheets/2892082.pdf
+# melting: 183
+# sheet peak: 205 to 225 C
+# our peak: 205 C
+# status: not yet run on an oven
+# note: Sheet: ramps at most 2 C/s, hold 130-165 C for 60-120 s, 30-75 s above 183 C.
+# note: Our choice: soak of 90 s, peak 205 C (low end), a 15 s hold at the peak (setpoint above 183 C about 67 s), the fall steps.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 67 s. Fastest rising step from 20 C: 1.22 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 194.9/215.1/205.0 C; over 183 C L/R/avg 44/98/67 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 183 C 32-46 s (under 30 s in 0), right 91-111 s.
+# note: FLAG: nominal right side is over 183 C for 98 s; the published limit for the board is 75 s (PROFILE FAN 33).
+import steps 1 130.0/90,165.0/90,205.0/40,204.9/5,204.9/10,183.0/30,150.0/35
+name profile 1 LOCTITE MP218

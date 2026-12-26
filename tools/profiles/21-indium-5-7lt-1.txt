@@ -1,0 +1,19 @@
+# title: Indium5.7LT-1 (Sn42/Bi58, Bi57/Ag1, Bi57.6/Ag0.4)
+# source: Indium, Indium5.7LT-1 data sheet, Form 99375 R5, 2023, https://www.indium.com/wp-content/uploads/2025/01/Indium5.7LT-1-Low-Temp-Solder-Paste-PDS-99375-R5.pdf
+# melting: 138
+# sheet peak: 25 to 45 C over melting: 163 to 183 C (text says 175 C shown; drawn about 170 C)
+# our peak: 163 C
+# status: not yet run on an oven
+# note: Sheet: straight ramp 0.5-1 C/s, no soak, cooling 0.5-6 C/s; its drawn curve holds near the peak and stays about 3.5 min above melting.
+# note: Shape read off the drawn curve (approximate), drawn for Bi57/Ag1; our choice: the step temperatures and times, peak 163 C (low end).
+# note: docs/PROFILES.md advises AUTO TUNE before a profile with a plateau.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 138 C for about 199 s. Fastest rising step from 20 C: 1.00 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 154.5/173.9/163.8 C; over 138 C L/R/avg 169/269/218 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 165-172 s (under 30 s in 0), right 264-277 s.
+# note: FLAG: nominal right side is over 138 C for 269 s; the sheet draws about 210 s for the board (PROFILE FAN 33).
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 100): top L/R/avg 154.5/173.2/163.8 C; over 138 C L/R/avg 163/240/197 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 100 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 159-166 s (under 30 s in 0), right 235-248 s.
+# note: FLAG: nominal right side is over 138 C for 240 s; the sheet draws about 210 s for the board (PROFILE FAN 100).
+import steps 1 50.0/60,110.0/60,140.0/60,163.0/45,163.0/120,138.0/30,100.0/40
+name profile 1 INDIUM5.7LT-1

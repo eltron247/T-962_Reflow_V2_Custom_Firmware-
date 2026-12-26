@@ -1,0 +1,15 @@
+# title: Kester NP505-HR (SAC305)
+# source: Kester, NP505-HR data sheet, issue 20 October 2021, https://gotopac.com/mwdownloads/download/link/id/1849
+# melting: 217
+# sheet peak: 235 to 250 C
+# our peak: 236 C
+# status: not yet run on an oven
+# note: Sheet: ramp under 2.5 C/s, preheat 40-80 s, soak 60-120 s typical, 45-90 s reflow zone, total 3-5 min.
+# note: Shape read off the drawn curve (approximate); our choice: the step temperatures and times, peak 236 C.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 70 s. Fastest rising step from 20 C: 1.56 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 226.5/247.0/236.7 C; over 217 C L/R/avg 32/92/60 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 10-36 s (under 30 s in 15), right 79-103 s.
+# note: FLAG: nominal right side is over 217 C for 92 s; the published limit for the board is 90 s (PROFILE FAN 33).
+import steps 1 145.0/80,180.0/60,217.0/60,236.0/40,217.0/30,145.0/40
+name profile 1 KESTER NP505-HR

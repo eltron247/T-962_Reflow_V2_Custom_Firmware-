@@ -1,0 +1,17 @@
+# title: SN63PB37 (built-in)
+# source: T-962 V2 firmware, built-in profile, Src/profiles.c at e146ddb; sheets and reasons in docs/PROFILES.md
+# melting: 183
+# sheet peak: 205 to 235 C across the leaded sheets
+# our peak: 205 C
+# status: built-in; ran start to end on one oven 2026-12-24, no board temp measured
+# note: Steps exactly as in the firmware.
+# note: This file is a custom-slot copy of the built-in steps. The 2026-12-24 run was the built-in from the menu; a custom slot runs with the one-power heat plan, so it was not that exact run.
+# note: Our choice: the curve; 205 C is the lowest peak floor in those sheets (Indium6.5R, Loctite MP 218).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 47 s. Fastest rising step from 20 C: 1.22 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 194.4/214.4/204.4 C; over 183 C L/R/avg 29/82/52 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 183 C 10-31 s (under 30 s in 31), right 73-88 s.
+# note: FLAG: nominal left side is over 183 C for only 29 s (under 30 s) at PROFILE FAN 33; joints on the left may not reflow.
+# note: SIMULATED, the built-in itself from the menu, nominal, PROFILE FAN 33: top L/R/avg 194.9/214.7/204.8 C; over 183 C L/R/avg 29/82/53 s; no stop. Stops in 36 cases: 0.
+import steps 1 130.0/90,160.0/80,205.0/45,170.0/40
+name profile 1 SN63PB37

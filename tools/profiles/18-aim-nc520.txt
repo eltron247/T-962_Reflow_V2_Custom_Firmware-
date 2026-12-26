@@ -1,0 +1,15 @@
+# title: AIM NC520, long profile (SAC305)
+# source: AIM, NC520 SAC305 technical data sheet, Rev 7, 11/15, https://res.cloudinary.com/iwh/image/upload/q_auto,g_center/assets/1/26/AIM-Solder_NC520-SAC305_Technical-Data-Sheet_0324.pdf
+# melting: 217
+# sheet peak: 230 to 245 C
+# our peak: 236 C
+# status: not yet run on an oven
+# note: Sheet, long profile: at most 2 C/s, to 150 C in 90 s or less, 150-175 C over 60-90 s, to peak 45-60 s, 45-75 s above 217 C, cooling at most 4 C/s.
+# note: Our choice: the long one of the two profiles, peak 236 C, a 15 s hold at the peak (setpoint above 217 C about 69 s).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 69 s. Fastest rising step from 20 C: 1.44 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 224.3/244.7/234.5 C; over 217 C L/R/avg 35/81/60 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-42 s (under 30 s in 21), right 48-89 s.
+# note: FLAG: nominal right side is over 217 C for 81 s; the published limit for the board is 75 s (PROFILE FAN 33).
+import steps 1 150.0/90,175.0/75,236.0/60,235.9/5,235.9/10,217.0/35,180.0/30
+name profile 1 AIM NC520

@@ -1,0 +1,16 @@
+# title: MG 4860P (Sn63/Pb37)
+# source: MG Chemicals, 4860P technical data sheet, ver. 4.0, 24 September 2025, https://mgchemicals.com/downloads/tds/tds-4860p.pdf
+# melting: 183
+# sheet peak: about 225 C (drawn picture)
+# our peak: 215 C
+# status: not yet run on an oven
+# note: Shape read off the sheet's drawn curve (approximate): 100 C at 60 s, 120 at 90, 130 at 180, 160 at 240, 200 at 270, peak at 300, 183 at 330, 130 at 360.
+# note: Our choice: the peak is 215 C instead of the drawn 225. The sheet's ramp limit is 2.5 C/s.
+# note: The sheet describes a forced-air convection oven with 8 zones or more; this oven is not one.
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 183 C for about 73 s. Fastest rising step from 20 C: 1.33 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 204.9/225.1/215.0 C; over 183 C L/R/avg 53/115/82 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 6 SIDES APART alerts, left over 183 C 40-55 s (under 30 s in 0), right 104-120 s.
+# note: FLAG: nominal right side is over 183 C for 115 s; the sheet draws about 75 s for the board (PROFILE FAN 33).
+import steps 1 100.0/60,120.0/30,130.0/90,160.0/60,200.0/30,215.0/30,183.0/30,130.0/30
+name profile 1 MG 4860P

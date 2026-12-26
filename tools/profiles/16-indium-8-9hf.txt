@@ -1,0 +1,14 @@
+# title: Indium8.9HF, straight ramp with a peak hold (SAC305)
+# source: Indium, Indium8.9HF data sheet, 99211 R6, 2026, https://www.indium.com/wp-content/uploads/2025/01/Indium8.9HF-T5-and-T6-Powders-PDS-99211-R6-1.pdf
+# melting: 217
+# sheet peak: 230 to 260 C recommended (230 to 262 C acceptable)
+# our peak: 236 C
+# status: not yet run on an oven
+# note: Sheet: average ramp 1.0-1.5 C/s (0.5-2.5), soak optional, start with the straight ramp, 45-60 s above 217 C (30-100), cooling 2-6 C/s. It shows N2.
+# note: Our choice: straight ramp near 1.1 C/s, peak 236 C, a 20 s hold at the peak (setpoint above 217 C about 68 s, over the recommended 60, inside the acceptable 100).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 217 C for about 68 s. Fastest rising step from 20 C: 1.14 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 222.1/242.7/232.4 C; over 217 C L/R/avg 31/79/56 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 217 C 0-43 s (under 30 s in 25), right 26-88 s.
+import steps 1 100.0/70,236.0/125,235.9/5,235.9/15,217.0/30,180.0/35
+name profile 1 INDIUM8.9HF

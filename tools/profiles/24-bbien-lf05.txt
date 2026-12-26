@@ -1,0 +1,18 @@
+# title: BBIEN LF-05 (Sn42/Bi58)
+# source: BBIEN, LF-05 data sheet, no revision seen, https://www.bbiensolder.com/Content/ue/net/upload//6361359048470273636300300.pdf
+# melting: 138
+# sheet peak: 170 C plus or minus 5
+# our peak: 165 C
+# status: not yet run on an oven
+# note: Sheet: ramp 1-3 C/s, 80-130 C for 60-120 s, 40-80 s above melting (it prints 180 C there, probably a typo for 138), cooling under 4 C/s.
+# note: Shape read off the drawn curve (approximate); our choice: the step temperatures and times, peak 165 C (low end).
+# note: Setpoints are the air temp at the sensors, not the board.
+# note: Setpoint from a 22.6 C start: at or above 138 C for about 60 s. Fastest rising step from 20 C: 1.13 C/s.
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 33): top L/R/avg 155.6/174.7/164.9 C; over 138 C L/R/avg 44/152/84 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 33 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 40-49 s (under 30 s in 0), right 145-167 s.
+# note: FLAG: nominal right side is over 138 C for 152 s; the published limit for the board is 80 s (PROFILE FAN 33).
+# note: SIMULATED, not measured. Nominal (side gap 20.5 C, rated mains, 22.6 C start, PROFILE FAN 100): top L/R/avg 155.4/174.1/164.7 C; over 138 C L/R/avg 38/136/67 s; no stop.
+# note: SIMULATED, 36 cases at PROFILE FAN 100 (side gap 18-23 C, mains at rated down to 10 % voltage low, starts 20-80 C): 0 stops, 0 SIDES APART alerts, left over 138 C 34-40 s (under 30 s in 0), right 127-144 s.
+# note: FLAG: nominal right side is over 138 C for 136 s; the published limit for the board is 80 s (PROFILE FAN 100).
+import steps 1 105.0/75,128.0/45,138.0/65,165.0/30,138.0/30,115.0/30
+name profile 1 BBIEN LF-05
