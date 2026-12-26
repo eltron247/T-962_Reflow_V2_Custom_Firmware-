@@ -7,6 +7,7 @@
 #include "parallel.h"
 #include "screen.h"
 #include "plant.h"
+#include "serial_log.h"
 #include "settings.h"
 #include "tune.h"
 #include "tune_ovens.h"
@@ -836,6 +837,206 @@ static void a_change_while_cooling_ends_the_count(void)
     CHECK(app_get_run_trace()->above_melt_ms == at_end);
 }
 
+/* ---- The offset cannot be changed under a running target ---- */
+
+enum { IN_PREHEAT = 1, IN_PROFILE = 2, IN_PAUSE = 4, IN_HOLD = 8, IN_TUNE = 16, IN_TUNE_HEAT_OFF = 32 };
+enum { HELD_REFLOW, HELD_SERIAL_BAKE, HELD_PANEL_BAKE, HELD_TUNE, HELD_COUNT };
+enum { HELD_CYCLES = 9000, PANEL_BAKE_CYCLES = 400 };
+
+typedef struct {
+    unsigned count, sent, refused, states;
+    uint8_t pins[HELD_CYCLES];
+    int16_t hold[HELD_CYCLES], profile[HELD_CYCLES];
+} held_t;
+
+/* Takes the whole lines off the wire, and counts the refusals. Any other error, or a written setting, fails. */
+static unsigned take_refusals(void)
+{
+    unsigned refused = 0;
+    char *start = wire, *end;
+    while ((end = strchr(start, '\n')) != NULL) {
+        *end = '\0';
+        if (!strcmp(start, "# error: running"))
+            ++refused;
+        else if (strstr(start, "# error") || strstr(start, "unified offset")) {
+            fprintf(stderr, "a write during a run answered: %s\n", start);
+            _exit(1);
+        }
+        start = end + 1;
+    }
+    wire_len -= (size_t)(start - wire);
+    memmove(wire, start, wire_len + 1U);
+    return refused;
+}
+
+static bool held_running(void) { return profiles_get_status()->active || control_get_status()->enabled; }
+
+/* One kind of run at -18.5. Every other copy of it is sent `setting 14` all the way through. */
+static void held_run(unsigned n, void *result)
+{
+    held_t *out = result;
+    unsigned kind = n / 2U;
+    bool attempts = n % 2U == 0U;
+    boot(0, 1.0f);
+    set_offset(-185);
+    if (kind == HELD_REFLOW)
+        start_custom("150.0/100,200.0/90");
+    else if (kind == HELD_SERIAL_BAKE)
+        command("bake 150 30");
+    else if (kind == HELD_PANEL_BAKE)
+        app_toggle_heat_force(host_tick); /* START on the oven. */
+    else
+        command("tune");
+    CHECK(held_running());
+    clear_wire();
+    unsigned paused_at = 0, i = 0;
+    for (; i < HELD_CYCLES && held_running(); ++i) {
+        const profile_status_t *profile = profiles_get_status();
+        if (kind == HELD_REFLOW) {
+            if (!paused_at && !profile->preheating && i > 100U && profiles_can_pause(host_tick)) {
+                profiles_toggle_pause(host_tick);
+                CHECK(profiles_get_status()->paused);
+                paused_at = i;
+            } else if (paused_at && i == paused_at + 80U) {
+                profiles_toggle_pause(host_tick);
+            }
+        }
+        if (kind == HELD_PANEL_BAKE && i == PANEL_BAKE_CYCLES) {
+            app_toggle_heat_force(host_tick); /* STOP. */
+            break;
+        }
+        if (i % 16U == 5U) {
+            if (kind == HELD_REFLOW)
+                out->states |= profile->paused ? IN_PAUSE : profile->preheating ? IN_PREHEAT : IN_PROFILE;
+            else if (kind == HELD_TUNE)
+                out->states |= IN_TUNE | (heat_pin() ? 0U : IN_TUNE_HEAT_OFF);
+            else
+                out->states |= IN_HOLD;
+            if (attempts) {
+                for (const char *p = out->sent % 2U ? "setting 14 30.0\n" : "setting 14 0.0\n"; *p; ++p)
+                    host_usart_receive((uint8_t)*p, USART_SR_RXNE);
+                ++out->sent;
+            }
+        }
+        cycle();
+        CHECK(settings_get()->unified_offset_c_x10 == -185);
+        out->refused += take_refusals();
+        out->pins[i] = (uint8_t)((heat_pin() ? 1 : 0) | (fan_pin() ? 2 : 0));
+        out->hold[i] = control_get_status()->target_c_x10;
+        out->profile[i] = profiles_get_status()->current_target_c_x10;
+    }
+    CHECK(i < HELD_CYCLES);
+    out->count = i;
+    /* The run has ended: nothing sent during it is applied now. */
+    cycles(60);
+    CHECK(!held_running() && settings_get()->unified_offset_c_x10 == -185);
+    CHECK(take_refusals() == 0U && supervisor_stop()->cause == STOP_NONE);
+    offset_to(-100); /* The same command is taken once nothing runs. */
+}
+
+static void a_run_refuses_the_offset(void)
+{
+    static const unsigned states[HELD_COUNT] = {IN_PREHEAT | IN_PROFILE | IN_PAUSE, IN_HOLD, IN_HOLD,
+                                                IN_TUNE | IN_TUNE_HEAT_OFF};
+    held_t *runs = run_parallel(2U * HELD_COUNT, sizeof(held_t), held_run);
+    for (unsigned kind = 0; kind < HELD_COUNT; ++kind) {
+        const held_t *tried = &runs[2U * kind], *left = &runs[2U * kind + 1U];
+        CHECK(tried->states == states[kind]);
+        CHECK(tried->sent > 5U && tried->refused == tried->sent && left->sent == 0U);
+        /* No target and no output moved: the run is the one nothing was sent to. */
+        CHECK(tried->count == left->count);
+        CHECK_BYTES(tried->pins, left->pins, tried->count);
+        CHECK_BYTES(tried->hold, left->hold, tried->count * sizeof tried->hold[0]);
+        CHECK_BYTES(tried->profile, left->profile, tried->count * sizeof tried->profile[0]);
+    }
+}
+
+/* A write read while the oven was idle and not saved yet, with a run started before it could be. */
+static void a_waiting_write_is_dropped_by_a_start(void)
+{
+    boot(0, 1.0f);
+    set_offset(-185);
+    clear_wire();
+    for (const char *p = "setting 14 0.0\n"; *p; ++p)
+        host_usart_receive((uint8_t)*p, USART_SR_RXNE);
+    for (unsigned i = 0; serial_rx_pending(); ++i) {
+        CHECK(i < 200U); /* Only stops a hung test. */
+        pass();
+    }
+    CHECK(!strstr(wire, "# ok") && !strstr(wire, "# error") && settings_get()->unified_offset_c_x10 == -185);
+    app_toggle_heat_force(host_tick); /* START on the oven. */
+    CHECK(control_get_status()->enabled);
+    int target = control_hold_target();
+    for (unsigned i = 0; !strstr(wire, "# ok") && !strstr(wire, "# error"); ++i) {
+        CHECK(i < 200U);
+        cycle();
+    }
+    CHECK(strstr(wire, "# error: running\n"));
+    cycles(8);
+    CHECK(settings_get()->unified_offset_c_x10 == -185 && control_get_status()->target_c_x10 == target);
+    app_toggle_heat_force(host_tick);
+    clear_wire();
+    cycles(60);
+    CHECK(!held_running() && settings_get()->unified_offset_c_x10 == -185 && !strstr(wire, "# ok"));
+}
+
+/* The SETUP row is selected when a run starts over serial. The panel leaves SETUP, and no five keys bring it back
+ * while the run goes on: every order of UP, DOWN and OK, which takes in BACK and then SETUP, is tried from each kind
+ * of start. A sequence that ends the run is free from then on. */
+enum { PANEL_KEYS = 5, PANEL_SEQUENCES = 3 * 3 * 3 * 3 * 3, PANEL_STARTS = 3 };
+
+static void panel_run(unsigned n, void *result)
+{
+    (void)result;
+    static const char *const starts[PANEL_STARTS] = {"reflow", "bake 150", "tune"};
+    static const uint16_t keys[] = {UP_Pin, DOWN_Pin, OK_START_Pin};
+    boot(0, 1.0f);
+    set_offset(-185);
+    main_menu_screen();
+    open_setup(tap, SET_UNIFIED_OFFSET);
+    CHECK(!ui_editing());
+    command(starts[n / PANEL_SEQUENCES]);
+    cycles(2);
+    CHECK(held_running());
+    unsigned sequence = n % PANEL_SEQUENCES;
+    for (unsigned i = 0; i < PANEL_KEYS && held_running(); ++i, sequence /= 3U) {
+        tap(keys[sequence % 3U]);
+        cycles(1);
+        if (held_running() && (lcd_text(0, 0, "SETUP", false) || settings_get()->unified_offset_c_x10 != -185)) {
+            fprintf(stderr, "`%s`, sequence %u: SETUP or a changed offset after key %u\n",
+                    starts[n / PANEL_SEQUENCES], n % PANEL_SEQUENCES, i + 1U);
+            _exit(1);
+        }
+    }
+}
+
+static void the_panel_cannot_reach_the_row_in_a_run(void)
+{
+    (void)run_parallel(PANEL_STARTS * PANEL_SEQUENCES, 1U, panel_run);
+}
+
+static void no_start_while_the_row_is_edited(void)
+{
+    boot(0, 1.0f);
+    main_menu_screen();
+    open_setup(tap, SET_UNIFIED_OFFSET);
+    tap(OK_START_Pin);
+    tap(UP_Pin);
+    CHECK(ui_editing() && settings_get()->unified_offset_c_x10 == 5);
+    static const char *const lines[] = {"reflow", "bake 150", "tune", "setting 14 -10.0"};
+    for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
+        send(lines[i]);
+        CHECK(strstr(wire, "# error: editing\n"));
+        CHECK(!held_running() && !app_get_status()->tuning && !heat_pin());
+        CHECK(ui_editing() && settings_get()->unified_offset_c_x10 == 5);
+    }
+    tap(OK_START_Pin);
+    clear_wire();
+    cycles(60); /* Nothing was kept for later. */
+    CHECK(!ui_editing() && !held_running() && settings_get()->unified_offset_c_x10 == 5 && !strstr(wire, "# ok"));
+    offset_to(-100);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -855,5 +1056,9 @@ int main(void)
     failed |= test_case("a first step over the limit is held to it", a_first_step_over_the_limit);
     failed |= test_case("the melting point is the profile's own", melting_is_the_profiles);
     failed |= test_case("an offset changed while cooling ends the count", a_change_while_cooling_ends_the_count);
+    failed |= test_case("a run refuses a change of the offset and is not moved by the attempts", a_run_refuses_the_offset);
+    failed |= test_case("a waiting write of the offset is dropped by a start", a_waiting_write_is_dropped_by_a_start);
+    failed |= test_case("the panel cannot reach the row while anything runs", the_panel_cannot_reach_the_row_in_a_run);
+    failed |= test_case("no start is taken while the row is being edited", no_start_while_the_row_is_edited);
     return failed;
 }
