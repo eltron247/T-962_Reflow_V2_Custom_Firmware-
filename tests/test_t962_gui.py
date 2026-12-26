@@ -1028,6 +1028,62 @@ def test_stop_written_before_closing(executable, directory):
             assert b"\nstop\n" in oven.received()[start:], (case, oven.received()[start:])
 
 
+def test_stop_pressed_twice(directory):
+    """A second STOP gives up the first, which then reports nothing: the second says how STOP went, and tells of a
+    restart the first had found. A first STOP given up by Disconnect or by closing still reports."""
+    directory = Path(directory)
+    for case in ("twice", "twice after a restart", "disconnect", "close", "twice and close"):
+        folder = directory / case.replace(" ", "-")
+        folder.mkdir()
+        restart = case == "twice after a restart"
+        with scripted_session(folder) as (script, one):
+            if restart:
+                script.write(b"# boot\n")
+                until(lambda: one.link.oven.port.in_waiting >= 7, "the restart message to arrive")
+                t962_link.POLL_SECONDS = 1
+            held, release, real = threading.Event(), threading.Event(), one.link.oven.port.read
+
+            def read(size):
+                held.set()
+                release.wait()
+                return real(size)
+
+            if case == "twice and close":
+                one.link.oven.port.read = read
+            one.link.stop()
+            assert script.line() == FLUSH and script.line() == b"stop\n"  # Written, and not answered.
+            if case in ("twice", "twice after a restart"):
+                one.link.stop()
+                assert script.line() == FLUSH and script.line() == b"stop\n"
+                script.write(DAMAGED + b"# ok\n" + DAMAGED + b"# ok\n")
+                confirm_stop(script)
+                result = one.wait("stop_result")
+                assert result["ok"] and one.names().count("stop_result") == 1, (case, result, one.names())
+                assert "gave_up" in one.names(), one.names()
+                assert ("had restarted" in result["message"]) is restart, (case, result)
+                assert one.names().count("restarted") == restart, (case, one.names())
+                if restart:
+                    script.serve(b"backup")  # Everything is read again.
+                    script.write(fixtures.standard_reply(b"backup"))
+                    one.wait("loaded")
+                continue
+            if case == "disconnect":
+                one.link.disconnect()
+            elif case == "close":
+                one.link.close()
+            else:  # The second never runs, so the first is the only one that can report.
+                until(held.is_set, "the first STOP to be waiting in a read")
+                one.link.stop()
+                closer = threading.Thread(target=one.link.close)
+                closer.start()
+                until(lambda: one.link.quitting, "the close to be asked for")
+                release.set()
+                closer.join()
+                assert script.line() == FLUSH and script.line() == b"stop\n"  # Written before closing.
+            result = one.wait("stop_result")
+            assert not result["ok"] and "sent, not confirmed" in result["message"], (case, result)
+
+
 def test_lost_link_drops_queued_work(executable, directory):
     directory = Path(directory)
     path = directory / "backup.txt"
@@ -1261,6 +1317,9 @@ def main():
         test_stop_that_could_not_be_written(executable, fresh("unsent"))
         test_stop_written_before_closing(executable, fresh("closing"))
         print("PASS STOP reaches the wire or says it could not; a STOP asked for is written before closing",
+              flush=True)
+        test_stop_pressed_twice(fresh("twice"))
+        print("PASS a second STOP gives up the first, which reports nothing; Disconnect and closing still report",
               flush=True)
         test_lost_link_drops_queued_work(executable, fresh("lostqueue"))
         test_report_kept_when_the_link_drops(fresh("lostreport"))

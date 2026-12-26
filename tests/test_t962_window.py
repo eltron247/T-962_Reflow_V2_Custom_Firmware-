@@ -987,7 +987,7 @@ def test_held_during_a_tune(executable, directory):
         app.stop_button.invoke()
         assert not app.backup_button.instate(["disabled"]), reasons()  # At once.
         w.until(lambda: app.values["mode"] == "STANDBY" and not app.banner_shown, "the tune to stop")
-        assert held() == [False, False], (held(), reasons())
+        assert held() == [False, False] and reasons() == ["", ""], (held(), reasons())  # Nothing is awaited.
 
         def left_waiting():
             """As after the heating: the oven no longer says TUNE and the report has not come."""
@@ -997,11 +997,66 @@ def test_held_during_a_tune(executable, directory):
             w.check_layout("waiting for the report")
             assert app.tune_state == "left" and held() == [True, True], (app.tune_state, held())
 
+        # STOP after the heating: the firmware ignores it while it fits, so the report still comes.
+        warning = "A tune report is still awaited: restoring tuning now would discard that fit."
+
+        def free():
+            return held() == [False, False] and reasons() == ["", ""]
+
+        def awaited():
+            """Both buttons usable, with the warning beside Restore."""
+            return held() == [False, False] and reasons() == ["", warning]
+
+        def stop_answered():
+            w.until(lambda: not app.stop_pending, "STOP to be confirmed")
+            seen = app.seen.get("values", 0)
+            w.until(lambda: app.seen.get("values", 0) > seen, "readings after STOP")
+
+        def stopped_waiting():
+            left_waiting()
+            app.stop_button.invoke()
+            assert awaited(), (held(), reasons())  # At once.
+            stop_answered()
+            assert awaited(), (held(), reasons())
+
+        stopped_waiting()
+        w.check_layout("report awaited after STOP")
+        for ticked, expected in ((False, free), (True, awaited)):
+            app.restore_parts["tuning"].set(ticked)
+            app.update_buttons()  # What the tick box does.
+            assert expected(), (ticked, held(), reasons())
+        app.stop_button.invoke()  # Again: the fit goes on.
+        assert awaited(), (held(), reasons())
+        stop_answered()
+        app.tune_state = "asked"
+        app.on_tune_refused("AUTO TUNE did not start.")  # No new tune: the fit goes on.
+        assert awaited(), (held(), reasons())
+
+        # What ends the wait after such a STOP.
+        app.on_values(dict(app.values, stop="NO RISE LEFT"))
+        assert warning not in reasons(), reasons()
+        app.on_values(dict(app.values, stop=""))
+        assert free(), (held(), reasons())
+        stopped_waiting()
+        app.on_restarted("")
+        assert free(), (held(), reasons())
+        stopped_waiting()
+        app.on_tune_report(["# tune saved, fit error 0.10 C"], None, "not kept")
+        assert free(), (held(), reasons())
+        stopped_waiting()
+        w.press(app.connect_button)
+        w.until(lambda: not app.connected, "the disconnect")
+        w.connect()
+        assert free(), (held(), reasons())
+        stopped_waiting()
+        app.tune_state = "asked"
+        app.on_tune_started()  # A new tune throws the old fit away.
+        assert held() == [True, True], (held(), reasons())
+        app.stop_button.invoke()
+        assert free(), (held(), reasons())
+        stop_answered()
+
         # Every way in which no report can any longer come. No event is handled between each step and its check.
-        left_waiting()
-        app.stop()
-        assert held()[0] is False, reasons()
-        w.until(lambda: not app.stop_pending, "STOP to be confirmed")
         left_waiting()
         app.on_values(dict(app.values, stop="NO RISE LEFT"))
         assert app.tune_state == "" and not app.backup_button.instate(["disabled"]), reasons()

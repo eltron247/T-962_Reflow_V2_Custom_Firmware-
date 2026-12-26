@@ -403,12 +403,14 @@ class Link:
             self.emit("stop_result", ok=False,
                       message="STOP could not be sent: there is no connection to the oven. Check the oven.")
             return
-        oven.stop_written = oven.booted = False
+        oven.stop_written = False
         try:
             oven.command(b"stop")
         except Exception as exc:
+            if isinstance(exc, t962.Aborted) and self.stop_wanted and not self.quitting:
+                raise  # Given up for the STOP that waits: that one reports, a restart found here (oven.booted) too.
             link = caused_by_link(exc)
-            restarted = self._note_restart(oven.booted or isinstance(link, OvenRestarted))
+            restarted = self._note_restart(oven, isinstance(link, OvenRestarted))
             how = ("STOP sent, not confirmed: the oven did not confirm that it stopped." if oven.stop_written else
                    "STOP could not be sent.")
             self.emit("stop_result", ok=False,
@@ -418,13 +420,14 @@ class Link:
             if link is not None and not isinstance(link, (t962.LinkTimeout, OvenRestarted)):
                 self._link_failed(link)
         else:
-            restarted = self._note_restart(oven.booted)
+            restarted = self._note_restart(oven)
             self.emit("stop_result", ok=True, message=f"STOP sent. The oven reports STANDBY.{restarted}")
         if not self.need_load:
             self.next_poll = 0.0
 
-    def _note_restart(self, restarted):
+    def _note_restart(self, oven, seen=False):
         """A restart found while STOP was being sent: handled as any other. Returns what to add to STOP's result."""
+        restarted, oven.booted = oven.booted or seen, False
         if not restarted:
             return ""
         self.need_load = True

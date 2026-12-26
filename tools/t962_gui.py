@@ -150,6 +150,7 @@ class App:
         self.stop_pending = False
         self.tune_state = ""     # "", "asked", "running", "left", "stopped", "reported"
         self.tune_since = None
+        self.fit_awaited = False  # STOP was pressed after the heating: the fit goes on, and its report may still come.
         self.busy = ""
         self.cut_short = ""      # What a STOP or Disconnect left part done, to say with its result.
         self.choosing = False    # A file chooser is open.
@@ -547,6 +548,8 @@ class App:
     def stop(self):
         if not (self.connected or self.connecting):
             return
+        if self.tune_state == "left":
+            self.fit_awaited = True
         if self.tune_holds() or (self.values or {}).get("mode") == "TUNE":
             self.tune_state = "stopped"
         self.link.stop()  # First: nothing stands between the press and the wire.
@@ -606,6 +609,7 @@ class App:
     def on_disconnected(self, message, lost):
         self.connected = self.connecting = self.loaded = False
         self.values, self.silent, self.firmware = None, False, None  # A STOP that failed stays in the banner.
+        self.fit_awaited = False
         if self.tune_holds():
             self.tune_state = ""
             message += " A tune report sent while disconnected cannot be read back."
@@ -628,8 +632,8 @@ class App:
     def on_restarted(self, what):
         unfinished = what not in ("", "Reading the oven")  # Reading it starts again by itself.
         self.say("The oven restarted." + (f" \"{what}\" was not finished." if unfinished else ""), True)
-        if self.tune_holds():
-            self.tune_state = ""
+        if self.tune_holds() or self.fit_awaited:
+            self.tune_state, self.fit_awaited = "", False
             self.update_buttons()
             self.render_tune()
 
@@ -642,8 +646,10 @@ class App:
         self.values, self.silent = values, False
         if values["mode"] == "STANDBY":
             self.stop_unconfirmed = ""
-        if values["stop"] and self.tune_state in ("running", "left"):
-            self.tune_state = ""  # The oven stopped it: no report comes.
+        if values["stop"]:  # The oven stopped it: no report comes.
+            self.fit_awaited = False
+            if self.tune_state in ("running", "left"):
+                self.tune_state = ""
         if values["mode"] == "TUNE":
             if self.tune_state != "running" and not self.stop_pending:
                 self.tune_state, self.tune_since = "running", time.monotonic()
@@ -744,6 +750,7 @@ class App:
         self.render_status()
 
     def on_tune_started(self):
+        self.fit_awaited = False  # A new tune: an earlier fit is thrown away.
         if self.tune_state != "stopped":
             self.tune_state, self.tune_since = "running", time.monotonic()
         set_text(self.tune_report, "")
@@ -759,7 +766,7 @@ class App:
         self.render_tune()
 
     def on_tune_report(self, lines, path, error):
-        self.tune_state = "reported"
+        self.tune_state, self.fit_awaited = "reported", False
         set_text(self.tune_report, "\n".join(lines))
         saved = f"Report kept in {path}" if path else f"Could not keep the report: {error}"
         self.show_line(self.tune_saved, saved)
@@ -1099,6 +1106,8 @@ class App:
         self.backup_reason.configure(text=why)
         why = self.restore_refusal() or ("A file window is open." if self.choosing else "")
         self.restore_button.state(["disabled"] if why else ["!disabled"])
+        if not why and self.fit_awaited and self.restore_parts["tuning"].get():
+            why = "A tune report is still awaited: restoring tuning now would discard that fit."
         self.restore_reason.configure(text=why)
 
         why = ""
