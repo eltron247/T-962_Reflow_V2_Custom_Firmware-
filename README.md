@@ -244,9 +244,9 @@ macOS: `python3 -m pip install pyserial`. On Windows:
 
 Choose the port and press Connect; it never connects by itself. USB ports are listed first, with their names.
 `--port` only fills in the port box. STOP stops the oven at any time; there is no button to start a reflow.
-STOP also works while a file window is open: on Linux, and on Windows, where the program uses the same file window
-(not tried there). To reach another Windows drive in it, type it in the "File name" box, for example `D:\`, and
-press Enter (not tried). One limit: on macOS the system's own file window takes all input, so STOP cannot be clicked
+STOP also works while a file window is open, on Linux and on Windows. To reach another Windows drive in that file
+window, type it in the "File name" box, for example `D:\`, and press Enter. The Windows version has been tried with
+Windows Python under Wine, not yet on a Windows PC. One limit: on macOS the system's own file window takes all input, so STOP cannot be clicked
 while one is open. Close it first, or use the oven's buttons.
 
 - **Profile:** the eight custom slots and the five built-ins (read only). Read from and save to the oven (saving
