@@ -39,7 +39,8 @@ difference is the board lagging behind the air.
   custom copy. A profile you had raised to make up for the board running cold is then raised twice.
 - A serial log taken with an offset holds board temperatures. `tools/fit_heat_model.py` needs logs taken at 0.0.
 - A run is counted at the offset it started with: changing it over serial while the oven cools ends the time above
-  melting and the peak there.
+  melting and the peak there. The result's graph, PK and time above melting stay as counted at the old offset, while
+  ACT shows the new one.
 
 ### How high a peak
 
