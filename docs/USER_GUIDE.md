@@ -32,15 +32,33 @@ difference is the board lagging behind the air.
 - A setpoint never asks the sensors for more than 260 C. With a negative offset the highest board temperature is
   therefore lower (at -18.5 it is 235 C). A profile that asks for more is followed up to there and marked, for
   example MAX 235C, on SELECT PROFILE and on the running page; BAKE shows the limited setpoint with MAX; and the
-  replies of `select profile`, `reflow` and `bake` end with `, limited to 235.1 C`.
-  The limit does not say the oven gets there: a side that runs hotter than the average can reach the 280 C trip
-  first, and the run stops.
+  replies of `select profile`, `reflow` and `bake` end with `, limited to 235.1 C`. On a limited BAKE setpoint
+  DOWN steps down from the number shown, and UP does not go past it.
 - A negative offset makes the oven run hotter for the same numbers. At -18.5 the built-in SAC305 profiles' 215 C
   asks the sensors for 237 C, and is 215 C on the board, which does not melt SAC305 (217 C): raise the peak in a
   custom copy. A profile you had raised to make up for the board running cold is then raised twice.
 - A serial log taken with an offset holds board temperatures. `tools/fit_heat_model.py` needs logs taken at 0.0.
 - A run is counted at the offset it started with: changing it over serial while the oven cools ends the time above
   melting and the peak there.
+
+### How high a peak
+
+The limit does not say the oven gets there: the side that runs hotter can reach the 280 C trip first, and the run
+stops. These figures are simulated, not measured, for one oven at -18.5, with the SAC305 236 profile
+(`tools/profiles/12-ti-adc-sac305.txt`) and its peak changed (the 236.0 step and both 235.9 steps together):
+
+- The highest peak with no stop in any case was 233 C. The hot side then came within 3 C of the trip.
+- At 233, the left, cooler side was at 217 C or more for 30 to 39 s with the mains at rated voltage. At 232 that was
+  27 to 39 s, at 228 it was 0 to 28 s, and at 224 the left side never got there. The range is over cold and warm
+  starts and how far apart the sides run.
+- With the mains 10 % low the left side never got to 217 C, at any of these peaks.
+- A peak above 233 may end in a 280 C stop at the top of the run.
+
+### Going back
+
+- The previous firmware (2b67a7b) does not use the offset. Going back to it keeps the stored number only up to 20.0
+  either way: beyond that it drops to 0 when that firmware saves.
+- The PC program from before this change cannot back up this firmware.
 
 ## AUTO TUNE
 
