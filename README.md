@@ -1,54 +1,31 @@
-# T-962 V2 Reflow Oven Firmware
+# T-962 V2 firmware
 
-Replacement firmware for the **Puhui T-962 V2**, the version with the STM32 controller. It runs on the stock board,
-with the stock screen, buttons, heater and fan.
+Custom firmware for the Puhui T-962 V2 reflow oven, the one with an STM32 on the controller board. It runs on the
+stock hardware with no mods. The older T-962 with the LPC chip needs
+[different firmware](https://github.com/UnifiedEngineering/T-962-improvements).
 
-It heats by predicting where the oven is going instead of chasing the thermometer, so the temperature stays close to
-the curve you picked. It tunes itself to your oven, and it comes with a PC program for editing profiles.
+![Set and measured temperature during a run](docs/images/reflow-run.svg)
 
-![Set and measured temperature during one run](docs/images/reflow-run.svg)
+That's a run from my oven with MG 4860P leaded paste. The dashed line is the profile and the blue line is what the oven did.
 
-*A real run with Sn63/Pb37 paste (profile MG 4860P), corrected to board temperature with
-[UNIFIED OFFSET](#2-match-it-to-your-board).*
+The heater is run from a thermal model of the oven, which works a lot better than switching it on and off around a
+setpoint because these elements keep heating for a while after you cut the power. AUTO TUNE fits the model to your oven.
 
-**[Features](#features) · [Safety](#safety) · [Install](#install) · [First-time setup](#first-time-setup) ·
-[Run a board](#run-a-board) · [Profiles](#profiles) · [PC program](#pc-program) · [If it stops](#if-it-stops)**
+There are five built-in profiles and eight slots for your own, a bake mode with a timer, a serial port for logging, and
+a small PC program for editing profiles. When a run finishes it can beep the Mario theme at you.
 
-## Features
-
-- **Predictive heat control** that looks 40 seconds ahead and eases off before it overshoots.
-- **AUTO TUNE** measures your oven in about 8 minutes and saves the result.
-- **Board temperature, not air temperature.** One setting corrects for the board running cooler than the probes.
-- **5 built-in profiles and 8 of your own**, edited on the oven or on a PC.
-- **Live graph** of the profile and the real temperature, then a result screen with the peak and the time above melting.
-- **Bake mode** with a timer of up to 12 hours.
-- **Automatic stops** for a failed probe, a runaway or an oven that isn't heating.
-- **Serial port** for logging and control.
-- **Ten finish tunes.** Mario, Zelda and Tetris included.
-
-| Main menu | Pick a profile |
+| | |
 | :---: | :---: |
-| ![Main menu](docs/images/screen-menu.png) | ![Profile graph](docs/images/screen-profile.png) |
-| **During a run** | **Result** |
-| ![Run in progress](docs/images/screen-run.png) | ![Result screen](docs/images/screen-result.png) |
+| ![Main menu](docs/images/screen-menu.png) | ![Selecting a profile](docs/images/screen-profile.png) |
+| ![During a run](docs/images/screen-run.png) | ![Result after a run](docs/images/screen-result.png) |
 
-## Status
+So far it has only been used on one oven, with leaded paste. Nobody has tried lead-free on it yet. Puhui may have
+changed the board between batches, so compare yours with the pinout below before flashing.
 
-This firmware is in use on **one** T-962 V2, where it has reflowed leaded paste. Lead-free paste hasn't been tried, and
-neither has a second oven. Boards may differ between production runs, so check yours against the
-[wiring](#wiring) before you flash it.
+Don't leave the oven running unattended. If the heater driver fails shorted, no firmware can turn it off. The screen
+will say `STOP - UNPLUG`, and you have to pull the plug.
 
-## Safety
-
-- **Stay with the oven while it runs.** Firmware can't switch off a heater whose driver has failed shorted. If the
-  screen says **STOP - UNPLUG**, pull the plug.
-- **Never connect a programmer while the oven is plugged into the mains.**
-
-## Install
-
-You need an ST-Link programmer. There are no ready-made downloads yet, so you build the firmware first.
-
-### Build
+## Building
 
 On Debian or Ubuntu:
 
@@ -59,186 +36,161 @@ cd t962-v2
 make CROSS=arm-none-eabi-
 ```
 
-The result is `build/fw.bin`.
+This gives you `build/fw.bin`. To run the tests (no oven needed), use `make test CROSS=arm-none-eabi-`.
 
-### Wiring
+## Flashing
 
-Unplug the oven from the mains, then connect the ST-Link to **P1**, the 20-pin header on the controller board:
+You need an ST-Link. The cheap red USB stick works.
 
-| ST-Link | P1 pin |
+Unplug the oven from the wall and leave it unplugged the whole time the ST-Link is connected. The debug header is P1,
+the 20-pin one ([pinout](Media/Screenshot%202026-04-19%20221250.png)):
+
+| ST-Link | P1 |
 | --- | --- |
-| 3.3 V | 1 |
+| 3.3V | 1 |
 | SWDIO | 7 |
 | SWCLK | 9 |
-| GND | 4 (or any even pin from 4 to 20) |
+| GND | 4 |
 
-The [connector drawing](Media/Screenshot%202026-04-19%20221250.png) shows the whole header.
+The stick powers the board through the 3.3V pin. Some other ST-Links only sense voltage there, and then you have to
+supply 3.3V yourself.
 
-The board runs from the ST-Link's 3.3 V pin while you program it. Some ST-Links only sense the voltage on that pin. With
-one of those, the board needs its own 3.3 V supply.
-
-### Flash
-
-**Save the factory firmware first.** It's your only way back:
+Save a copy of the factory firmware first:
 
 ```bash
 openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
   -c "init; reset halt; flash read_bank 0 factory.bin; shutdown"
 ```
 
-To go back, write `factory.bin` with the command below. We haven't needed to, so that's untested.
+My chip wasn't read-protected. If yours is, you can't make a copy, and unlocking it wipes the factory firmware.
 
-If the chip is read-protected, it can't be saved, and removing the protection erases it for good. The one oven we've
-opened wasn't protected.
-
-Then write the new one:
+Then flash the new one:
 
 ```bash
 openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
   -c "program build/fw.bin 0x08000000 verify reset exit"
 ```
 
-If the connection drops halfway, fix the wiring and run the command again. A half-written chip can still be programmed.
+If it drops out partway, check your wires and run it again. That happened to me and the second try was fine.
 
-Updating later keeps your settings and profiles. Back them up first anyway; the [PC program](#pc-program) does it in
-one click.
+Flashing a newer version later doesn't touch your settings or profiles, but back them up with the PC program anyway.
+Writing `factory.bin` the same way should get you back to stock. I haven't tried that.
 
-## First-time setup
+## Setting it up
 
-### 1. Tune it
+### AUTO TUNE
 
-Leave the oven **switched off for at least 2 hours**, so that everything inside is at room temperature. Then switch it
-on and choose **SETUP > AUTO TUNE > START**, with the oven empty. It takes about 8 minutes of heating and cooling, and
-should end with **SAVED**.
+Do this first. The oven has to be completely cold, so leave it switched off for at least two hours, then turn it on and
+go to SETUP > AUTO TUNE. It heats and cools for about 8 minutes and should finish with SAVED.
 
-### 2. Match it to your board
+### UNIFIED OFFSET
 
-The probes hang in the air, and the air is hotter than your board. **UNIFIED OFFSET** corrects for that:
+The probes read the air, and on my oven the board runs about 16 °C cooler than that at reflow temperature. UNIFIED OFFSET
+corrects for it, so the profiles and the display are in board temperature.
 
-1. Leave the offset at 0. Put a scrap board with a dab of your paste in the oven and run a profile.
-2. Watch the paste. When it melts, note the **ACT** temperature on the screen.
-3. Set **SETUP > UNIFIED OFFSET** to the paste's melting point minus that reading.
+To find yours, leave the offset at 0, put some paste on a scrap board and run a profile. Watch for the paste to melt and
+note what ACT says at that moment. The offset is the melting point minus that number. Leaded paste melts at 183 °C, so
+if ACT says 199, set it to -16.
 
-For example, Sn63/Pb37 melts at 183 °C. If it melts when the screen says 199, set −16. That's the value our oven uses.
+This works for leaded and lead-free. The correction shrinks at lower temperatures, so with low-temp paste use
+(melting point - ACT) × 175 / (ACT - 25) instead.
 
-The offset is defined at 200 °C, so plain subtraction is right for leaded and lead-free paste. For low-temperature
-paste, use (melting point − reading) × 175 ÷ (reading − 25).
+## Running a board
 
-From then on, every temperature you set or see means the board's. If you raised a profile earlier to make up for a cool
-board, lower it again.
+Pick a profile under SELECT PROFILE, put the board in the middle of the drawer, and choose RUN REFLOW PROFILE. You can
+abort at any point. Afterwards you get the peak temperature and the time spent above melting, and it keeps showing the
+temperature while the oven cools. Let the solder set before you pull the drawer out.
 
-## Run a board
-
-**UP** and **DOWN** move, **OK** selects.
-
-1. **SELECT PROFILE**: scroll to the one for your paste and press OK. On one of your own, then choose USE.
-2. Put the board in the middle of the drawer and close it.
-3. **RUN REFLOW PROFILE**: the dotted line is the plan and the solid line is the oven. **ABORT** is always there.
-4. Wait for the solder to set before you move the drawer. The result screen keeps showing the temperature as it cools.
-
-For a steady temperature, such as drying parts, use **BAKE/MANUAL MODE**: set the temperature and timer, then START.
+For drying parts, use BAKE/MANUAL MODE. It holds one temperature for up to 12 hours.
 
 ## Profiles
 
-| Built-in | For | Melts | Peak |
+| Built-in | Paste | Melts | Peak |
 | --- | --- | ---: | ---: |
-| SN63PB37 | Leaded, with a soak | 183 °C | 205 °C |
-| SN63PB37 RAMP | Leaded, straight ramp for small boards | 183 °C | 205 °C |
-| LOWTEMP SNBI | Tin-bismuth | 138 °C | 165 °C |
-| SAC305 | Lead-free, with a soak | 217 °C | 215 °C |
-| SAC305 RAMP | Lead-free, straight ramp for small boards | 217 °C | 215 °C |
+| SN63PB37 | leaded | 183 °C | 205 °C |
+| SN63PB37 RAMP | leaded, no soak | 183 °C | 205 °C |
+| LOWTEMP SNBI | tin-bismuth | 138 °C | 165 °C |
+| SAC305 | lead-free | 217 °C | 215 °C |
+| SAC305 RAMP | lead-free, no soak | 217 °C | 215 °C |
 
-> [!IMPORTANT]
-> **The built-in SAC305 profiles peak just below SAC305's melting point.** They won't reflow it.
-> For lead-free, use a custom profile with a higher peak. There isn't much room: with an offset of −16 the most you can
-> ask for is about 238 °C, and the hotter side may trip the over-temperature stop before that. The
-> [user guide](docs/USER_GUIDE.md#how-high-a-peak) has the figures.
+The RAMP versions go straight up to the peak and are meant for small boards.
 
-For your own paste, copy the curve from its data sheet into one of the eight custom slots, or start from the
-[library](tools/profiles), which has 24 profiles for pastes from Kester, AIM, Indium, MG Chemicals, Chip Quik and
-others. Each file says where its numbers come from and whether it has been run on an oven. They were chosen before the
-offset existed, so compare the peak with your paste's data sheet before you use one.
+As you can see, the SAC305 profiles don't get hot enough to melt SAC305. Their peak was kept low on purpose before the
+offset existed. For lead-free you'll need a custom profile with a higher peak. With my offset the most you can ask for is
+238 °C, and the hot side of the oven may trip the over-temperature stop before it gets there. There are some simulated
+numbers in the [user guide](docs/USER_GUIDE.md#how-high-a-peak).
 
-[More about the profiles](docs/PROFILES.md)
+[tools/profiles](tools/profiles) has 24 profiles, mostly taken from the data sheets of Kester, AIM, Indium, MG Chemicals,
+Chip Quik and a few others. Only a handful have been run on a real oven, and each file says if it has. Check the peak
+against your paste's data sheet before using one. [PROFILES.md](docs/PROFILES.md) explains where the numbers come from.
 
 ## PC program
 
-Edit profiles, browse the library, back up the oven and start AUTO TUNE from Linux or Windows. It has a STOP button but
-no start button for a reflow: that stays on the oven.
-
 ![PC program](docs/images/pc-program.png)
 
-**Linux**
+You can edit profiles and send them to the oven, back up and restore the settings, and start AUTO TUNE. You can stop a
+run from it, but you have to start one at the oven.
+
+On Linux:
 
 ```bash
 sudo apt install python3-tk python3-serial
 python3 tools/t962_gui.py
 ```
 
-**Windows**
+On Windows, install Python from [python.org](https://www.python.org/downloads/) (keep "tcl/tk and IDLE" ticked), run
+`py -m pip install pyserial`, then double-click `tools\t962_gui.pyw`. I've only run the Windows version under Wine.
 
-1. Install Python 3 from [python.org](https://www.python.org/downloads/), with "tcl/tk and IDLE" ticked.
-2. Run `py -m pip install pyserial` in Command Prompt.
-3. Double-click `tools\t962_gui.pyw`.
+You need a 3.3V USB serial adapter on P9:
 
-Then choose the port and press **Connect**. It has been tested on Linux, and on Windows only under Wine.
-
-### Serial cable
-
-Use a **3.3 V** USB serial adapter on connector **P9**. The port runs at 115200 baud.
-
-| Adapter | P9 pin |
+| Adapter | P9 |
 | --- | --- |
 | TX | 1 |
 | RX | 2 |
 | GND | 4 |
 
-Leave pin 3 (the board's 3.3 V) unconnected. The adapter stays connected while the oven is on the mains, so check first
-that your P9 is at 3.3 V and isolated from the mains.
+Leave pin 3 alone, it's the board's 3.3V. The adapter stays connected while the oven is plugged in, so make sure your P9
+is isolated from mains before you hook it up to a computer.
 
-There's also a command-line tool:
+If you'd rather use a terminal, there's also `tools/t962.py`:
 
 ```bash
-python3 tools/t962.py log oven.csv       # record temperatures until Ctrl-C
-python3 tools/t962.py cmd help           # list the oven's commands
+python3 tools/t962.py log oven.csv
+python3 tools/t962.py cmd help
 ```
 
-Add `--port PORT` right after `t962.py` if you have more than one serial port. Only one program can use the port at a time.
+Only one program can have the port open at a time.
 
-## If it stops
+## When it stops
 
-A stop turns the heater off, runs the fan and shows the reason. Once the cause has cleared, press OK.
+If something looks wrong, the oven turns the heater off, runs the fan and shows one of these. Press OK to clear it once
+the problem is gone.
 
-| Screen | What happened |
+| Screen | Meaning |
 | --- | --- |
-| OVER TEMPERATURE | A probe read more than 280 °C. |
-| ABOVE SETPOINT | A side got 30 °C hotter than the highest temperature asked for. Pausing in the middle of a ramp can cause it. |
-| NOT HEATING | The heater is on but the temperature isn't following. Run AUTO TUNE if you haven't. |
-| HEATER STUCK ON | The oven is warming with the heater off. **Unplug it.** |
-| SIDES DISAGREE | Left and right are more than 60 °C apart. |
-| SENSOR FAULT | A probe failed, or its reading froze. |
-| COLD JUNCTION | The controller board's own temperature sensor failed, or the board is too hot. |
-| CANNOT FOLLOW | The oven was more than 40 °C short of the peak. |
-| TIME LIMIT | The run took too long. |
-| ... RESET | The controller restarted unexpectedly. The oven comes back idle. |
+| OVER TEMPERATURE | a probe went over 280 °C |
+| ABOVE SETPOINT | one side is 30 °C over the highest temperature asked for; pausing halfway up a ramp can do this |
+| NOT HEATING | heater is on but the temperature isn't following; run AUTO TUNE if you haven't |
+| HEATER STUCK ON | it's heating with the heater turned off, so unplug it |
+| SIDES DISAGREE | left and right are more than 60 °C apart |
+| SENSOR FAULT | a probe failed or its reading froze |
+| COLD JUNCTION | the temperature sensor on the controller board failed, or the board is too hot |
+| CANNOT FOLLOW | it was more than 40 °C short at the peak |
+| TIME LIMIT | the run took too long |
+| anything ending in RESET | the controller crashed or restarted |
 
-**SIDES APART** during cooling is only a notice. The fan cools the left side faster, and the run carries on.
+You may also see SIDES APART while it cools. The fan blows on the left side, so that side drops faster. It's normal and
+the run keeps going.
 
-## More
+## Other docs
 
-| | |
-| --- | --- |
-| [User guide](docs/USER_GUIDE.md) | UNIFIED OFFSET and AUTO TUNE in detail |
-| [Profiles](docs/PROFILES.md) | Where every built-in number comes from |
-| [Reference](docs/REFERENCE.md) | Every screen, setting, serial command and safety rule |
-| [Heat control](docs/CONTROL_STRATEGY.md) | How the predictive control works |
-| [Changelog](CHANGELOG.md) | What's new |
+- [USER_GUIDE.md](docs/USER_GUIDE.md): more on the offset and AUTO TUNE
+- [REFERENCE.md](docs/REFERENCE.md): every setting, screen and serial command
+- [CONTROL_STRATEGY.md](docs/CONTROL_STRATEGY.md): how the heater control works
+- [CHANGELOG.md](CHANGELOG.md)
 
-`make test CROSS=arm-none-eabi-` runs the tests on your computer, without an oven. The [reference](docs/REFERENCE.md#build-and-test) lists
-what they need.
+## Credits
 
-## Credits and license
-
-This is a fork of [KeithMcdorman's T-962 V2 firmware](https://github.com/KeithMcdorman/T-962_Reflow_V2_Custom_Firmware-),
-which did the hard work of mapping out the board. The original's MIT license file is incomplete, so read the
-[NOTICE](NOTICE) before you reuse the code.
+Forked from [KeithMcdorman's firmware](https://github.com/KeithMcdorman/T-962_Reflow_V2_Custom_Firmware-), which worked
+out the board and got the first version running. The MIT license file there is cut short, so see [NOTICE](NOTICE)
+before reusing any of this.
