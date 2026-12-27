@@ -1,8 +1,11 @@
 # Built-in reflow profiles
 
 **All five are tested, which means exactly this:** each ran start to end with no stop on one T-962 V2 on 2026-12-24
-(firmware 6367d72). No solder paste was qualified and no board temperature was measured. The README says which one is
-meant to be run before qualification.
+(firmware 6367d72), with no solder and no board temperature measured.
+
+**Update, 2026-12-26:** SN63PB37 and the library's MG 4860P have since melted Sn63/Pb37 paste on that oven. The board ran
+cooler than the sensors, by about 16 C at 200 C, judged from when the paste melted. That is the opposite of what is
+assumed below, and it is what UNIFIED OFFSET corrects (docs/USER_GUIDE.md). The figures below are for an offset of 0.
 
 | Profile | PROFILE FAN | Highest average shown | Peak setpoint |
 | --- | --- | --- | --- |
@@ -22,7 +25,7 @@ and in this form it has not run on an oven. With it, a gap over 60 C is an alert
 the fan cools both falling sides (at any PROFILE FAN above 0, through the off part of its pulses), or within 10 s
 after it stops with no heat asked for since: the screen shows SIDES APART and the run goes on with the heater off
 until the sides are within 60 C again. It still stops if a side or the average stops cooling under the fan, if the gap
-stops closing once the fan is off, or if a raw reading stays unchanged for 15 s; the README has the conditions.
+stops closing once the fan is off, or if a raw reading stays unchanged for 15 s; docs/REFERENCE.md has the conditions.
 
 ## What the numbers mean
 

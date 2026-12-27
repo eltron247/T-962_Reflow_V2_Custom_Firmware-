@@ -1,6 +1,6 @@
 # User Guide
 
-See main README for overview.
+The [README](../README.md) has the overview, and the [reference](REFERENCE.md) has every screen and command.
 
 ## Unified offset
 

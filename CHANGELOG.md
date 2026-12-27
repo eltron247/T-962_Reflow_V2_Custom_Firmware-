@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- New README. The details that were in it are now in `docs/REFERENCE.md`.
 - UNIFIED OFFSET (SETUP, serial setting 14): how far the board is from the probes' temperature, at 200 C. With it the
   screen, the log and the profiles mean the board's temperature. 0.0 as shipped, which changes nothing.
 - Model predictive heat control replaces the on/off heater rule and its duty window.
