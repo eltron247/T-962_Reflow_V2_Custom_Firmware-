@@ -82,7 +82,8 @@ one of those, the board needs its own 3.3 V supply.
 **Save the factory firmware first.** It's your only way back:
 
 ```bash
-openocd -f interface/stlink.cfg -f target/stm32f1x.cfg -c "init; reset halt; flash read_bank 0 factory.bin; shutdown"
+openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
+  -c "init; reset halt; flash read_bank 0 factory.bin; shutdown"
 ```
 
 To go back, write `factory.bin` with the command below. We haven't needed to, so that's untested.
@@ -93,7 +94,8 @@ opened wasn't protected.
 Then write the new one:
 
 ```bash
-openocd -f interface/stlink.cfg -f target/stm32f1x.cfg -c "program build/fw.bin 0x08000000 verify reset exit"
+openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
+  -c "program build/fw.bin 0x08000000 verify reset exit"
 ```
 
 If the connection drops halfway, fix the wiring and run the command again. A half-written chip can still be programmed.
@@ -119,6 +121,9 @@ The probes hang in the air, and the air is hotter than your board. **UNIFIED OFF
 
 For example, Sn63/Pb37 melts at 183 °C. If it melts when the screen says 199, set −16. That's the value our oven uses.
 
+The offset is defined at 200 °C, so plain subtraction is right for leaded and lead-free paste. For low-temperature
+paste, use (melting point − reading) × 175 ÷ (reading − 25).
+
 From then on, every temperature you set or see means the board's. If you raised a profile earlier to make up for a cool
 board, lower it again.
 
@@ -126,7 +131,7 @@ board, lower it again.
 
 **UP** and **DOWN** move, **OK** selects.
 
-1. **SELECT PROFILE**: scroll to the one for your paste and press OK.
+1. **SELECT PROFILE**: scroll to the one for your paste and press OK. On one of your own, then choose USE.
 2. Put the board in the middle of the drawer and close it.
 3. **RUN REFLOW PROFILE**: the dotted line is the plan and the solid line is the oven. **ABORT** is always there.
 4. Wait for the solder to set before you move the drawer. The result screen keeps showing the temperature as it cools.
@@ -144,7 +149,7 @@ For a steady temperature, such as drying parts, use **BAKE/MANUAL MODE**: set th
 | SAC305 RAMP | Lead-free, straight ramp for small boards | 217 °C | 215 °C |
 
 > [!IMPORTANT]
-> **The built-in SAC305 profiles peak just below SAC305's melting point.** They won't reflow it once the offset is set.
+> **The built-in SAC305 profiles peak just below SAC305's melting point.** They won't reflow it.
 > For lead-free, use a custom profile with a higher peak. There isn't much room: with an offset of −16 the most you can
 > ask for is about 238 °C, and the hotter side may trip the over-temperature stop before that. The
 > [user guide](docs/USER_GUIDE.md#how-high-a-peak) has the figures.
@@ -229,7 +234,7 @@ A stop turns the heater off, runs the fan and shows the reason. Once the cause h
 | [Heat control](docs/CONTROL_STRATEGY.md) | How the predictive control works |
 | [Changelog](CHANGELOG.md) | What's new |
 
-`make test` runs the tests on your computer, without an oven. The [reference](docs/REFERENCE.md#build-and-test) lists
+`make test CROSS=arm-none-eabi-` runs the tests on your computer, without an oven. The [reference](docs/REFERENCE.md#build-and-test) lists
 what they need.
 
 ## Credits and license

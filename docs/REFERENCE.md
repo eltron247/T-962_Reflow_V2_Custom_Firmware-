@@ -323,7 +323,7 @@ and is skipped when pyserial is unavailable.
 Point CROSS at the toolchain's prefix:
 
     make CROSS=/path/to/bin/arm-none-eabi-        # build/fw.elf and build/fw.bin
-    make test                                     # host tests, no hardware needed
+    make test CROSS=/path/to/bin/arm-none-eabi-   # host tests, no hardware needed
     make test-window                              # the PC window on a virtual display (needs xvfb-run, xdotool)
     make screens SCREENS_DIR=<dir>                # PNGs of the oven's screen from the host build (needs PIL)
     make clean
